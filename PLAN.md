@@ -11,12 +11,12 @@ Pieces 2 to 8 follow the mockup and start once the user has approved it.
   <project> [trace] [--json]` to see its result without a UI. Spec: Findings, Data and connections,
   layer bar, Compare. Check: unit tests on made-up traces; `./check.py` routes of the lab; equal to
   `ddev apm analyze --json` on the lab and on the Craft test site. Files: `crates/core`, `crates/flatline`.
-- [ ] **2. Main screen, live.** The Mac app with real data: project menu, requests, heartbeat, figures,
+- [x] **2. Main screen, live.** The Mac app with real data: project menu, requests, heartbeat, figures,
   layers, findings with their detail; new requests appear within 3 seconds. Theme, fonts and shared
   controls. Needs 1. Check: against the mockup, headless and in a real window. Files: `crates/ui`.
-- [ ] **3. Following and states.** Follow rules, filter, every row of the States table, last data kept and
+- [x] **3. Following and states.** Follow rules, filter, every row of the States table, last data kept and
   marked old. Needs 2.
-- [ ] **4. Trace.** Nested, folded timeline under the same time axis, 3,000+ spans, link to Jaeger. Needs 2.
+- [x] **4. Trace.** Nested, folded timeline under the same time axis, 3,000+ spans, link to Jaeger. Needs 2.
 - [x] **5. Pin and compare.** Pinned requests on disk, comparison, noise note. Needs 2.
 - [ ] **6. Copy, keyboard and controls.** Copy for agent, all shortcuts, menus, tooltips, focus,
   reduced motion. Needs 3, 4, 5.
