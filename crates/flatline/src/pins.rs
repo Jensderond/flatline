@@ -9,8 +9,16 @@ use flatline_core::{Analysis, Pin, PinError, Pins, Site};
 #[derive(Default, Clone)]
 pub struct Pinned {
     pub request: Option<Arc<Analysis>>,
-    /// Why it can't be read, or why the last change didn't work.
-    pub problem: Option<String>,
+    /// Why the last change didn't work.
+    refusal: Option<String>,
+    /// Why it can't be read.
+    damage: Option<String>,
+}
+
+impl Pinned {
+    pub fn problem(self) -> Option<String> {
+        self.refusal.or(self.damage)
+    }
 }
 
 pub struct Keeper {
@@ -33,13 +41,13 @@ impl Keeper {
     /// Reads the pinned request of a project from disk again: the browser version can have changed it.
     pub fn open(&mut self, project: &str) {
         let pinned = match self.read(project) {
-            Ok(pin) => pin.map_or_else(Pinned::default, |(_, request)| Pinned {
-                request: Some(request),
-                problem: None,
-            }),
-            Err(problem) => Pinned {
-                request: None,
-                problem: Some(problem),
+            Ok(pin) => Pinned {
+                request: pin.map(|(_, request)| request),
+                ..Pinned::default()
+            },
+            Err(damage) => Pinned {
+                damage: Some(damage),
+                ..Pinned::default()
             },
         };
         self.known.insert(project.to_owned(), pinned);
@@ -47,6 +55,12 @@ impl Keeper {
 
     pub fn of(&self, project: &str) -> Pinned {
         self.known.get(project).cloned().unwrap_or_default()
+    }
+
+    /// True when there was one.
+    pub fn forget_refusal(&mut self, project: &str) -> bool {
+        let pinned = self.known.get_mut(project);
+        pinned.is_some_and(|pinned| pinned.refusal.take().is_some())
     }
 
     /// Pins this request, as Jaeger sent it, instead of the one that is pinned.
@@ -75,8 +89,13 @@ impl Keeper {
     fn remember(&mut self, project: &str, changed: Result<Option<Arc<Analysis>>, String>) {
         let pinned = self.known.entry(project.to_owned()).or_default();
         match changed {
-            Ok(request) => *pinned = Pinned { request, problem: None },
-            Err(problem) => pinned.problem = Some(problem),
+            Ok(request) => {
+                *pinned = Pinned {
+                    request,
+                    ..Pinned::default()
+                }
+            }
+            Err(refusal) => pinned.refusal = Some(refusal),
         }
     }
 

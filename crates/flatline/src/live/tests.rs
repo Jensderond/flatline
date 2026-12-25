@@ -598,6 +598,9 @@ fn a_change_that_fails_keeps_the_pinned_request() {
     following.pin("shop", Some("lost".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
     assert_eq!(following.snapshot().pin_problem.as_deref(), Some("Jaeger lost it"));
+    assert!(following.look(), "with the next answer of Jaeger that is over");
+    assert_eq!(following.snapshot().pin_problem, None);
+    following.pin("shop", Some("lost".into()));
     following.pin("shop", Some("s2".into()));
     assert_eq!(following.snapshot().pin_problem, None);
 
@@ -658,11 +661,15 @@ fn a_jaeger_that_hangs_does_not_hold_up_pinning_or_leaving() {
     // Another choice counts, also when the first answer comes later.
     following.pin("shop", None);
     assert!(following.pinning.is_empty());
-    following
-        .traces
-        .0
-        .send(("shop".into(), ("s2".into(), Ok(json("s2", 20)))))
-        .unwrap();
-    following.look_at_pins(Duration::ZERO);
     assert_eq!(pinned(&following), None);
+
+    // The same request again: a late failure of the first time isn't its answer.
+    mac.borrow_mut().hanging.clear();
+    let late = ("shop".to_owned(), (following.pins_asked, Err("no answer".to_owned())));
+    following.traces.0.send(late).unwrap();
+    following.pin("shop", Some("s2".into()));
+    assert_eq!(
+        (pinned(&following).as_deref(), following.snapshot().pin_problem),
+        (Some("s2"), None)
+    );
 }

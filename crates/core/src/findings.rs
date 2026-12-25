@@ -92,13 +92,19 @@ struct Draft {
 }
 
 impl Finder<'_> {
-    /// Whether it is over this limit, or in the second round just under it.
-    fn is_wanted(&self, value: f64, limit: f64) -> bool {
-        let over = value >= limit;
+    /// Whether it is over this limit in ms, or in the second round so close under it that the difference can be noise.
+    fn is_slow(&self, time: f64, limit: f64) -> bool {
+        let close = (limit * (1.0 - limits::CHANGED_SHARE)).min(limit - limits::CHANGED_MS);
+        time >= if self.near { close } else { limit } && !(self.near && time >= limit)
+    }
+
+    /// The same for how often something happens.
+    fn is_often(&self, count: usize, limit: usize) -> bool {
+        let close = limit as f64 * (1.0 - limits::CHANGED_SHARE);
         if self.near {
-            !over && value >= limit * limits::NEAR
+            count < limit && count as f64 >= close
         } else {
-            over
+            count >= limit
         }
     }
 
@@ -271,6 +277,7 @@ impl Finder<'_> {
             }
         };
         let sql = members.iter().find_map(|i| statement_of(*i));
+        let origin = exception.and_then(|e| origin(&e.stack));
         let place = match stack.iter().find_map(|line| location(line)) {
             Some(location) => Place::Code {
                 location: texts::one_line(&location),
@@ -304,6 +311,7 @@ impl Finder<'_> {
                 exception: exception.map(|e| e.kind.clone()).unwrap_or_default(),
                 message: subject.clone(),
                 stack,
+                origin,
                 sql,
             }),
             subject,
@@ -357,8 +365,7 @@ impl Finder<'_> {
         }
     }
 
-    /// Statements without a finding that run nearly often enough or take nearly long enough, and those that run more
-    /// than once and take some time together: a loop of a few slow rounds.
+    /// Statements without a finding that run nearly often enough or take nearly long enough.
     fn near_queries(&mut self, found: &[Found]) {
         let model = self.model;
         let mut seen: HashSet<(&str, bool)> = HashSet::new();
@@ -377,13 +384,11 @@ impl Finder<'_> {
                 let mut runs: Vec<&Query> = runs
                     .filter(|q| model.site[q.span].is_some() == in_called_site)
                     .collect();
-                let time = ms(runs.iter().map(|query| query.time()).sum());
-                let is_loop = runs.len() as f64 >= limits::REPEATED_QUERY as f64 * limits::NEAR;
-                if is_loop || runs.len() > 1 && time >= limits::CHANGED_MS {
+                if self.is_often(runs.len(), limits::REPEATED_QUERY) {
                     self.query_finding(Kind::RepeatedQuery, &[(i, runs)], None);
                     continue;
                 }
-                runs.retain(|query| self.is_wanted(ms(query.time()), limits::SLOW_QUERY_MS));
+                runs.retain(|query| self.is_slow(ms(query.time()), limits::SLOW_QUERY_MS));
                 if !runs.is_empty() {
                     self.query_finding(Kind::SlowQuery, &[(i, runs)], None);
                 }
@@ -412,8 +417,6 @@ impl Finder<'_> {
                 total_ms: ms(times.iter().sum()),
                 slowest_ms: ms(times.iter().copied().max().unwrap_or(0)),
                 identical: statement.identical,
-                all_runs: statement.runs.len(),
-                all_ms: ms(statement.runs.iter().map(|q| model.queries[*q].time()).sum()),
             }
         };
         let mut rows: Vec<StatementRuns> = found.iter().map(row).collect();
@@ -502,12 +505,9 @@ impl Finder<'_> {
             }
         }
         for template in model.templates.iter().flatten() {
-            let kind = match template_problem(template, 1.0) {
-                None if self.near => template_problem(template, limits::NEAR),
-                Some(_) if self.near => None,
-                found => found,
+            let Some(kind) = self.template_problem(template) else {
+                continue;
             };
-            let Some(kind) = kind else { continue };
             let intervals: Vec<Interval> = template
                 .spans
                 .iter()
@@ -564,13 +564,34 @@ impl Finder<'_> {
         }
     }
 
+    /// One finding for each template, so that its time isn't counted twice. One slow render is a slow template, also when
+    /// there are many quick ones.
+    fn template_problem(&self, template: &Template) -> Option<Kind> {
+        let renders = matches!(template.kind.as_str(), "render" | "embed");
+        let is_loop = renders && template.count >= limits::TEMPLATE_RENDERS;
+        let average = template.own_ms / template.count.max(1) as f64;
+        let slow = if is_loop {
+            average.max(template.slowest_ms)
+        } else {
+            template.own_ms
+        };
+        if self.near && (is_loop || slow >= limits::SLOW_TEMPLATE_MS) {
+            None
+        } else if self.is_slow(slow, limits::SLOW_TEMPLATE_MS) {
+            Some(Kind::SlowTemplate)
+        } else {
+            (renders && self.is_often(template.count, limits::TEMPLATE_RENDERS)).then_some(Kind::TemplateRenderedOften)
+        }
+    }
+
     fn files(&mut self) {
         let model = self.model;
         let Some(files) = &model.files else { return };
         let most = files.top_paths.iter().map(|path| path.count).max().unwrap_or(0);
-        let part =
-            (files.count as f64 / limits::FILE_LOOKUPS as f64).max(most as f64 / limits::LOOKUPS_OF_ONE_PATH as f64);
-        if !self.is_wanted(part, 1.0) {
+        let many = files.count >= limits::FILE_LOOKUPS || most >= limits::LOOKUPS_OF_ONE_PATH;
+        let close =
+            self.is_often(files.count, limits::FILE_LOOKUPS) || self.is_often(most, limits::LOOKUPS_OF_ONE_PATH);
+        if self.near && many || !close {
             return;
         }
         let mut by: Vec<TemplateLookups> = Vec::new();
@@ -656,7 +677,7 @@ impl Finder<'_> {
         for call in &self.model.calls {
             let wanted = match &call.error {
                 Some(_) => !self.near,
-                None => self.is_wanted(ms(call.end - call.start), limits::SLOW_HTTP_MS),
+                None => self.is_slow(ms(call.end - call.start), limits::SLOW_HTTP_MS),
             };
             if !wanted {
                 continue;
@@ -718,7 +739,7 @@ impl Finder<'_> {
         }
         for (start, end) in unmeasured(self.model)
             .into_iter()
-            .filter(|(a, b)| self.is_wanted(ms(b - a), limits::UNEXPLAINED_MS))
+            .filter(|(a, b)| self.is_slow(ms(b - a), limits::UNEXPLAINED_MS))
             .collect::<Vec<_>>()
         {
             let work = || {
@@ -785,24 +806,6 @@ fn has_company(alone: u64, cost: u64) -> bool {
     (alone as f64) < cost as f64 * (1.0 - limits::COMPANY)
 }
 
-/// One finding for each template, so that its time isn't counted twice. One slow render is a slow template,
-/// also when there are many quick ones. `part`: of the limits.
-fn template_problem(template: &Template, part: f64) -> Option<Kind> {
-    let often = matches!(template.kind.as_str(), "render" | "embed")
-        && template.count as f64 >= limits::TEMPLATE_RENDERS as f64 * part;
-    let average = template.own_ms / template.count.max(1) as f64;
-    let slow = if often {
-        average.max(template.slowest_ms)
-    } else {
-        template.own_ms
-    };
-    if slow >= limits::SLOW_TEMPLATE_MS * part {
-        Some(Kind::SlowTemplate)
-    } else {
-        often.then_some(Kind::TemplateRenderedOften)
-    }
-}
-
 /// Whether a span says what PHP was doing. The request's own spans only say that it ran.
 fn explains(model: &Model, span: usize) -> bool {
     model.roles[span] != Role::Request
@@ -846,13 +849,52 @@ fn subject_of(rows: &[StatementRuns]) -> String {
 }
 
 /// The frames of a stack trace, without the message above them.
+fn frames(stack: &str) -> impl Iterator<Item = &str> {
+    let lines = stack.lines().map(str::trim);
+    lines.filter_map(|line| line.strip_prefix("at ").or_else(|| line.strip_prefix('#')))
+}
+
 fn stack_lines(stack: &str) -> Vec<String> {
     const SHOWN: usize = 12;
-    let frames = stack
-        .lines()
-        .map(str::trim)
-        .filter_map(|line| line.strip_prefix("at ").or_else(|| line.strip_prefix('#')));
-    frames.take(SHOWN).map(str::to_owned).collect()
+    frames(stack).take(SHOWN).map(str::to_owned).collect()
+}
+
+/// The file of the first frame that isn't code of others. Without its line, which moves with every edit above it.
+fn origin(stack: &str) -> Option<String> {
+    /// Frames name a class and the last part of a path, so a package can only be told by its name.
+    const OTHERS: [&str; 16] = [
+        "Illuminate",
+        "Laravel",
+        "Livewire",
+        "Symfony",
+        "craft",
+        "yii",
+        "Twig",
+        "Doctrine",
+        "GuzzleHttp",
+        "Psr",
+        "Monolog",
+        "Composer",
+        "Carbon",
+        "PDO",
+        "PDOStatement",
+        "{main}",
+    ];
+    let is_own = |frame: &&str| {
+        // A closure has the whole path of its file in its name.
+        match frame.split_once("{closure:/") {
+            Some((_, path)) => !path.contains("/vendor/"),
+            None => {
+                !frame.contains("/vendor/") && !OTHERS.contains(&frame.split(['.', '(']).next().unwrap_or_default())
+            }
+        }
+    };
+    let place = frames(stack).filter(is_own).find_map(location)?;
+    Some(
+        place
+            .rsplit_once(':')
+            .map_or(place.clone(), |(file, _)| file.to_owned()),
+    )
 }
 
 /// `web.php:135` from `Some\Class.method(web.php:135)`, or from PHP's own `0 /path/web.php(135): method()`.
@@ -884,7 +926,28 @@ pub(crate) fn renders(model: &Model, name: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::location;
+    use super::{location, origin};
+
+    #[test]
+    fn an_error_starts_in_the_first_file_that_is_not_of_a_package() {
+        let origin = |frames: &[&str]| origin(&format!("Error: at home\n\tat {}", frames.join("\n\tat ")));
+        let connection = "Illuminate.Database.Connection.run(Connection.php:829)";
+        let own = "App.Http.Controllers.Blog.show(Blog.php:31)";
+        assert_eq!(
+            origin(&[connection, own, "App.Kernel.handle(Kernel.php:3)"]).as_deref(),
+            Some("Blog.php")
+        );
+        assert_eq!(origin(&[connection, "{main}(index.php:3)"]), None);
+        let closure = "Illuminate.Routing.Files.{closure:/var/www/html/routes/web.php:138}(web.php:138)";
+        assert_eq!(origin(&[connection, closure]).as_deref(), Some("web.php"));
+        let package = "Illuminate.Pipeline.{closure:/var/www/html/vendor/laravel/src/Pipeline.php:9}(Pipeline.php:9)";
+        assert_eq!(origin(&[package]), None);
+        let template = "__TwigTemplate_4f1c.doDisplay(blog/_entry.twig:38)";
+        assert_eq!(
+            origin(&["craft.web.View.render(View.php:512)", template]).as_deref(),
+            Some("blog/_entry.twig")
+        );
+    }
 
     #[test]
     fn reads_file_and_line_from_a_stack_frame() {

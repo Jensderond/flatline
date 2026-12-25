@@ -77,7 +77,8 @@ fn a_request_that_failed_is_no_fix() {
 
     for (status, expected) in [
         (302, "This request redirects, the pinned one didn’t"),
-        (404, "This request was refused, the pinned one wasn’t"),
+        (404, "This page wasn’t found, the pinned one was"),
+        (403, "This request was refused, the pinned one wasn’t"),
         (500, "This request failed, the pinned one didn’t"),
     ] {
         let result = compare(&page.analyze(), &quick(status).analyze());
@@ -91,7 +92,11 @@ fn a_request_that_failed_is_no_fix() {
         );
         let back = compare(&quick(status).analyze(), &page.analyze());
         assert!(
-            back.headline.starts_with("The pinned request") && back.changes.is_empty(),
+            back.headline.starts_with("The pinned ") && back.changes.is_empty(),
+            "{status}"
+        );
+        assert!(
+            back.note.contains("Pin this request") && result.note.contains("once it works"),
             "{status}"
         );
     }
@@ -105,7 +110,7 @@ fn the_same_outcome_is_compared() {
     assert!(same(result(500, 503)) && same(result(404, 403)));
     let mut unknown = quick(200).analyze();
     unknown.request.status = None;
-    assert!(same(compare(&unknown, &quick(500).analyze())));
+    assert!(same(compare(&unknown, &quick(200).analyze())));
 }
 
 // ---------------------------------------------------------------- around the limits
@@ -194,6 +199,163 @@ fn noise_around_a_limit_is_neither_gone_nor_new() {
 }
 
 #[test]
+fn what_is_measured_in_time_needs_20_ms_to_be_gone_or_new() {
+    let slow = |ms: f64| {
+        request(|r| {
+            r.php(60.0);
+            r.query("select * from `orders` order by `x`", ms);
+        })
+    };
+    assert_noise(
+        &slow(52.0),
+        &slow(37.0),
+        ["Same Slow query 52>37", "Same Slow query 37>52"],
+    );
+    assert_eq!(rows(&slow(52.0), &slow(31.0)), ["Gone Slow query 52>31"]);
+    assert_eq!(rows(&slow(52.0), &slow(12.0)), ["Gone Slow query 52>-"]);
+    let template = |ms: f64| {
+        request(|r| {
+            r.php(60.0);
+            r.template("page.twig", |r| r.php(ms));
+        })
+    };
+    let expected = ["Same Slow template 50>37", "Same Slow template 37>50"];
+    assert_noise(&template(50.0), &template(37.0), expected);
+    assert_eq!(rows(&template(50.0), &template(25.0)), ["Gone Slow template 50>-"]);
+}
+
+#[test]
+fn a_new_problem_is_not_taken_for_a_small_one_that_went() {
+    let elements = |filter: &str, times: usize, ms: f64| {
+        let sql =
+            format!("SELECT `id` FROM (SELECT `id` FROM `elements` WHERE {filter}) `x` INNER JOIN `elements` ON a = b");
+        looped(times, &sql, ms)
+    };
+    let was = elements("`folderId` = ?", 12, 2.0);
+    let found = rows(&was, &elements("`sectionId` = ? AND `slug` = ?", 100, 8.0));
+    assert_eq!(found, ["Gone N+1 query 24>-", "New! N+1 query ->800"]);
+    // As large as the other one, it can be the same loop with another filter. Up to twice as long.
+    assert_eq!(
+        rows(&was, &elements("`sectionId` = ?", 12, 3.9)),
+        ["Worse N+1 query 24>47"]
+    );
+    assert_eq!(rows(&was, &elements("`sectionId` = ?", 12, 4.1)).len(), 2);
+
+    let with = |name: &'static str, ms: f64| {
+        request(|r| {
+            r.php(30.0);
+            r.template("layout.twig", |r| {
+                r.php(5.0);
+                r.template(name, |r| r.php(ms));
+            });
+        })
+    };
+    let found = rows(&with("teaser.twig", 60.0), &with("filters.twig", 900.0));
+    assert_eq!(found, ["Gone Slow template 60>-", "New! Slow template ->900"]);
+}
+
+#[test]
+fn a_loop_that_became_one_slow_query_is_gone() {
+    let fixed = request(|r| {
+        r.php(30.0);
+        r.query("select * from `authors` where `id` in (?, ?, ?)", 60.0);
+        r.php(30.0);
+    });
+    let found = rows(&looped(15, AUTHOR, 6.0), &fixed);
+    assert_eq!(found, ["Gone N+1 query 90>-", "New Slow query ->60"]);
+}
+
+#[test]
+fn a_template_that_was_there_already_is_not_a_renamed_one() {
+    let page = |teaser: bool, list: f64| {
+        request(|r| {
+            r.php(30.0);
+            if teaser {
+                r.template("teaser.twig", |r| r.php(80.0));
+            }
+            r.template("list.twig", |r| r.php(list));
+        })
+    };
+    let found = rows(&page(true, 5.0), &page(false, 90.0));
+    assert_eq!(found, ["Gone Slow template 80>-", "New Slow template ->90"]);
+}
+
+#[test]
+fn a_dev_server_that_does_not_answer_is_no_other_outcome() {
+    let page = |vite: bool| {
+        request(|r| {
+            r.php(50.0);
+            if vite {
+                let call = r.http("http://localhost:5173/@vite/client", 2.0, None);
+                r.fail(call, "refused");
+            }
+        })
+    };
+    let (headline, summary, found) = said(&page(false), &page(true));
+    assert_eq!((headline.as_str(), summary.as_str()), ("About as fast", SAME));
+    assert_eq!(found, ["New Failed HTTP call ->2"]);
+}
+
+#[test]
+fn each_problem_goes_with_the_one_that_looks_most_like_it() {
+    let filter = |column: &str| format!("select * from `authors` where `{column}` = ?");
+    let page = |loops: [(&str, f64); 2]| {
+        request(|r| {
+            for (column, ms) in loops {
+                turn(r, 20, &[&filter(column)], ms);
+                r.php(50.0);
+            }
+        })
+    };
+    let expected = ["Same N+1 query 160>158", "Same N+1 query 100>102"];
+    for now in [[("c", 5.1), ("d", 7.9)], [("d", 7.9), ("c", 5.1)]] {
+        let mut found = rows(&page([("a", 5.0), ("b", 8.0)]), &page(now));
+        found.sort_by_key(|row| std::cmp::Reverse(row.clone()));
+        assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn a_query_of_a_called_site_is_not_one_of_the_page() {
+    let page = |called: bool| {
+        request(|r| {
+            r.php(30.0);
+            if called {
+                let call = r.http("https://api.test/v1/x", 150.0, Some(200));
+                let start = 30.0;
+                for i in 0..12 {
+                    let at = start + 10.0 * f64::from(i);
+                    let query = r.query(AUTHOR, 0.0);
+                    let span = r.edit(query);
+                    span["parentSpanId"] = format!("{:016x}", call + 2).into();
+                    span["startTimeUnixNano"] = common::nanoseconds(at).into();
+                    span["endTimeUnixNano"] = common::nanoseconds(at + 8.0).into();
+                }
+            } else {
+                turn(r, 12, &[AUTHOR], 8.0);
+            }
+        })
+    };
+    assert_eq!(
+        rows(&page(false), &page(true)),
+        ["Gone N+1 query 96>-", "New N+1 query ->96"]
+    );
+}
+
+#[test]
+fn what_stays_under_the_limits_in_both_is_not_listed() {
+    let page = |sql: &str| {
+        request(|r| {
+            r.php(30.0);
+            r.query(sql, 40.0);
+            turn(r, 8, &[AUTHOR], 1.0);
+        })
+    };
+    let (was, now) = (page("select * from `a`"), page("select * from `a` limit 1"));
+    assert_eq!((said(&was, &now).1.as_str(), rows(&was, &now).len()), (SAME, 0));
+}
+
+#[test]
 fn what_really_went_is_gone_and_what_really_came_is_new() {
     let fixed = request(|r| {
         r.php(30.0);
@@ -205,8 +367,12 @@ fn what_really_went_is_gone_and_what_really_came_is_new() {
     assert_eq!(rows(&fixed, &page), ["New! N+1 query ->200"]);
     // The statement is still needed in a few other places.
     assert_eq!(rows(&page, &looped(4, AUTHOR, 5.0)), ["Gone N+1 query 200>-"]);
-    // Fewer rounds that take as long together are no fix.
-    assert_eq!(rows(&page, &looped(7, AUTHOR, 28.0)), ["Same N+1 query 200>196"]);
+    // Few rounds are no loop, however long they take. One slow run is another problem.
+    assert_eq!(rows(&page, &looped(7, AUTHOR, 28.0)), ["Gone N+1 query 200>-"]);
+    assert_eq!(
+        rows(&looped(11, AUTHOR, 8.0), &looped(8, AUTHOR, 8.0)),
+        ["Gone N+1 query 88>64"]
+    );
 
     let count = "select count(*) from `b`";
     let twice = |times: usize| {
@@ -218,11 +384,13 @@ fn what_really_went_is_gone_and_what_really_came_is_new() {
             }
         })
     };
-    assert_eq!(rows(&twice(2), &twice(1)), ["Gone Duplicate query 80>-"]);
+    assert_eq!(rows(&twice(2), &twice(1)), ["Gone Duplicate query 80>40"]);
 
     let call = |ms: f64| request(|r| _ = r.http("https://api.test/v1/x", ms, Some(200)));
     assert_eq!(rows(&call(420.0), &call(120.0)), ["Gone Slow HTTP call 420>-"]);
-    assert_eq!(rows(&call(420.0), &call(190.0)), ["Better Slow HTTP call 420>190"]);
+    // Under the limit, and by more than noise.
+    assert_eq!(rows(&call(420.0), &call(190.0)), ["Gone Slow HTTP call 420>190"]);
+    assert_eq!(rows(&call(190.0), &call(420.0)), ["New! Slow HTTP call 190>420"]);
 
     let many = |table: &str| {
         request(|r| {
@@ -283,13 +451,7 @@ fn a_changed_statement_is_the_same_loop() {
         assert_eq!(said(&page, &now).1, SAME, "{sql}");
         assert_eq!(rows(&page, &now), ["Same N+1 query 200>200"], "{sql}");
     }
-    // It asks for other rows of that table: it can be the same problem, or another one.
-    let other = looped(40, "select * from `authors` where `slug` = ?", 5.0);
-    let (_, summary, found) = said(&page, &other);
-    assert_eq!(
-        (summary.as_str(), found),
-        ("N+1 query changed.", vec!["Changed N+1 query 200>200".into()])
-    );
+
     // Another table, or writing instead of reading, is something else.
     let other = looped(40, "update `authors` set `seen` = ? where `id` = ?", 5.0);
     assert_eq!(rows(&page, &other), ["Gone N+1 query 200>-", "New! N+1 query ->200"]);
@@ -313,10 +475,8 @@ fn a_loop_that_moved_to_another_template_is_not_gone() {
         rows(&was, &in_template("list.twig", changed)),
         ["Same N+1 query 200>200"]
     );
-    assert_eq!(
-        rows(&was, &in_template("card.twig", changed)),
-        ["Changed N+1 query 200>200"]
-    );
+    let elsewhere = rows(&was, &in_template("card.twig", changed));
+    assert_eq!(elsewhere, ["Gone N+1 query 200>-", "New! N+1 query ->200"]);
 }
 
 #[test]
@@ -328,7 +488,7 @@ fn a_renamed_template_is_not_gone() {
         })
     };
     let changed = rows(&page("blog/list.twig"), &page("blog/index.twig"));
-    assert_eq!(changed, ["Changed Slow template 120>120"]);
+    assert_eq!(changed, ["Same Slow template 120>120"]);
 
     // Both templates were there all along: one got quicker and the other slower.
     let both = |a: f64, b: f64| {
@@ -374,14 +534,10 @@ fn a_stretch_without_work_survives_other_queries_around_it() {
     assert_eq!(rows(&page(&[posts], &[90.0, 90.0], &[menu]), &was), same, "joined");
 
     let shorter = page(&[posts], &[110.0], &[users, menu]);
-    assert_eq!(
-        rows(&was, &shorter),
-        ["Changed Unexplained PHP time 180>110"],
-        "or another one"
-    );
+    assert_eq!(rows(&was, &shorter), ["Better Unexplained PHP time 180>110"]);
 
     let elsewhere = page(&[users], &[180.0], &["select * from `footer`"]);
-    assert_eq!(rows(&was, &elsewhere), ["Changed Unexplained PHP time 180>180"]);
+    assert_eq!(rows(&was, &elsewhere), same);
     // Cut into many pieces, PHP still does the same work. That is no fix, and the other way round no new problem.
     let pieces = page(&[posts], &[45.0; 4], &[menu]);
     assert_eq!(rows(&was, &pieces), ["Changed Unexplained PHP time 180>-"]);
@@ -409,7 +565,7 @@ fn an_error_is_the_same_with_another_number_in_it() {
         (SAME.into(), vec!["Same Error 0>0".into()])
     );
     let other = broken("Undefined variable $title");
-    assert_eq!(rows(&was, &other), ["Gone Error 0>-", "New! Error ->0"]);
+    assert_eq!(rows(&was, &other), ["New! Error ->0"]);
 }
 
 #[test]
@@ -425,10 +581,90 @@ fn a_call_that_was_slow_and_now_fails_is_not_gone() {
     };
     let was = call("https://api.test/v1/x/41", 420.0, 200);
     let now = call("https://api.test/v1/x/42?page=2", 20.0, 500);
-    assert_eq!(rows(&was, &now), ["Changed! Failed HTTP call 420>20"]);
-    assert_eq!(rows(&now, &was), ["Changed Slow HTTP call 20>420"]);
+    let (headline, _, found) = said(&was, &now);
+    assert_eq!(headline, "This request has an error that the pinned one doesn’t");
+    assert_eq!(found, ["New! Failed HTTP call ->20"]);
+    assert_eq!(
+        rows(&now, &was),
+        ["Gone Failed HTTP call 20>-", "New! Slow HTTP call ->420"]
+    );
     let now = call("https://api.test/v1/x/42?page=2", 415.0, 200);
     assert_eq!(rows(&was, &now), ["Same Slow HTTP call 420>415"]);
+    // Sending something is another call than asking for it.
+    let mut sent = request(|r| {
+        r.php(50.0);
+        let call = r.http("https://api.test/v1/x/41", 420.0, Some(200));
+        r.edit(call)["attributes"][0]["value"]["stringValue"] = "POST".into();
+    });
+    sent.method = "GET";
+    assert_eq!(rows(&was, &sent).len(), 2);
+}
+
+/// A page with a loop, and with an exception that has this stack.
+fn thrown(status: u16, class: &str, message: &str, stack: &str, before_loop: bool) -> Request {
+    let mut r = request(|r| {
+        if !before_loop {
+            turn(r, 40, &[AUTHOR], 5.0);
+        }
+        let query = r.query("select * from `nope`", 1.0);
+        r.fail(query, message);
+        r.edit(query)["events"] = serde_json::json!([{
+            "name": "exception",
+            "timeUnixNano": common::nanoseconds(1.0),
+            "attributes": common::attributes(&[
+                ("exception.type", class.into()),
+                ("exception.message", message.into()),
+                ("exception.stacktrace", stack.into()),
+            ]),
+        }]);
+    });
+    r.status = status;
+    r
+}
+
+const STACK: &str = "X: x\n\tat Illuminate.Database.Connection.run(Connection.php:829)\n\tat App.Blog.show(Blog.php:3)";
+
+#[test]
+fn an_error_is_the_same_with_the_same_type_message_and_place() {
+    let sql = "Illuminate\\Database\\QueryException";
+    let was = thrown(500, sql, "Unknown column 'title' in 41", STACK, false);
+    let moved = STACK.replace("Blog.php:3", "Blog.php:7");
+    let same = said(&was, &thrown(500, sql, "Unknown column 'title' in 42", &moved, false));
+    assert_eq!((same.0.as_str(), same.1.as_str()), ("About as fast", SAME));
+
+    for (class, message, stack) in [
+        (sql, "Table 'db.tags' doesn't exist", STACK),
+        ("ErrorException", "Unknown column 'title' in 41", STACK),
+        (
+            sql,
+            "Unknown column 'title' in 41",
+            &STACK.replace("Blog.php", "News.php"),
+        ),
+        (sql, "Unknown column 'title' in 41", &STACK[..60]),
+    ] {
+        let (headline, summary, found) = said(&was, &thrown(500, class, message, stack, true));
+        assert_eq!(
+            headline, "This request has another error than the pinned one",
+            "{message}"
+        );
+        assert_eq!(summary, "Both have status 500.");
+        assert_eq!(found, ["New! Error ->0"], "the loop that wasn't reached isn't gone");
+    }
+}
+
+#[test]
+fn a_page_that_breaks_off_with_status_200_is_no_fix() {
+    let page = looped(40, AUTHOR, 5.0);
+    let broken = thrown(200, "Error", "Class Foo not found", STACK, true);
+    let (headline, summary, found) = said(&page, &broken);
+    assert_eq!(headline, "This request has an error that the pinned one doesn’t");
+    assert_eq!(
+        (summary.as_str(), found),
+        ("Both have status 200.", vec!["New! Error ->0".to_owned()])
+    );
+    // And when it is solved, that is a fix.
+    let broken = thrown(200, "Error", "Class Foo not found", STACK, false);
+    assert_eq!(rows(&broken, &page), ["Gone Error 0>-", "Same N+1 query 200>200"]);
 }
 
 // ---------------------------------------------------------------- what wasn't measured

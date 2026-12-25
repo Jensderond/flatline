@@ -31,8 +31,8 @@ type Running = Result<Vec<Project>, DockerError>;
 type Arrivals = Result<Vec<Analysis>, JaegerError>;
 /// For answers from threads, with the name of the project.
 type Line<T> = (Sender<(String, T)>, Receiver<(String, T)>);
-/// A request to pin: its trace ID, and the request as Jaeger sent it.
-type Traced = (String, Result<Vec<u8>, String>);
+/// A request to pin: which question this answers, and the request as Jaeger sent it.
+type Traced = (u64, Result<Vec<u8>, String>);
 
 /// What is asked about the projects on this Mac.
 pub trait Projects {
@@ -175,9 +175,11 @@ struct Following<P> {
     answers: Line<Option<u64>>,
     /// New requests per project, also from threads.
     arrivals: Line<Arrivals>,
-    /// Requests to pin, also from threads, and per project which one is awaited.
+    /// Requests to pin, also from threads. Per project the question of which the answer is awaited, and how many were
+    /// asked: a late answer to an earlier one doesn't count, not even about the same request.
     traces: Line<Traced>,
-    pinning: HashMap<String, String>,
+    pinning: HashMap<String, u64>,
+    pins_asked: u64,
     looked: Option<Instant>,
     open: Option<String>,
     /// The open project doesn't run any more. It stays open until another one is chosen.
@@ -215,6 +217,7 @@ impl<P: Projects> Following<P> {
             arrivals: channel(),
             traces: channel(),
             pinning: HashMap::new(),
+            pins_asked: 0,
             looked: None,
             open: None,
             stopped: false,
@@ -279,10 +282,16 @@ impl<P: Projects> Following<P> {
             return;
         }
         let look_up = self.source.trace(running, &trace_id);
-        self.pinning.insert(project.to_owned(), trace_id.clone());
+        self.pins_asked += 1;
+        let question = self.pins_asked;
+        self.pinning.insert(project.to_owned(), question);
         let unreadable = Err("This request can’t be pinned: its trace can’t be read".to_owned());
-        let otherwise = (trace_id.clone(), unreadable);
-        ask(&self.traces.0, project, move || (trace_id, look_up()), otherwise);
+        ask(
+            &self.traces.0,
+            project,
+            move || (question, look_up()),
+            (question, unreadable),
+        );
         self.look_at_pins(QUICK);
     }
 
@@ -291,12 +300,12 @@ impl<P: Projects> Following<P> {
         let until = Instant::now() + wait;
         let mut news = false;
         while !self.pinning.is_empty()
-            && let Ok((name, (trace_id, trace))) = self
+            && let Ok((name, (question, trace))) = self
                 .traces
                 .1
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
         {
-            if self.pinning.get(&name) != Some(&trace_id) {
+            if self.pinning.get(&name) != Some(&question) {
                 continue;
             }
             self.pinning.remove(&name);
@@ -461,9 +470,11 @@ impl<P: Projects> Following<P> {
         if is_open && !self.stopped {
             self.jaeger.heard(arrivals.is_ok());
         }
+        // That a request couldn't be pinned has been told by now, and Jaeger answers again.
+        let forgot = arrivals.is_ok() && self.keeper.forget_refusal(name);
         let arrivals = arrivals.unwrap_or_default();
         if arrivals.is_empty() {
-            return false;
+            return forgot && is_open;
         }
         let requests = self.requests.entry(name.to_owned()).or_default();
         for analysis in arrivals {
@@ -504,8 +515,8 @@ impl<P: Projects> Following<P> {
     fn snapshot(&self) -> Snapshot {
         let pinned = self.open.as_ref().map(|open| self.keeper.of(open)).unwrap_or_default();
         Snapshot {
-            pinned: pinned.request,
-            pin_problem: pinned.problem,
+            pinned: pinned.request.clone(),
+            pin_problem: pinned.problem(),
             projects: self.projects.iter().map(|known| known.listed.clone()).collect(),
             open: self.open.clone(),
             requests: self.requests().to_vec(),

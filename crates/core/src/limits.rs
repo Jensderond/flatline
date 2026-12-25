@@ -39,15 +39,14 @@ pub const WAITING_MS: f64 = 50.0;
 /// Points of the heartbeat over the length of the request.
 pub const HEARTBEAT_POINTS: usize = 1000;
 
-/// What reaches this part of a limit is remembered, so that comparing doesn't take noise around a limit for a problem
-/// that is gone or new.
-pub const NEAR: f64 = 0.75;
-/// In compare, a loop that became too short to be a finding is still there when it kept this part of its time.
-pub const STILL_THERE: f64 = 0.5;
-
-/// In compare, a finding changed when its cost moved by at least this share and this much time.
+/// In compare, a finding changed when its cost moved by at least this share and this much time. Gone and new need as
+/// much, or this share of its count when that is what its limit is about. So what comes this close to a limit is
+/// remembered.
 pub const CHANGED_SHARE: f64 = 0.25;
 pub const CHANGED_MS: f64 = 20.0;
+/// Findings with other SQL or another name can only be the same problem when neither takes more than this many times as
+/// long as the other.
+pub const COMPARABLE: f64 = 2.0;
 /// A finding that got this much worse asks for attention.
 pub const MUCH_WORSE_SHARE: f64 = 0.5;
 /// Below this share or this much time two requests are "about as fast", when a finding explains the difference.

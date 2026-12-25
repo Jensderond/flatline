@@ -136,9 +136,6 @@ pub struct StatementRuns {
     pub slowest_ms: f64,
     /// Every run had exactly the same text, without placeholders.
     pub identical: bool,
-    /// In the whole request, so also the quick runs of a slow query.
-    pub all_runs: usize,
-    pub all_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +194,8 @@ pub struct ErrorEvidence {
     pub message: String,
     /// The calls that led to it, innermost first.
     pub stack: Vec<String>,
+    /// The first file on the way that isn't of the framework or a package.
+    pub origin: Option<String>,
     /// The query that failed.
     pub sql: Option<String>,
 }

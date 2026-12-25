@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Analysis, Layer, Request};
 use crate::finding::{Finding, Kind};
 use crate::limits;
-use crate::matching::{self, Link, Match};
+use crate::matching::{self, Match};
 use crate::texts::time;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,8 +14,8 @@ pub struct Comparison {
     pub headline: String,
     /// `N+1 query is gone. 1 new finding.`
     pub summary: String,
-    /// One of the two failed or redirected, so a difference says nothing about the code: `changes` holds only the
-    /// errors that this request has.
+    /// One of the two failed or redirected, or this one has another error, so a difference says nothing about the code:
+    /// `changes` holds only the errors that are new.
     pub other_outcome: bool,
     /// That a difference between two runs can be noise.
     pub note: String,
@@ -57,15 +57,13 @@ pub enum What {
     Better,
     New,
     Worse,
-    /// It isn't sure that both are the same problem.
+    /// PHP time without a name that came or went, while PHP took about as long in all.
     Changed,
     Same,
 }
 
 const NOTE: &str =
     "These are two single runs, so a small difference can be noise. Load the page a few times to be sure.";
-const OTHER_OUTCOME: &str = "So the figures don’t say whether a change in the code helped. Load the page again until both have the same status.";
-
 /// Only requests of the same page can be compared.
 pub fn same_page(a: &Request, b: &Request) -> bool {
     a.method == b.method && a.path == b.path
@@ -75,14 +73,13 @@ pub fn same_page(a: &Request, b: &Request) -> bool {
 enum Outcome {
     Page,
     Redirect,
-    /// Such as 404.
     Refused,
     Failed,
 }
 
-/// `None` when the trace doesn't say.
-fn outcome(request: &Request) -> Option<Outcome> {
-    Some(match request.status? {
+/// A page of which the trace has no status is taken for one that worked.
+fn outcome(request: &Request) -> Outcome {
+    match request.status.unwrap_or(200) {
         // The page was made, but the browser had it already.
         304 => Outcome::Page,
         status => match status / 100 {
@@ -91,57 +88,65 @@ fn outcome(request: &Request) -> Option<Outcome> {
             5.. => Outcome::Failed,
             _ => Outcome::Page,
         },
-    })
+    }
 }
 
 pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
-    let (was, now) = (outcome(&pinned.request), outcome(&current.request));
-    if let (Some(was), Some(now)) = (was, now)
-        && was != now
-    {
-        return with_other_outcome(pinned, current, was, now);
-    }
-    let changes = changes(pinned, current);
-    Comparison {
-        headline: headline(&changes, pinned.totals.duration_ms, current.totals.duration_ms),
-        summary: summary(&changes, pinned, current),
-        other_outcome: false,
-        note: NOTE.to_owned(),
-        figures: figures(pinned, current),
-        changes,
-    }
-}
-
-/// A page that fails is quick and has few findings, but that is no improvement.
-fn with_other_outcome(pinned: &Analysis, current: &Analysis, was: Outcome, now: Outcome) -> Comparison {
-    let headline = match (was, now) {
-        (_, Outcome::Failed) => "This request failed, the pinned one didn’t",
-        (_, Outcome::Redirect) => "This request redirects, the pinned one didn’t",
-        (_, Outcome::Refused) => "This request was refused, the pinned one wasn’t",
-        (Outcome::Failed, _) => "The pinned request failed, this one didn’t",
-        (Outcome::Redirect, _) => "The pinned request redirected, this one didn’t",
-        _ => "The pinned request was refused, this one wasn’t",
-    };
-    let status = |analysis: &Analysis| {
-        analysis
-            .request
-            .status
-            .map_or(String::new(), |status| status.to_string())
-    };
     let mut changes = changes(pinned, current);
-    changes.retain(|change| {
-        let mut current = change.current.iter().map(|i| &current.findings[*i]);
-        change.what == What::New && current.any(|finding| finding.kind == Kind::Error)
-    });
+    let is_new_error = |change: &Change| {
+        let mut now = change.current.iter().map(|i| &current.findings[*i]);
+        let failed = now.any(|finding| matches!(finding.kind, Kind::Error | Kind::FailedHttpCall));
+        change.what == What::New && !change.dev && failed
+    };
     let mut figures = figures(pinned, current);
+    let (was, now) = (outcome(&pinned.request), outcome(&current.request));
+    let other_outcome = was != now || changes.iter().any(is_new_error);
+    if !other_outcome {
+        return Comparison {
+            headline: headline(&changes, pinned.totals.duration_ms, current.totals.duration_ms),
+            summary: summary(&changes, pinned, current),
+            other_outcome,
+            note: NOTE.to_owned(),
+            figures,
+            changes,
+        };
+    }
+
+    // A page that fails is quick and has few findings, but that is no improvement.
+    changes.retain(is_new_error);
     for figure in &mut figures {
         figure.change = None;
     }
+    let not_found = |analysis: &Analysis| matches!(analysis.request.status, Some(404 | 410));
+    let headline = match (was, now) {
+        (Outcome::Failed, Outcome::Failed) => "This request has another error than the pinned one",
+        _ if was == now => "This request has an error that the pinned one doesn’t",
+        (_, Outcome::Failed) => "This request failed, the pinned one didn’t",
+        (_, Outcome::Redirect) => "This request redirects, the pinned one didn’t",
+        (_, Outcome::Refused) if not_found(current) => "This page wasn’t found, the pinned one was",
+        (_, Outcome::Refused) => "This request was refused, the pinned one wasn’t",
+        (Outcome::Failed, _) => "The pinned request failed, this one didn’t",
+        (Outcome::Redirect, _) => "The pinned request redirected, this one didn’t",
+        (Outcome::Refused, _) if not_found(pinned) => "The pinned page wasn’t found, this one was",
+        _ => "The pinned request was refused, this one wasn’t",
+    };
+    let status = |analysis: &Analysis| analysis.request.status.unwrap_or(200);
+    let summary = if status(pinned) == status(current) {
+        format!("Both have status {}.", status(current))
+    } else {
+        format!("Status {} instead of {}.", status(current), status(pinned))
+    };
+    // The pinned one stays as it is.
+    let advice = if now == Outcome::Page && changes.is_empty() {
+        "Pin this request to compare the next ones with it."
+    } else {
+        "Load the page again once it works."
+    };
     Comparison {
         headline: headline.to_owned(),
-        summary: format!("Status {} instead of {}.", status(current), status(pinned)),
-        other_outcome: true,
-        note: OTHER_OUTCOME.to_owned(),
+        summary,
+        other_outcome,
+        note: format!("So the figures don’t say whether a change in the code helped. {advice}"),
         figures,
         changes,
     }
@@ -258,7 +263,13 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
         }
         let cost = |some: &[&Finding]| (!some.is_empty()).then(|| some.iter().map(|finding| finding.cost_ms).sum());
         let (was_ms, now_ms): (Option<f64>, Option<f64>) = (cost(&found.pinned), cost(&found.current));
-        let what = what(&found, was_ms, now_ms, pinned, current);
+        let what = what(
+            &found,
+            (was.is_empty(), was_ms),
+            (now.is_empty(), now_ms),
+            pinned,
+            current,
+        );
         let any = |indexes: &[usize], is: fn(&Finding) -> bool, analysis: &Analysis| {
             indexes.iter().any(|i| is(&analysis.findings[*i]))
         };
@@ -266,11 +277,6 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
             && match what {
                 What::New => true,
                 What::Worse => now_ms.unwrap_or(0.0) >= was_ms.unwrap_or(0.0) * (1.0 + limits::MUCH_WORSE_SHARE),
-                // It was only slow, and now it fails.
-                What::Changed => {
-                    let failed = |finding: &Finding| finding.kind == Kind::FailedHttpCall;
-                    any(&now, failed, current) && !any(&was, failed, pinned)
-                }
                 _ => false,
             };
         let dev = if now.is_empty() {
@@ -294,33 +300,46 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
     rows.into_iter().map(|(change, _)| change).collect()
 }
 
-fn what(found: &Match, was: Option<f64>, now: Option<f64>, pinned: &Analysis, current: &Analysis) -> What {
-    let finding = found.current.first().or(found.pinned.first());
-    let kind = finding.map(|finding| finding.kind);
-    let (Some(was), Some(now)) = (was, now) else {
-        let gone = now.is_none();
-        let cost = was.or(now).unwrap_or(0.0);
-        // Queries that come or go cut such a stretch in pieces or join them, and then PHP still does the same work.
-        if kind == Some(Kind::UnexplainedPhpTime) {
-            let moved = if gone {
-                php_ms(pinned) - php_ms(current)
-            } else {
-                php_ms(current) - php_ms(pinned)
-            };
-            if moved < cost * limits::STILL_THERE {
-                return What::Changed;
+/// `was` and `now`: whether it stayed under the limits there, and what it cost.
+fn what(
+    found: &Match,
+    was: (bool, Option<f64>),
+    now: (bool, Option<f64>),
+    pinned: &Analysis,
+    current: &Analysis,
+) -> What {
+    let (was_ms, now_ms) = (was.1.unwrap_or(0.0), now.1.unwrap_or(0.0));
+    let difference = now_ms - was_ms;
+    // Two amounts differ more than noise does, from this part of `whole` on.
+    let differs = |a: f64, b: f64, whole: f64| (a - b).abs() >= whole * limits::CHANGED_SHARE;
+    let in_time = |a: f64, b: f64, whole: f64| (a - b).abs() >= limits::CHANGED_MS && differs(a, b, whole);
+    if was.0 || now.0 {
+        let count = |some: &[&Finding]| some.iter().map(|finding| finding.count).sum::<usize>() as f64;
+        let over = if was.0 { &found.current } else { &found.pinned };
+        let is_other = match over[0].kind {
+            // It isn't in the other request at all, or not near a limit.
+            _ if was.1.is_none() || now.1.is_none() => true,
+            Kind::SlowQuery | Kind::SlowTemplate | Kind::SlowHttpCall | Kind::UnexplainedPhpTime => {
+                in_time(was_ms, now_ms, was_ms.max(now_ms))
             }
+            _ => {
+                let (was, now) = (count(&found.pinned), count(&found.current));
+                differs(was, now, was.max(now))
+            }
+        };
+        // Queries that come or go cut such a stretch in pieces or join them, and then PHP still does the same work.
+        let php = (php_ms(current) - php_ms(pinned)) * difference.signum();
+        if is_other && over[0].kind == Kind::UnexplainedPhpTime && !in_time(php.max(0.0), 0.0, was_ms.max(now_ms)) {
+            return What::Changed;
         }
-        return if gone { What::Gone } else { What::New };
-    };
-    let difference = now - was;
-    let moved = difference.abs() >= was * limits::CHANGED_SHARE && difference.abs() >= limits::CHANGED_MS;
-    match found.link {
-        Link::Unsure => What::Changed,
-        Link::IfEqual if moved => What::Changed,
-        _ if !moved => What::Same,
-        _ if difference < 0.0 => What::Better,
-        _ => What::Worse,
+        if is_other {
+            return if now.0 { What::Gone } else { What::New };
+        }
+    }
+    match in_time(was_ms, now_ms, was_ms) {
+        false => What::Same,
+        true if difference < 0.0 => What::Better,
+        true => What::Worse,
     }
 }
 
