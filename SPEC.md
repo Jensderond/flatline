@@ -80,6 +80,11 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Unexplained PHP time | a stretch of ≥ 100 ms without any span |
 
 - Ranked by cost in ms; errors come first.
+- Every finding says what a fix saves at most: for a loop that is the loop's whole time.
+- The same literal query ≥ 10 times is N+1 or repeated, not duplicate. A 5xx answer
+  without an exception is an error too.
+- A slow template's self time leaves out its queries, calls and file lookups, because
+  those are counted in their own findings.
 - Statements that belong to the same loop become one finding, so costs aren't
   counted twice.
 - What only happens in a dev setup (schema lookups, the Vite ping) is marked `dev`
