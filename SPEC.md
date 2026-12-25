@@ -262,7 +262,10 @@ or if the only way left breaks a rule in this spec, such as changing a project's
   with new page loads appearing by themselves. Another website can't read its data.
 - Every state in the table above has been seen on screen, in the app and in the browser.
 - The icon the user chose is in the app and in the browser tab.
-- The README explains how to build, install and use it.
+- The README starts with the logo, the name with one line on what Flatline does, and a
+  screenshot of the finished app with clear findings (lab or made-up data). It looks good on
+  GitHub in light and dark mode. Then it explains how to build, install and use the Mac app and
+  the web UI.
 
 ## Working agreements
 

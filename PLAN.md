@@ -25,7 +25,8 @@ Pieces 2 to 8 follow the mockup and start once the user has approved it.
   catch problems with Safari. Check: Chrome and Safari, a foreign website is refused.
 - [ ] **7b. App icon.** Three different designs, one round of improvements, the user picks; then
   `.icns` and favicon of the chosen one. Source files in `assets/icon`. Runs next to the rest.
-- [ ] **8. Finish.** `.app` with icon, one install command, README with images from the lab, wording,
+- [ ] **8. Finish.** `.app` with icon, one install command, README that starts with logo, one line and a screenshot of
+  the finished app (style: Vitals' README; check on GitHub in light and dark), wording,
   resource use when idle, licence of bundled fonts.
 - [ ] **9. Final walk.** A fresh agent goes through "Done means" in the app and the browser, full test
   suite and build. Then restore the Craft test site's `.ddev` and clean up.
