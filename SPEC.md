@@ -71,7 +71,7 @@ It says that a difference between two single runs can be noise. A request to ano
 not compared. A finding counts as changed from 25% and
 at least 20 ms. Without a finding that explains it, a request only counts as faster or slower
 from 25% and at least 25 ms. A finding is gone when it is under its
-limit and less than half of it is left: of the time (and at least 20 ms less), and for findings
+limit and less than half of it is left: of the time, and for findings
 measured in counts of the count too. "New" is the mirror image. A request
 with another outcome (failed, redirected, or with an error the pinned one doesn't have) is shown
 next to the pinned one, but nothing is called gone or faster.
