@@ -26,13 +26,17 @@ browser and editor open next to it.
 ## Screens
 
 One window, or one browser tab, usable from 900 × 600. Everything works with mouse and keyboard.
+The approved mockup, `mockups/index.html`, shows layout, texts and behaviour; where it and
+this text differ, this text wins.
 
 ### Main screen: findings first
 
 - **Header:** project switcher, request (method, path, status), age, live state.
-- **Heartbeat:** the request from start to end as a dotted ECG line. Height is the
-  activity at that moment; query bursts are spikes. Selecting a finding highlights
-  its part of the line.
+- **Heartbeat:** the request from start to end as a solid ECG line. Height is the
+  activity at that moment; query bursts are spikes. Work that only happens in development
+  is drawn low. The costliest causes are labelled on the line, and dashes mark where PHP
+  waits for one query or call. Dots mean nothing was measured. Selecting a finding
+  highlights its part of the line.
 - **Big figure:** total duration, large, with query and span counts below.
 - **Layer bar:** a solid bar with drips for database, templates, files, HTTP and
   PHP/other. Drip length is that layer's share of the time. Each moment counts for
@@ -42,13 +46,16 @@ One window, or one browser tab, usable from 900 × 600. Everything works with mo
 
 ### Finding detail
 
-Opens in place of the list, so the heartbeat stays visible. Shows the evidence, a
+Opens beside the list; the heartbeat stays visible. Shows the evidence, a
 one-line explanation of why it matters, and the usual kind of fix.
 
 ### Requests
 
 Recent requests of the project, newest first: method, path, status, time, queries,
-findings. Filter by path. New requests are followed until you select an older one.
+findings. Filter by path. A sidebar, or a drawer in a narrow
+window. Page loads and failed requests are followed until you select an older one. While you
+read a trace, a comparison or a finding you picked, only a new load of the same page takes
+over; others show as "1 newer request".
 
 ### Trace
 
@@ -60,7 +67,8 @@ A link opens the same trace in Jaeger.
 
 The pinned request next to the current one: duration, duration without outgoing
 HTTP, queries, templates, file lookups, and findings that are new, gone or changed.
-It says that a difference between two single runs can be noise.
+It says that a difference between two single runs can be noise. A request to another page is
+not compared. A finding counts as changed from 25% and at least 5 ms.
 
 ## Findings
 
@@ -79,7 +87,10 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Error | an exception or failed span |
 | Unexplained PHP time | a stretch of ≥ 100 ms without any span |
 
-- Ranked by cost in ms; errors come first.
+- Ranked by cost in ms; errors come first. Findings of one template that renders in a loop
+  stand together under its name with their total, the N+1 first.
+- Red ("needs attention") from 15% of the request and 100 ms, and for every error. Counts of
+  findings leave out `dev`.
 - Every finding says what a fix saves at most: for a loop that is the loop's whole time.
 - The same literal query ≥ 10 times is N+1 or repeated, not duplicate. A 5xx answer
   without an exception is an error too.
@@ -149,7 +160,7 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
 ## Design
 
 A real desktop app, not a terminal. From Vitals (`~/work/vitals/docs/dashboard-dark.png`,
-`look.blood`) it takes the theme and colors, and motifs where they help, such as the dotted
+`look.blood`) it takes the theme and colors, and motifs where they help, such as the
 heartbeat and the drips. Layout, typography, spacing and controls are those of a good
 native desktop app. Dark only in this version.
 
@@ -165,7 +176,7 @@ native desktop app. Dark only in this version.
 | Selected row | `#4d0e17` |
 | Second series | `#d9b3a8` |
 
-- A proportional interface font for text and controls; monospace only for SQL, paths, code
+- Sofia Sans for text and controls, Geist Mono for code, both bundled (SIL Open Font License); monospace only for SQL, paths, code
   and figures that must line up. No character grid.
 - Visible, clickable controls with hover, focus and pressed states; keyboard shortcuts are
   an extra, shown in tooltips or menus.
