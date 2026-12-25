@@ -219,7 +219,7 @@ fn new_requests_come_first_and_a_grown_one_replaces_itself() {
     let many = (0..150).map(|i| request(&format!("m{i}"), 100 + i)).collect();
     mac.borrow_mut().jaeger.insert("shop".into(), many);
     following.look();
-    assert_eq!(following.snapshot().requests.len(), MOST_REQUESTS);
+    assert_eq!(following.snapshot().requests.len(), limits::KEPT);
     assert_eq!(ids(&following.snapshot())[0], "m149");
 }
 

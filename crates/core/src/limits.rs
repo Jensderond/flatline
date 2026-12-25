@@ -34,6 +34,10 @@ pub const COMPANY: f64 = 0.05;
 /// A gap mentions file lookups when they can be more than this part of it.
 pub const LOOKUPS_IN_GAP: f64 = 0.05;
 
+/// As many traces as the add-on lets Jaeger keep, and as many as Flatline reads of them when it starts.
+pub const KEPT: usize = 100;
+pub const AT_START: usize = 20;
+
 /// PHP waits for one query or HTTP call of at least this long.
 pub const WAITING_MS: f64 = 50.0;
 /// Points of the heartbeat over the length of the request.

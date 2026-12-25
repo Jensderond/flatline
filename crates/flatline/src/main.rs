@@ -10,7 +10,7 @@ mod web;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use flatline_core::{Analysis, Docker, Feed, Jaeger, Problem, Project, Trace, texts};
+use flatline_core::{Analysis, Docker, Feed, Jaeger, Problem, Project, Trace, limits, texts};
 
 const USAGE: &str = "\
 Shows what made a page of a local DDEV site slow.
@@ -204,7 +204,12 @@ fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
         }
         std::thread::sleep(PAUSE);
     }
-    last.ok_or_else(|| format!("trace {id} isn’t in Jaeger. It keeps the last 100 traces, and none after a restart."))
+    last.ok_or_else(|| {
+        format!(
+            "trace {id} isn’t in Jaeger. It keeps the last {} traces, and none after a restart.",
+            limits::KEPT
+        )
+    })
 }
 
 /// The last page that was loaded, or else the last request.

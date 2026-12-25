@@ -3,14 +3,10 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flatline_core::{Analysis, Docker, DockerError, Feed, Jaeger, JaegerError, Project};
 
 use crate::live::Projects;
-
-/// How far back the newest request of a project is looked up.
-const PERIOD: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub struct Local {
@@ -72,14 +68,6 @@ impl Projects for Local {
 
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
         let jaeger = Jaeger::of(project);
-        Box::new(move || newest(&jaeger?, known))
+        Box::new(move || jaeger?.newest(known).ok()?)
     }
-}
-
-fn newest(jaeger: &Jaeger, known: Option<u64>) -> Option<u64> {
-    let now = SystemTime::now();
-    // Jaeger is asked in whole seconds, so a second after the known one.
-    let from = known.map_or(now - PERIOD, |known| UNIX_EPOCH + Duration::from_millis(known + 1000));
-    let summaries = jaeger.summaries(from, now + Duration::from_secs(60), 1, None).ok()?;
-    summaries.iter().map(|summary| summary.start / 1_000_000).max()
 }

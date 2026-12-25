@@ -163,7 +163,7 @@ flatline inspect my-site --json
    and counts the file lookups. It keeps the last 100 traces in
    [Jaeger](https://www.jaegertracing.io), in a container next to your site.
 2. Flatline asks Docker which DDEV projects are running, and asks Jaeger for new
-   traces.
+   traces. When it starts, it reads the last 20.
 3. It puts the queries of one loop together, finds out how much time each
    problem costs, and sorts them.
 

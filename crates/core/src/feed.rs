@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::jaeger::{Jaeger, JaegerError, Summary};
+use crate::jaeger::{AHEAD, Jaeger, JaegerError, Summary};
+use crate::limits;
 use crate::trace::Trace;
 
 /// Call [`Feed::poll`] every second or so.
@@ -28,15 +29,14 @@ pub struct Arrival {
     pub json: Vec<u8>,
 }
 
-/// How far back the first question goes, and for how many traces.
-const FIRST_PERIOD: Duration = Duration::from_secs(3600);
-const FIRST_LIMIT: usize = 20;
 /// Later questions start this long before the newest known request, because slow requests arrive after quick ones.
 /// When nothing came in for as long, they start after it: Jaeger then has nothing to read.
 const OVERLAP: Duration = Duration::from_secs(30);
 const LIMIT: usize = 50;
 /// Requests of about the overlap and longer are asked for apart. A little shorter, because they arrive late.
 const LONG: Duration = Duration::from_secs(25);
+/// For which they are looked up this far back.
+const LONGEST: Duration = Duration::from_secs(3600);
 /// A trace that isn't complete and doesn't change for this long never will be: the request broke off.
 const GIVE_UP: Duration = Duration::from_secs(5);
 
@@ -48,14 +48,14 @@ impl Feed {
     /// What is new since the last time, oldest first.
     pub fn poll(&mut self, jaeger: &Jaeger) -> Result<Vec<Arrival>, JaegerError> {
         let now = SystemTime::now();
-        let until = now + Duration::from_secs(60);
         let is_first = self.newest.is_none();
-        let mut summaries = match self.period_start() {
-            None => jaeger.summaries(now - FIRST_PERIOD, until, FIRST_LIMIT, None)?,
+        let mut summaries = match self.period_start(now) {
+            None => jaeger.latest(limits::AT_START)?,
             Some(from) => {
+                let until = now + AHEAD;
                 let mut found = jaeger.summaries(from, until, LIMIT, None)?;
                 // A request that ran longer than the overlap started before this period.
-                found.extend(jaeger.summaries(now - FIRST_PERIOD, until, LIMIT, Some(LONG))?);
+                found.extend(jaeger.summaries(now - LONGEST, until, LIMIT, Some(LONG))?);
                 found
             }
         };
@@ -84,7 +84,7 @@ impl Feed {
             self.remember(summary, trace.is_complete());
             arrivals.push(Arrival { trace, json });
         }
-        self.forget_old();
+        self.forget_old(now);
         Ok(arrivals)
     }
 
@@ -108,8 +108,9 @@ impl Feed {
         self.known.insert(summary.trace_id.clone(), known);
     }
 
-    /// By the clock of the traces, which can differ from the one of this Mac.
-    fn period_start(&self) -> Option<SystemTime> {
+    /// By the clock of the traces, which can differ from the one of this Mac. One that was ahead for a while doesn't hide
+    /// what comes after it.
+    fn period_start(&self, now: SystemTime) -> Option<SystemTime> {
         let (newest, found) = self.newest?;
         let newest = Duration::from_nanos(newest);
         let after = if found.elapsed() < OVERLAP {
@@ -122,13 +123,15 @@ impl Feed {
             .values()
             .filter(|known| !known.complete && known.changed.elapsed() < GIVE_UP);
         let coming_in = coming_in.map(|known| Duration::from_nanos(known.start).saturating_sub(OVERLAP));
-        Some(UNIX_EPOCH + coming_in.chain([after]).min()?)
+        let start = UNIX_EPOCH + coming_in.chain([after]).min()?;
+        Some(start.min(now - OVERLAP))
     }
 
     /// Longer than any question goes back, so nothing is news twice.
-    fn forget_old(&mut self) {
+    fn forget_old(&mut self, now: SystemTime) {
         let Some((newest, _)) = self.newest else { return };
-        let from = u128::from(newest).saturating_sub(2 * FIRST_PERIOD.as_nanos());
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let from = now.min(newest.into()).saturating_sub(2 * LONGEST.as_nanos());
         self.known.retain(|_, known| u128::from(known.start) >= from);
     }
 }
@@ -150,7 +153,7 @@ mod tests {
     #[test]
     fn notices_new_and_growing_traces_only() {
         let mut feed = Feed::new();
-        assert!(feed.period_start().is_none());
+        assert!(feed.period_start(SystemTime::now()).is_none());
         assert!(feed.is_news(&summary("a", 1000, 5)));
         feed.remember(&summary("a", 1000, 5), true);
         assert!(!feed.is_news(&summary("a", 1000, 5)));
@@ -160,7 +163,7 @@ mod tests {
     #[test]
     fn keeps_the_period_short_but_waits_for_what_is_coming_in() {
         let start = |feed: &Feed| {
-            feed.period_start()
+            feed.period_start(SystemTime::now())
                 .unwrap()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -178,11 +181,39 @@ mod tests {
             .map(|(start, found)| (start, found.checked_sub(OVERLAP).unwrap()));
         assert_eq!(start(&feed), 1101);
         feed.remember(&summary("later", 1200, 5), true);
-        feed.forget_old();
+        feed.forget_old(SystemTime::now());
         assert_eq!(feed.known.len(), 3);
         feed.remember(&summary("much later", 9000, 5), true);
-        feed.forget_old();
+        feed.forget_old(SystemTime::now());
         assert_eq!(feed.known.len(), 1);
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_hides_nothing_that_comes_after_it() {
+        let now = SystemTime::now();
+        let second = now.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        for idle in [Duration::ZERO, OVERLAP] {
+            let mut feed = Feed::new();
+            feed.remember(&summary("ahead", second + 7200, 5), true);
+            feed.remember(&summary("recent", second - 60, 5), true);
+            feed.newest = feed
+                .newest
+                .map(|(start, found)| (start, found.checked_sub(idle).unwrap()));
+            assert_eq!(feed.period_start(now), Some(now - OVERLAP));
+            feed.forget_old(now);
+            assert_eq!(feed.known.len(), 2, "or it would be news again");
+        }
+    }
+
+    #[test]
+    fn the_first_question_goes_far_back_and_asks_for_few() {
+        let (jaeger, asked) = crate::jaeger::tests::server(vec!["HTTP/1.1 200 OK\r\n\r\n{\"summaries\":[]}"]);
+        assert!(Feed::new().poll(&jaeger).unwrap().is_empty());
+        let asked = asked.join().unwrap().remove(0);
+        let year = |name: &str| asked.split_once(name).unwrap().1.get(1..11).unwrap().to_owned();
+        assert!(asked.contains("&query.searchDepth=20 "), "{asked}");
+        let (from, to) = (year("startTimeMin"), year("startTimeMax"));
+        assert!(from < to && from[..7] != to[..7], "a month or so: {asked}");
     }
 
     #[test]

@@ -49,6 +49,10 @@ struct RawSummary {
     span_count: usize,
 }
 
+/// How far back the last requests are looked for. What this costs depends on how many are asked for, and not on this.
+const FAR_BACK: Duration = Duration::from_secs(30 * 24 * 3600);
+/// The clock of a container can be ahead of the one of this Mac.
+pub(crate) const AHEAD: Duration = Duration::from_secs(24 * 3600);
 const TRIES: usize = 5;
 const PAUSE: Duration = Duration::from_millis(300);
 /// For a whole answer.
@@ -69,7 +73,28 @@ impl Jaeger {
         }
     }
 
-    /// Traces that started in this period, newest first. Jaeger reads every span of each, so keep the period short.
+    /// The last traces that Jaeger still has, newest first.
+    pub fn latest(&self, limit: usize) -> Result<Vec<Summary>, JaegerError> {
+        let now = SystemTime::now();
+        self.summaries(now - FAR_BACK, now + AHEAD, limit, None)
+    }
+
+    /// When the last trace started, in milliseconds since 1970, if there is one after `known`.
+    pub fn newest(&self, known: Option<u64>) -> Result<Option<u64>, JaegerError> {
+        let now = SystemTime::now();
+        // Asked in whole seconds, so a second after the known one. Then there is mostly nothing to read. One in the
+        // future says nothing about what comes next.
+        let from = known.map(|known| UNIX_EPOCH + Duration::from_millis(known + 1000));
+        let found = match from.filter(|from| *from <= now) {
+            Some(from) => self.summaries(from, now + AHEAD, 1, None)?,
+            None => self.latest(1)?,
+        };
+        let newest = found.first().map(|summary| summary.start / 1_000_000);
+        Ok(newest.filter(|newest| Some(*newest) != known))
+    }
+
+    /// Traces that started in this period, newest first. Jaeger reads every span of each, about 9 ms for a large one, so
+    /// ask for few or for a short period.
     /// With `longer_than` only traces with a span of at least that length: those Jaeger picks out quickly.
     pub fn summaries(
         &self,
@@ -278,6 +303,21 @@ pub(crate) mod tests {
             asked.contains("serviceName=my%20shop&query.startTimeMin=2026-12-25T15%3A34%3A10Z&"),
             "{asked}"
         );
+    }
+
+    #[test]
+    fn the_newest_trace_is_looked_up_after_the_known_one() {
+        let one = "HTTP/1.1 200 OK\r\n\r\n{\"summaries\":[{\"traceId\":\"ab\",\"minStartTimeUnixNano\":\"17000000\"}]}";
+        let none = "HTTP/1.1 200 OK\r\n\r\n{\"summaries\":[]}";
+        let (jaeger, asked) = server(vec![one, one, none, one]);
+        assert_eq!(jaeger.newest(None).unwrap(), Some(17));
+        assert_eq!(jaeger.newest(Some(17)).unwrap(), None, "no news");
+        assert_eq!(jaeger.newest(Some(1_798_212_849_000)).unwrap_or(None), None);
+        // A clock that was far ahead.
+        assert_eq!(jaeger.newest(Some(9_000_000_000_000)).unwrap(), Some(17));
+        let asked = asked.join().unwrap();
+        assert!(asked[1].contains("startTimeMin=1970-01-01T00%3A00%3A01Z"), "{asked:?}");
+        assert!(!asked[3].contains("startTimeMin=2255"), "{asked:?}");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flatline_core::{Analysis, DockerError, JaegerError, Pins, Problem, Project};
+use flatline_core::{Analysis, DockerError, JaegerError, Pins, Problem, Project, limits};
 use flatline_ui::{Listed, Snapshot, Source, Waker};
 
 use crate::local::Local;
@@ -23,8 +23,6 @@ const WAIT_FOR_OTHERS: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(3);
 /// Most answers of Jaeger are there within this time. After it, what the window asks for goes first.
 const QUICK: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 100 });
-/// Per project, as many as Jaeger keeps.
-const MOST_REQUESTS: usize = 100;
 
 /// What is asked runs on a thread of its own, so that something that hangs holds nothing else up.
 type Running = Result<Vec<Project>, DockerError>;
@@ -516,7 +514,7 @@ impl<P: Projects> Following<P> {
             requests.push(Arc::new(analysis));
         }
         requests.sort_by_key(|analysis| std::cmp::Reverse(analysis.request.started_at_ms));
-        requests.truncate(MOST_REQUESTS);
+        requests.truncate(limits::KEPT);
         known.listed.newest_ms = requests.first().map(|analysis| analysis.request.started_at_ms);
         true
     }
