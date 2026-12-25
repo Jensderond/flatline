@@ -16,13 +16,6 @@ fn window_in(state: &str, size: (f32, f32)) -> Window {
     window
 }
 
-fn copied(window: &mut Window) -> Option<String> {
-    window
-        .app
-        .take_copy_request()
-        .map(|copy| copy.content().text().to_owned())
-}
-
 #[test]
 fn every_state_says_what_is_the_matter() {
     let expected = [
@@ -48,13 +41,13 @@ fn every_state_says_what_is_the_matter() {
             assert!(window.app.find("flat").is_some(), "{state}");
             assert!(!window.shows("Live"), "{state}");
             window.press(Key::Text("c".into()));
-            assert_eq!(copied(&mut window).unwrap_or_default(), command, "{state}");
+            assert_eq!(window.copied().unwrap_or_default(), command, "{state}");
             if !command.is_empty() {
-                assert!(window.shows(command) && window.shows("Copied"), "{state}");
-                window.wait(2.2);
-                assert!(!window.shows("Copied"), "{state}");
+                assert!(window.shows(command) && window.shows("Copied the command"), "{state}");
+                window.seconds_pass(3);
+                assert!(!window.shows("Copied the command"), "{state}");
                 window.click("copy-command");
-                assert_eq!(copied(&mut window).as_deref(), Some(command), "{state}");
+                assert_eq!(window.copied().as_deref(), Some(command), "{state}");
             }
         }
     }
@@ -91,7 +84,7 @@ fn installing_takes_two_commands() {
     let mut window = window_in("no-addon", LARGE);
     assert!(window.shows("Then restart the project:"));
     window.click("copy-second");
-    assert_eq!(copied(&mut window).as_deref(), Some("ddev restart"));
+    assert_eq!(window.copied().as_deref(), Some("ddev restart"));
 }
 
 #[test]
@@ -158,7 +151,11 @@ fn old_data_has_no_way_to_newer_requests_and_leaves_c_to_the_findings() {
     window.press(Key::Text("n".into()));
     assert_eq!(window.on_screen(), older);
     window.press(Key::Text("c".into()));
-    assert!(copied(&mut window).is_none());
+    assert!(
+        window
+            .copied()
+            .is_some_and(|text| text.starts_with("Fix a performance problem"))
+    );
     window.snapshot.problem = None;
     window.send();
     assert!(window.shows("3 newer requests"));
@@ -203,7 +200,7 @@ fn with_tracing_off_the_figures_are_not_old() {
     assert!(window.shows("Not live") && !window.shows("last data"));
     assert!(!window.boxes_in("layers", ACCENT).is_empty());
     window.click("copy-command");
-    assert_eq!(copied(&mut window).as_deref(), Some("ddev apm on"));
+    assert_eq!(window.copied().as_deref(), Some("ddev apm on"));
 }
 
 #[test]
@@ -270,9 +267,9 @@ fn what_is_not_measured_says_how_to_measure_it() {
         assert_eq!(window.words_in("Files")[1..], ["not", "measured"]);
         assert!(!window.shows("template not measured"), "once is enough");
         window.click("copy-insights");
-        assert_eq!(copied(&mut window).as_deref(), Some("ddev apm insights on"));
+        assert_eq!(window.copied().as_deref(), Some("ddev apm insights on"));
         window.press(Key::Text("m".into()));
-        assert_eq!(copied(&mut window).as_deref(), Some("ddev apm insights on"));
+        assert_eq!(window.copied().as_deref(), Some("ddev apm insights on"));
 
         // It is on now, but this request is from before.
         window.snapshot.projects[0].project.insights = true;
@@ -281,7 +278,7 @@ fn what_is_not_measured_says_how_to_measure_it() {
     }
     let mut window = Window::open(LARGE);
     window.press(Key::Text("m".into()));
-    assert!(copied(&mut window).is_none() && !window.shows("measured."));
+    assert!(window.copied().is_none() && !window.shows("measured."));
 }
 
 #[test]

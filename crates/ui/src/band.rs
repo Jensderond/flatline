@@ -58,9 +58,16 @@ fn figure(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> 
         .child(
             text(number)
                 .font(ui(size, line, 800.0).tracking(size * -0.035))
-                .color(ink),
+                .color(ink)
+                .a11y_hidden(),
         )
-        .child(text(unit).font(ui(unit_size, unit_line, 600.0)).color(ink).ml(5.0))
+        .child(
+            text(unit)
+                .font(ui(unit_size, unit_line, 600.0))
+                .color(ink)
+                .ml(5.0)
+                .a11y_hidden(),
+        )
         .children(so_far)
 }
 
@@ -82,6 +89,11 @@ fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El
             .as_ref()
             .map(|f| (f.lookups, "file lookup", "file lookups")),
     );
+    let mut said: Vec<String> = rows
+        .iter()
+        .map(|(n, one, many)| format!("{} {}", texts::count(*n), if *n == 1 { one } else { many }))
+        .collect();
+    said.extend(pinned.map(|pinned| format!("pinned {}", texts::time(pinned.totals.duration_ms))));
     let number = |words: String, ink: u32| text(words).font(figures(size, line, 700.0)).color(color(ink));
     let word = |words: &'static str| text(words).font(ui(size, line, 400.0)).color(color(SOFT));
     let before = pinned.map(|pinned| number(texts::time(pinned.totals.duration_ms), SECOND));
@@ -91,11 +103,12 @@ fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El
     let words: Vec<El> = pinned.map(|_| word("pinned")).into_iter().chain(words).collect();
     row()
         .key("counts")
+        .label(said.join(", "))
         .min_h(height)
         .items_center()
         .gap(7.0)
-        .child(col().items_end().children(numbers))
-        .child(col().children(words))
+        .child(col().items_end().children(numbers).a11y_hidden())
+        .child(col().children(words).a11y_hidden())
 }
 
 /// A bar with a drip for every layer, as long as its share of the time.
@@ -216,7 +229,8 @@ fn pair(layer: Layer, name: &'static str, times: Option<[f64; 2]>, look: Pair, l
     } else {
         (6.0, 8.0)
     };
-    let soft = |words: String, style| text(words).font(style).color(color(SOFT));
+    // The tip of the column says all of it.
+    let soft = |words: String, style| text(words).font(style).color(color(SOFT)).a11y_hidden();
     let column = col()
         .key(name)
         .pt(layout.pick(6.0, 7.0))
@@ -239,7 +253,7 @@ fn pair(layer: Layer, name: &'static str, times: Option<[f64; 2]>, look: Pair, l
         .children(drip(0.0, width, drip_length(now, look.most, layout), look.reds.bar))
         .children(drip(second, width, drip_length(pinned, look.most, layout), SECOND_DIM))
         .child(soft(name.to_owned(), small))
-        .child(text(ms_or_none(now)).font(big).color(color(INK)))
+        .child(text(ms_or_none(now)).font(big).color(color(INK)).a11y_hidden())
         .child(soft(ms_or_none(pinned), small.features("'tnum' 1")))
 }
 
@@ -282,7 +296,8 @@ fn layer(
         Size::Huge => ui(18.0, 24.0, 700.0),
         _ => ui(16.0, 21.0, 700.0),
     };
-    let soft = |words: &str, style| text(words).font(style).color(color(SOFT));
+    // The tip of the column says all of it.
+    let soft = |words: &str, style| text(words).font(style).color(color(SOFT)).a11y_hidden();
     let column = col().key(name).pt(top).pl(indent);
     let Some(time) = row.time else {
         let style = ui(11.0, 14.0, 400.0);
@@ -309,6 +324,6 @@ fn layer(
         ))
         .children(drip(0.0, width, long, reds.bar))
         .child(soft(name, small))
-        .child(text(share).font(big).color(color(INK)))
+        .child(text(share).font(big).color(color(INK)).a11y_hidden())
         .child(soft(&ms, small.features("'tnum' 1")))
 }

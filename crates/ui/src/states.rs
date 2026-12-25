@@ -1,79 +1,40 @@
 //! What the window says when something is in the way, when a request has nothing wrong, or when a part isn't measured.
 
-use std::time::Duration;
-
 use flatline_core::{Analysis, Problem, texts};
-use rune::{El, Key, LocalTime, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{El, LocalTime, ScrollSpec, Tx, col, el, row, spacer, text};
 
 use crate::beat;
 use crate::controls::{Look, button, edge_below, icons, tile};
+use crate::copy::copy;
 use crate::state::State;
 use crate::theme::*;
 
 // ---------------------------------------------------------------- copying a command
 
-/// The button that copied something says so for a moment.
-#[derive(Default)]
-pub(crate) struct Copied {
-    button: Option<&'static str>,
-    /// When it was pressed, once a frame has said what time it is.
-    since: Option<f64>,
-}
+const COPIED: &str = "Copied the command";
 
-const SAY_COPIED: Duration = Duration::from_secs(2);
-
-impl Copied {
-    /// Called every frame. True when the button has its own words again.
-    fn wears_off(&mut self, now: f64) -> bool {
-        if self.button.is_none() || now - *self.since.get_or_insert(now) < SAY_COPIED.as_secs_f64() {
-            return false;
-        }
-        *self = Self::default();
-        true
-    }
-}
-
-pub(crate) fn poll(state: &mut State, now: f64) -> bool {
-    state.copied.wears_off(now)
-}
-
-fn copy(state: &mut State, button: &'static str, command: &str, tx: &mut Tx) {
-    tx.copy(command);
-    tx.wake_after(SAY_COPIED);
-    state.copied = Copied {
-        button: Some(button),
-        since: None,
-    };
-}
-
-pub(crate) fn copy_button(state: &State, key: &'static str, label: &str, help: &str, copied: impl Into<String>) -> El {
-    let copied = copied.into();
-    let (icon, label) = if state.copied.button == Some(key) {
-        (&icons::DONE, "Copied")
-    } else {
-        (&icons::COPY, label)
-    };
-    button(key, Some(icon), label, help, Look::Normal, move |state, tx| {
-        copy(state, key, &copied, tx);
+/// A button that copies this command.
+fn copy_button(key: &'static str, label: &str, help: &str, command: &'static str) -> El {
+    button(key, Some(&icons::COPY), label, help, Look::Normal, move |_, tx| {
+        copy(command, COPIED, tx);
     })
 }
 
-const FIRST: &str = "copy-command";
-const SECOND_ONE: &str = "copy-second";
-const INSIGHTS: &str = "copy-insights";
-
-/// `C` copies the command on screen, `M` the one that measures templates and files.
-pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
-    let Key::Text(letter) = key else { return false };
-    let (button, command) = match (letter.as_str(), state.analysis()) {
-        ("c", None) => (FIRST, commands(state).first().copied()),
-        ("m", Some(analysis)) if can_measure_more(state, analysis) => (INSIGHTS, Some(texts::INSIGHTS_ON)),
-        _ => return false,
-    };
-    if let Some(command) = command {
-        copy(state, button, command, tx);
+/// `C`, when there is no request on screen.
+pub(crate) fn copy_command(state: &State, tx: &mut Tx) {
+    if let Some(command) = commands(state).first().copied() {
+        copy(command, COPIED, tx);
     }
-    command.is_some()
+}
+
+/// `M`: the command that measures templates and files.
+pub(crate) fn copy_insights(state: &State, tx: &mut Tx) {
+    if state
+        .analysis()
+        .is_some_and(|analysis| can_measure_more(state, analysis))
+    {
+        copy(texts::INSIGHTS_ON, COPIED, tx);
+    }
 }
 
 /// What solves the problem at hand.
@@ -127,12 +88,12 @@ pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
         .child(say(words).key("words").mt(6.0));
     let mut commands = commands(state).into_iter();
     if let Some(first) = commands.next() {
-        message = message.child(command(state, FIRST, first).key("first").mt(10.0));
+        message = message.child(command("copy-command", first).key("first").mt(10.0));
     }
     for second in commands {
         message = message
             .child(say(then.to_owned()).key("then").mt(18.0))
-            .child(command(state, SECOND_ONE, second).key("second").mt(10.0));
+            .child(command("copy-second", second).key("second").mt(10.0));
     }
     let site = state.snapshot.project().and_then(|project| project.url.clone());
     message = message.children(site.filter(|_| waiting).map(|url| open_site(url).mt(16.0)));
@@ -146,9 +107,13 @@ pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
 }
 
 /// In a box of its own, with a button to copy it.
-fn command(state: &State, key: &'static str, command: &'static str) -> El {
-    let copy = copy_button(state, key, "Copy", "Copy this command", command);
-    let copy = if key == FIRST { copy.help_keys(["C"]) } else { copy };
+fn command(key: &'static str, command: &'static str) -> El {
+    let copy = copy_button(key, "Copy", "Copy this command", command);
+    let copy = if key == "copy-command" {
+        copy.help_keys(["C"])
+    } else {
+        copy
+    };
     row()
         .pl(14.0)
         .pr(6.0)
@@ -227,7 +192,7 @@ pub(crate) fn banner(state: &State) -> Option<El> {
         _ => commands(state).first().copied(),
     };
     let command = command.map(|command| {
-        let copy = copy_button(state, FIRST, "Copy", "Copy this command", command);
+        let copy = copy_button("copy-command", "Copy", "Copy this command", command);
         [code(command, 12.5), copy]
     });
     let banner = row()
@@ -270,7 +235,7 @@ pub(crate) fn measuring(state: &State, analysis: &Analysis) -> Option<[El; 2]> {
         return Some([say("Templates and files weren’t measured in this request."), el()]);
     }
     let label = "Copy the command to turn it on";
-    let copy = copy_button(state, INSIGHTS, label, texts::INSIGHTS_ON, texts::INSIGHTS_ON);
+    let copy = copy_button("copy-insights", label, texts::INSIGHTS_ON, texts::INSIGHTS_ON);
     Some([say("Templates and files aren’t measured."), copy.help_keys(["M"])])
 }
 

@@ -1,12 +1,12 @@
 //! What is under the heartbeat: the findings, the trace or the comparison.
 
 use flatline_core::{Analysis, Finding, Range, texts};
-use rune::{El, row, spacer};
+use rune::{El, Tx, row, spacer};
 
 use crate::controls::{Choice, choices, edge_below};
 use crate::state::State;
 use crate::theme::*;
-use crate::{compare, detail, findings, states, trace};
+use crate::{compare, copy, detail, findings, states, trace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -17,14 +17,18 @@ pub(crate) enum Tab {
 
 pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let findings = analysis.findings.iter().filter(|finding| !finding.dev).count();
-    let choice = |tab: Tab, name: &'static str, ready: bool, press: fn(&mut State)| Choice {
+    let choice = |tab: Tab, name, key, help, press: fn(&mut State, &mut Tx)| Choice {
         name,
         count: (tab == Tab::Findings).then(|| texts::count(findings)),
         on: state.tab == tab,
-        press: ready.then_some(press),
+        help,
+        key,
+        press,
     };
     let measuring = (state.tab != Tab::Compare).then(|| states::measuring(state, analysis));
     let measuring = measuring.flatten();
+    // What isn't measured has to fit too.
+    let short = layout.small() && measuring.is_some();
     row()
         .key("under-band")
         .h(layout.pick(40.0, 44.0))
@@ -35,17 +39,35 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         .items_center()
         .child(choices(
             "tabs",
+            "What to show of this request",
             [
-                choice(Tab::Findings, "Findings", true, |state| open(state, Tab::Findings)),
-                choice(Tab::Trace, "Trace", true, trace::open),
-                choice(Tab::Compare, "Compare", compare::READY, |state| {
-                    open(state, Tab::Compare)
+                choice(
+                    Tab::Findings,
+                    "Findings",
+                    "F",
+                    "What makes this request slow",
+                    |state, _| {
+                        open(state, Tab::Findings);
+                    },
+                ),
+                choice(Tab::Trace, "Trace", "T", "Everything that ran", |state, _| {
+                    trace::open(state)
                 }),
+                choice(
+                    Tab::Compare,
+                    "Compare",
+                    "D",
+                    "Next to the pinned request",
+                    |state, _| {
+                        open(state, Tab::Compare);
+                    },
+                ),
             ],
         ))
         .children(trace::back_button(state, layout).or_else(|| compare::back_button(state, layout)))
         .child(spacer())
         .children(measuring.into_iter().flatten())
+        .children(copy::small_button(state, short))
         .children(compare::unpin_button(state))
         .child(edge_below(HAIR))
 }

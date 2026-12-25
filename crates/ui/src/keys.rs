@@ -1,0 +1,281 @@
+//! What every key does, and the overview of them.
+
+use rune::{El, Key, KeyEvent, MenuItem, Tx, col, el, row, spacer, text};
+
+use crate::controls::{Look, button, icons, keycap};
+use crate::state::{Pane, State};
+use crate::tabs::{self, Tab};
+use crate::theme::*;
+use crate::{compare, copy, follow, side, states, trace};
+
+/// In the order of the overview. No key goes with cmd, ctrl or alt: those belong to the browser and the system.
+const KEYS: [(&str, &[&str]); 22] = [
+    ("Findings", &["F"]),
+    ("Trace", &["T"]),
+    ("Compare", &["D"]),
+    ("Requests", &["R"]),
+    ("Filter requests", &["/"]),
+    ("Switch project", &["S"]),
+    ("Move", &["↑", "↓"]),
+    ("Show in trace, or unfold", &["Enter"]),
+    ("Back", &["Esc"]),
+    ("Scroll the finding", &["Space"]),
+    ("Copy prompt, SQL or command", &["C"]),
+    ("Copy the prompt, from every tab", &["Shift", "C"]),
+    ("Evidence or prompt", &["V"]),
+    ("Whole or shortened SQL", &["E"]),
+    ("Pin or unpin this request", &["P"]),
+    ("Forget the pinned request", &["U"]),
+    ("Undo pin or unpin", &["Z"]),
+    ("Newest request", &["N"]),
+    ("Open in Jaeger", &["O"]),
+    ("Show or hide requests", &["B"]),
+    ("Copy command to measure templates", &["M"]),
+    ("These shortcuts", &["?"]),
+];
+
+impl State {
+    /// Every key that no text field took.
+    pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let mods = event.mods;
+        if mods.cmd || mods.ctrl || mods.alt {
+            return false;
+        }
+        tx.instant();
+        if self.overview {
+            let closes = matches!(&event.key, Key::Text(text) if text == "?");
+            self.overview = !closes;
+            return closes;
+        }
+        if self.menu.is_some() {
+            return self.key_in_menu(&event.key, tx);
+        }
+        let used = match &event.key {
+            // A letter does something once, however long it is held.
+            Key::Text(text) if text != " " => {
+                // Caps Lock doesn't matter.
+                let letter = text.to_lowercase();
+                let shift = mods.shift && letter.chars().all(char::is_alphabetic);
+                self.letter(&letter, shift, tx)
+            }
+            Key::ContextMenu => {
+                self.open_menu_below_row();
+                true
+            }
+            Key::Function(10) if mods.shift => {
+                self.open_menu_below_row();
+                true
+            }
+            key => self.move_by(key, mods.shift, tx),
+        };
+        if used {
+            self.take_focus_along(tx);
+        }
+        used
+    }
+
+    fn letter(&mut self, letter: &str, shift: bool, tx: &mut Tx) -> bool {
+        // These move, as in vi, so they repeat.
+        let moves = match letter {
+            "j" => Some(Key::Down),
+            "k" => Some(Key::Up),
+            "h" => Some(Key::Left),
+            "l" => Some(Key::Right),
+            _ => None,
+        };
+        if let Some(key) = moves.filter(|_| !shift) {
+            return self.move_by(&key, false, tx);
+        }
+        let has_request = self.analysis().is_some();
+        match (letter, shift) {
+            _ if tx.key_repeat() => {}
+            ("c", true) => copy::prompt(self, tx),
+            (_, true) => return false,
+            ("c", _) => copy::key(self, tx),
+            ("f", _) if has_request => tabs::open(self, Tab::Findings),
+            ("t", _) if has_request => trace::open(self),
+            ("d", _) if has_request => tabs::open(self, Tab::Compare),
+            ("r", _) if self.pane == Pane::Requests => self.go_to_main(),
+            ("r", _) => self.go_to_requests(),
+            ("/", _) => side::go_to_filter(self, tx),
+            ("s", _) => self.toggle_projects(),
+            ("b", _) => self.toggle_side(),
+            ("v", _) if has_request => self.show_prompt(!self.prompt, tx),
+            ("e", _) if self.tab == Tab::Trace => trace::toggle_text(self, tx),
+            ("e", _) => self.whole_sql = !self.whole_sql,
+            ("p", _) => compare::pin(self, tx),
+            ("u", _) => compare::unpin(self, tx),
+            ("z", _) => compare::undo(self, tx),
+            ("n", _) => follow::show_newest(self, tx),
+            ("o", _) => trace::open_in_jaeger(self, tx),
+            ("m", _) => states::copy_insights(self, tx),
+            ("?", _) => self.overview = true,
+            _ => return false,
+        }
+        true
+    }
+
+    fn move_by(&mut self, key: &Key, shift: bool, tx: &mut Tx) -> bool {
+        match key {
+            Key::Down => self.step(1, tx),
+            Key::Up => self.step(-1, tx),
+            Key::Home => self.step(isize::MIN, tx),
+            Key::End => self.step(isize::MAX, tx),
+            Key::PageDown => self.page(1, tx),
+            Key::PageUp => self.page(-1, tx),
+            // From the end a finding starts again at its top.
+            Key::Text(_) if !shift && self.finding_is_at_its_end() => self.scroll_finding_to(0.0, tx),
+            Key::Text(_) => self.page(if shift { -1 } else { 1 }, tx),
+            Key::Left => {
+                let in_trace = self.pane == Pane::Main && self.tab == Tab::Trace;
+                if !(in_trace && trace::fold(self)) {
+                    self.go_to_requests();
+                }
+            }
+            Key::Right if self.pane == Pane::Main && self.tab == Tab::Trace => trace::unfold(self),
+            Key::Right => self.go_to_main(),
+            Key::Enter if tx.key_repeat() => {}
+            Key::Enter => self.enter(tx),
+            Key::Escape | Key::Backspace => self.go_back(tx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn enter(&mut self, tx: &mut Tx) {
+        match (self.pane, self.tab) {
+            (Pane::Requests, _) => self.go_to_main(),
+            (Pane::Main, Tab::Findings) if self.finding().is_some() => trace::open(self),
+            (Pane::Main, Tab::Findings) => {}
+            (Pane::Main, Tab::Trace) => trace::toggle(self),
+            (Pane::Main, Tab::Compare) => compare::enter(self, tx),
+        }
+    }
+
+    /// Closes what was opened last: first in the requests, then the prompt, then to where a tab was opened from.
+    pub(crate) fn go_back(&mut self, tx: &mut Tx) {
+        match (self.pane, self.tab) {
+            (Pane::Requests, _) if !self.filter.text.is_empty() => self.clear_filter(),
+            (Pane::Requests, _) => self.go_to_main(),
+            (Pane::Main, Tab::Findings) if self.prompt => self.prompt = false,
+            (Pane::Main, Tab::Findings) => compare::back(self, tx),
+            (Pane::Main, Tab::Trace) => trace::back(self, tx),
+            (Pane::Main, Tab::Compare) => {}
+        }
+    }
+
+    /// When a key goes to another list, a list that has the focus hands it over.
+    fn take_focus_along(&self, tx: &mut Tx) {
+        let list = self.list();
+        let from_list = tx.focused().filter(|key| LISTS.contains(key));
+        if from_list.is_some_and(|key| key != list) {
+            let ring = tx.focus_visible();
+            tx.focus(list, ring);
+        }
+    }
+
+    /// The list that the arrow keys are for.
+    pub(crate) fn list(&self) -> &'static str {
+        match (self.pane, self.tab) {
+            (Pane::Requests, _) => LISTS[0],
+            (Pane::Main, Tab::Findings) => LISTS[1],
+            (Pane::Main, Tab::Trace) => LISTS[2],
+            (Pane::Main, Tab::Compare) => LISTS[3],
+        }
+    }
+}
+
+const LISTS: [&str; 4] = ["requests", "findings", "trace", "changes"];
+
+// ---------------------------------------------------------------- the menu bar of the Mac
+
+/// What the menu bar has besides the items that every app gets.
+pub(crate) fn menu_bar() -> Vec<MenuItem<State>> {
+    /// Presses this key, wherever the window is.
+    fn press(state: &mut State, letter: &str, tx: &mut Tx) {
+        tx.instant();
+        state.menu = None;
+        state.overview = false;
+        if tx.focused() == Some("filter") {
+            tx.blur();
+        }
+        state.letter(letter, false, tx);
+    }
+    let view = |name, action| MenuItem::new(name, action).menu("View");
+    vec![
+        view("Findings", |state, tx| press(state, "f", tx)),
+        view("Trace", |state, tx| press(state, "t", tx)),
+        view("Compare", |state, tx| press(state, "d", tx)),
+        MenuItem::separator().menu("View"),
+        view("Show or Hide Requests", |state, tx| press(state, "b", tx)),
+        view("Filter Requests", |state, tx| press(state, "/", tx)),
+        view("Newest Request", |state, tx| press(state, "n", tx)),
+        MenuItem::separator().menu("View"),
+        view("Open in Jaeger", |state, tx| press(state, "o", tx)),
+        MenuItem::new("Copy Prompt for Claude Code", |state: &mut State, tx| {
+            tx.instant();
+            copy::prompt(state, tx);
+        })
+        .menu("Edit"),
+        MenuItem::new("Pin or Unpin This Request", |state, tx| press(state, "p", tx)).menu("Edit"),
+        MenuItem::new("Keyboard Shortcuts", |state, tx| press(state, "?", tx)).menu("Help"),
+    ]
+}
+
+// ---------------------------------------------------------------- the overview
+
+/// Over everything else.
+pub(crate) fn overview(state: &State, layout: &Layout) -> Option<El> {
+    if !state.overview {
+        return None;
+    }
+    let close = |state: &mut State, _: &mut Tx| state.overview = false;
+    let line = |(name, keys): &(&'static str, &[&'static str])| {
+        row()
+            .h(29.0)
+            .items_center()
+            .gap(4.0)
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(color(GRID)))
+            .child(text(*name).font(BODY).color(color(INK)))
+            .child(spacer())
+            .children(keys.iter().map(|key| keycap(key)))
+    };
+    let (left, right) = KEYS.split_at(KEYS.len() / 2);
+    let column = |keys: &[(&'static str, &[&'static str])]| col().grow(1.0).children(keys.iter().map(line));
+    let head = row()
+        .items_center()
+        .mb(8.0)
+        .child(
+            text("Keyboard shortcuts")
+                .key("overview-title")
+                .role("heading")
+                .font(ui(17.0, 21.0, 650.0))
+                .color(color(INK)),
+        )
+        .child(spacer())
+        .child(button("close-overview", Some(&icons::CLOSE), "", "Close", Look::Plain, close).help_keys(["Esc"]));
+    let dialog = col()
+        .key("overview")
+        .role("dialog")
+        .labelled_by("overview-title")
+        .modal_tx(true, move |state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            state.overview = false;
+        })
+        .w(640.0)
+        .px(22.0)
+        .pt(18.0)
+        .pb(20.0)
+        .radius(12.0)
+        .fill(color(CONTROL))
+        .border(1.0, color(EDGE))
+        .child(head)
+        .child(row().gap(36.0).child(column(left)).child(column(right)));
+    let veil = row()
+        .key("veil")
+        .absolute(0.0, 0.0)
+        .size(layout.width, layout.height)
+        .center()
+        .fill(shade());
+    Some(veil.child(dialog))
+}

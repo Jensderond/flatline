@@ -11,6 +11,8 @@ mod states;
 
 #[path = "window/address.rs"]
 mod address;
+#[path = "window/controls.rs"]
+mod controls;
 #[path = "window/following.rs"]
 mod following;
 #[path = "window/in_the_way.rs"]
@@ -120,6 +122,22 @@ impl Window {
         self.app.pointer_up(x, y);
         self.app.frame(0.02);
         self.app.frame(0.02);
+    }
+
+    /// On the clock on the wall, which messages go by.
+    fn seconds_pass(&mut self, seconds: u64) {
+        self.app.advance_wall_time(std::time::Duration::from_secs(seconds));
+        self.app.frame(0.02);
+        self.app.frame(0.02);
+    }
+
+    /// What was copied, once the window heard that it worked.
+    fn copied(&mut self) -> Option<String> {
+        let copy = self.app.take_copy_request()?;
+        self.app.complete_copy(copy.id()?, Ok(()));
+        self.app.frame(0.02);
+        self.app.frame(0.02);
+        Some(copy.content().text().to_owned())
     }
 
     fn path(&self) -> &str {

@@ -5,11 +5,12 @@ use rune::{Cx, El, Tx, col, el, row};
 use crate::controls::edge_below;
 use crate::state::State;
 use crate::theme::*;
-use crate::{band, beat, compare, side, states, tabs, toolbar};
+use crate::{band, beat, keys, menu, side, states, tabs, toast, toolbar};
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(tooltips());
     cx.keyboard_focus_only();
+    cx.press_on_return();
     cx.focus_ring(2.0, 1.0, color(SECOND));
     let mut layout = Layout::new(cx.window_size(), state.show_side);
     let banner = states::banner(state);
@@ -25,6 +26,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 
     let mut main = col()
         .key("main")
+        .role("main")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -48,13 +50,15 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if layout.docked() {
         window = window.child(side::view(state, &layout, cx));
     }
-    window = window.child(main);
+    // Under the drawer nothing can be reached.
+    window = window.child(if state.window.drawer.get() { main.inert() } else { main });
     if state.analysis().is_some() {
         window = window.children(beat::pointer(state, &layout).into_iter().flatten());
     }
     if state.window.drawer.get() {
         let cover = el()
             .key("shade")
+            .label("Close the requests")
             .absolute(0.0, 0.0)
             .size(layout.width, layout.height)
             .fill(shade())
@@ -65,16 +69,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         let drawer = el().key("drawer").absolute(0.0, 0.0).h(layout.height);
         window = window.child(cover).child(drawer.child(side::view(state, &layout, cx)));
     }
-    if state.menu.is_some() {
-        let behind = el()
-            .key("behind-menu")
-            .absolute(0.0, 0.0)
-            .size(layout.width, layout.height)
-            .on_press(|state: &mut State, tx: &mut Tx| {
-                tx.instant();
-                state.menu = None;
-            });
-        window = window.child(behind).children(side::menu(state, cx));
-    }
-    window.children(compare::message(state, cx))
+    window
+        .children(side::menu(state, cx))
+        .children(menu::view(state))
+        .children(toast::view(state, cx))
+        .children(keys::overview(state, &layout))
 }

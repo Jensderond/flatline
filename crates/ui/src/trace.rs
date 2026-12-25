@@ -9,15 +9,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Finding, Kind, Range, What as Became, compare, texts};
-use rune::{El, Key, Tx};
+use rune::{El, Tx};
 
 use crate::controls::{Look, button, disabled, icons};
 use crate::state::{Pane, State};
 use crate::tabs::Tab;
 use crate::theme::Layout;
+use crate::toast::Toast;
 
 use rows::{REQUEST, Rows, What};
-pub(crate) use view::{inspector_height, view};
+pub(crate) use view::{ROW, inspector_height, view};
 
 /// What is selected and unfolded in it. Starts anew for another request.
 #[derive(Default)]
@@ -154,7 +155,10 @@ pub(crate) fn open(state: &mut State) {
 }
 
 /// To the finding that it was opened from. When that is gone, to the findings as they opened.
-fn back(state: &mut State, tx: &mut Tx) {
+pub(crate) fn back(state: &mut State, tx: &mut Tx) {
+    if state.trace.finding.is_none() {
+        return;
+    }
     if let Some(id) = finding(state).map(|finding| finding.id.clone()) {
         tx.scroll_into_view_in("findings", id.clone());
         // It is still selected, unless a new load of the page put another one there.
@@ -263,58 +267,82 @@ fn stretch(line: &rows::Line) -> String {
 
 // ------------------------------------------------------------ keys and buttons
 
-/// Called for every key, whichever tab is open. True when it did something with it.
-pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
-    if state.pane != Pane::Main || state.analysis().is_none() {
-        return false;
-    }
-    match (state.tab, key) {
-        (Tab::Findings, Key::Enter) if state.finding().is_some() => open(state),
-        (Tab::Trace, Key::Escape) if state.trace.finding.is_some() => back(state, tx),
-        (Tab::Trace, Key::Text(text)) if text == "e" => toggle_text(state, tx),
-        (Tab::Trace, Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter) => return key_in_rows(state, key),
-        _ => return false,
-    }
-    true
-}
-
-/// Shows all that is known about the selected row, or one line of it.
-fn toggle_text(state: &mut State, tx: &mut Tx) {
+/// `E`: all that is known about the selected row, or one line of it.
+pub(crate) fn toggle_text(state: &mut State, tx: &mut Tx) {
     state.whole_sql = !state.whole_sql;
     // That takes room from the rows.
-    if let Some(rows) = state.rows() {
-        let selected = &rows.lines[state.row(&rows)];
-        tx.scroll_into_view_in("trace", view::element_key(selected.key));
+    if let Some(row) = selected_row(state) {
+        tx.scroll_into_view_in("trace", row);
     }
 }
 
-fn key_in_rows(state: &mut State, key: &Key) -> bool {
+/// The key of the element of the selected row.
+pub(crate) fn selected_row(state: &State) -> Option<String> {
+    let rows = state.rows()?;
+    Some(view::element_key(rows.lines[state.row(&rows)].key))
+}
+
+/// This many rows further.
+pub(crate) fn step(state: &mut State, by: isize) {
+    if let Some(rows) = state.rows() {
+        let next = state.row(&rows).saturating_add_signed(by).min(rows.lines.len() - 1);
+        select(state, &rows, next);
+    }
+}
+
+fn select(state: &mut State, rows: &Rows, at: usize) {
+    state.trace.row = Some(rows.lines[at].key);
+    state.trace.clicked = None;
+}
+
+/// Whether the selected row is unfolded. `None` when there is nothing to unfold: the request itself always is.
+pub(crate) fn is_unfolded(state: &State) -> Option<bool> {
+    let rows = state.rows()?;
+    let line = &rows.lines[state.row(&rows)];
+    line.open.filter(|_| line.what != What::Request)
+}
+
+/// `Enter`: folds the selected row, or unfolds it.
+pub(crate) fn toggle(state: &mut State) {
+    if let Some((open, rows)) = is_unfolded(state).zip(state.rows()) {
+        let at = state.row(&rows);
+        state.trace.fold(rows.lines[at].key, !open);
+        select(state, &rows, at);
+    }
+}
+
+/// Unfolds the selected row, or goes into it.
+pub(crate) fn unfold(state: &mut State) {
+    let Some(rows) = state.rows() else { return };
+    let is_request = rows.lines[state.row(&rows)].what == What::Request;
+    match is_unfolded(state) {
+        Some(false) => toggle(state),
+        Some(true) => step(state, 1),
+        None if is_request => step(state, 1),
+        None => {}
+    }
+}
+
+/// Folds the selected row, or goes to the one around it. False when there is none.
+pub(crate) fn fold(state: &mut State) -> bool {
     let Some(rows) = state.rows() else { return false };
     let at = state.row(&rows);
-    let line = &rows.lines[at];
-    let mut next = at;
-    // The request itself can't be folded.
-    let open = if line.what == What::Request {
-        Some(true)
-    } else {
-        line.open
-    };
-    match (key, open) {
-        (Key::Up, _) => next = at.saturating_sub(1),
-        (Key::Down, _) | (Key::Right, Some(true)) => next = (at + 1).min(rows.lines.len() - 1),
-        (Key::Right, Some(false)) => state.trace.fold(line.key, true),
-        (Key::Left | Key::Enter, _) if line.what == What::Request => return *key == Key::Enter,
-        (Key::Left, Some(true)) => state.trace.fold(line.key, false),
-        (Key::Left, _) => {
-            let around = rows.lines[..at].iter().rposition(|other| other.depth < line.depth);
-            next = around.unwrap_or(at);
-        }
-        (Key::Enter, Some(open)) => state.trace.fold(line.key, !open),
-        _ => {}
+    let depth = rows.lines[at].depth;
+    if is_unfolded(state) == Some(true) {
+        toggle(state);
+        return true;
     }
-    state.trace.row = Some(rows.lines[next].key);
-    state.trace.clicked = None;
-    true
+    let around = rows.lines[..at].iter().rposition(|other| other.depth < depth);
+    if let Some(around) = around {
+        select(state, &rows, around);
+    }
+    around.is_some()
+}
+
+/// The SQL of the selected row, in full.
+pub(crate) fn sql(state: &State) -> Option<String> {
+    let (rows, analysis) = (state.rows()?, state.analysis()?);
+    view::sql(analysis, &rows, state.row(&rows))
 }
 
 /// Beside the tabs.
@@ -334,8 +362,8 @@ pub(crate) fn back_button(state: &State, layout: &Layout) -> Option<El> {
 pub(crate) fn jaeger_button(state: &State, layout: &Layout) -> El {
     let label = layout.pick("", "Jaeger");
     let icon = Some(&icons::OUT);
-    if url(state).is_none() || state.snapshot.is_old() {
-        return disabled("jaeger", icon, label, "Jaeger doesn’t answer", Look::Normal);
+    if !has_jaeger(state) {
+        return disabled("jaeger", icon, label, NO_JAEGER, Look::Normal);
     }
     button(
         "jaeger",
@@ -345,6 +373,12 @@ pub(crate) fn jaeger_button(state: &State, layout: &Layout) -> El {
         Look::Normal,
         open_in_jaeger,
     )
+    .help_keys(["O"])
+}
+
+/// Whether this trace can be opened there.
+pub(crate) fn has_jaeger(state: &State) -> bool {
+    url(state).is_some() && !state.snapshot.is_old()
 }
 
 fn url(state: &State) -> Option<String> {
@@ -352,9 +386,13 @@ fn url(state: &State) -> Option<String> {
     state.snapshot.project()?.trace_url(&request.trace_id)
 }
 
+const NO_JAEGER: &str = "Jaeger doesn’t answer";
+
 /// The only place that leaves the window: the browser may have to do this in another way.
-fn open_in_jaeger(state: &mut State, tx: &mut Tx) {
-    if let Some(url) = url(state) {
+pub(crate) fn open_in_jaeger(state: &mut State, tx: &mut Tx) {
+    if state.analysis().is_some() && !has_jaeger(state) {
+        state.toast = Some(Toast::new(NO_JAEGER, false, tx));
+    } else if let Some(url) = url(state) {
         // Only refuses what is no web address, and this always is one.
         let _ = tx.open_url(&url);
     }

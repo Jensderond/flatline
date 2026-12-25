@@ -3,10 +3,10 @@
 use flatline_core::{Analysis, Problem, Project, texts};
 use rune::{Cx, El, ScrollSpec, Shape, Tx, col, el, row, spacer, text, text_input};
 
-use crate::controls::{Look, button, edge_right, icons, keycap, tile_in};
-use crate::names;
+use crate::controls::{Look, button, edge_right, icons, keycap, list, list_row, tile_in};
 use crate::state::{Pane, State};
 use crate::theme::*;
+use crate::{menu, names};
 
 pub fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
     let width = if layout.docked() { layout.side } else { DRAWER };
@@ -92,7 +92,7 @@ pub fn project_button(state: &State, layout: &Layout, small: bool) -> El {
     let fits = !small && width(&project.name, name) + width(&kind, kind_style) < room;
     shape
         .role("button")
-        .label("Switch project")
+        .label(format!("Switch project: {} {kind}", project.name))
         .help("Switch project")
         .help_keys(["S"])
         .focusable(true)
@@ -101,7 +101,7 @@ pub fn project_button(state: &State, layout: &Layout, small: bool) -> El {
         .press_fill(color(SELECTED))
         .on_press(|state: &mut State, tx: &mut Tx| {
             tx.instant();
-            state.toggle_menu();
+            state.toggle_projects();
         })
         .child(text(project.name.clone()).font(name).color(color(INK)).truncate())
         .children(fits.then(|| text(kind).font(kind_style).color(color(SOFT))))
@@ -115,12 +115,11 @@ fn kind_of(project: &Project) -> String {
 
 /// The running projects, under the button that shows the open one.
 pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
-    let marked = state.menu.as_ref()?;
+    let menu = state.menu.as_ref().filter(|_| !state.holds_still())?;
     let now = cx.unix_ms();
     let items = state.snapshot.projects.iter().map(|listed| {
         let project = &listed.project;
-        let on = *marked == project.name;
-        let (hovered, pressed) = (project.name.clone(), project.name.clone());
+        let on = menu.marked.as_ref() == Some(&project.name);
         let soft = color(if on { SOFT_ON } else { SOFT });
         let stopped = state.snapshot.problem == Some(Problem::ProjectStopped);
         let news = match (project.problem(), listed.newest_ms) {
@@ -136,39 +135,21 @@ pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
                 format!("newest {age}")
             }
         };
-        let item = row()
-            .key(format!("project-{}", project.name))
-            .role("menuitem")
-            .label(&project.name)
-            .h(34.0)
-            .px(9.0)
-            .gap(10.0)
-            .items_center()
-            .radius(5.0)
-            .on_hover(move |state: &mut State| state.menu = Some(hovered.clone()))
-            .on_press(move |state: &mut State, tx: &mut Tx| {
-                tx.instant();
-                state.open_project(&pressed);
-            })
+        menu.entry(&project.name, false)
             .child(text(project.name.clone()).font(BOLD).color(color(INK)).truncate())
             .child(text(kind_of(project)).font(BODY).color(soft))
             .child(spacer())
-            .child(text(news).font(BODY).color(soft).pl(16.0));
-        if on { item.fill(color(SELECTED)) } else { item }
+            .child(text(news).font(BODY).color(soft).pl(16.0))
     });
-    let menu = col()
-        .key("menu")
-        .role("menu")
-        .label("Projects")
-        .anchored_fit("project", rune::Side::Bottom, rune::Align::Start, 5.0)
-        .anchored_margin(6.0)
-        .min_w(380.0)
-        .padding(6.0)
-        .radius(9.0)
-        .fill(color(CONTROL))
-        .border(1.0, color(EDGE))
-        .children(items);
-    Some(menu)
+    let list = menu::list("Projects", menu, items.collect()).min_w(380.0);
+    Some(list.anchored_fit("project", rune::Side::Bottom, rune::Align::Start, 5.0))
+}
+
+/// `/`: to the filter, with what is in it selected.
+pub(crate) fn go_to_filter(state: &mut State, tx: &mut Tx) {
+    state.go_to_requests();
+    state.filter.set_selection(0, state.filter.text.len());
+    tx.focus("filter", false);
 }
 
 fn filter(state: &State) -> El {
@@ -181,6 +162,7 @@ fn filter(state: &State) -> El {
         .caret_color(color(ACCENT))
         .selection_color(color(GRID))
         .single_line()
+        .py(5.0)
         .no_focus_ring()
         .grow(1.0)
         .min_w(0.0)
@@ -195,11 +177,11 @@ fn filter(state: &State) -> El {
         keycap("/")
     } else {
         let clear = |state: &mut State, tx: &mut Tx| {
-            state.filter = rune::TextEdit::new("");
+            state.clear_filter();
             tx.focus("filter", false);
         };
         button("clear", Some(&icons::CLOSE), "", "Clear the filter", Look::Plain, clear)
-            .size(20.0, 20.0)
+            .size(24.0, 24.0)
             .help_keys(["Esc"])
     };
     row()
@@ -228,10 +210,17 @@ fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
         .listed()
         .map(|analysis| request(state, analysis, slowest, layout, width, cx))
         .collect();
-    let list = col()
-        .key("requests")
-        .role("listbox")
-        .label("Requests, newest first")
+    let shown = |id: &String| state.listed().any(|analysis| analysis.request.trace_id == *id);
+    let selected = state.request.clone().filter(shown);
+    let height = state.window.heights[0].clone();
+    let list = list(
+        col().key("requests"),
+        Pane::Requests,
+        "Requests, newest first",
+        selected,
+    );
+    let list = list
+        .on_scroll_offset(move |place| height.set(place.viewport[1]))
         .grow(1.0)
         .min_h(0.0)
         .px(8.0)
@@ -269,8 +258,17 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     });
     let cut = path != names::page(request);
     let path = text(path).font(path_style).color(color(INK));
-    let path = if cut { path.help(&request.path) } else { path };
-    let pin = pinned.then(|| rune::icon(&icons::PIN, 13.0).color(color(SECOND)).help("Pinned"));
+    let path = if cut {
+        path.help(&request.path).label(&request.path)
+    } else {
+        path
+    };
+    let pin = pinned.then(|| {
+        rune::icon(&icons::PIN, 13.0)
+            .color(color(SECOND))
+            .help("Pinned")
+            .label("Pinned")
+    });
     let status = match request.status {
         _ if request.partial => small("…".to_owned()),
         Some(status) if status >= 400 => tile_in(reds, &status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
@@ -292,13 +290,10 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     cx.wake_at_unix(next);
     let age = age.trim_end_matches(" ago").trim_start_matches("just ").to_owned();
 
-    let id = request.trace_id.clone();
+    let (id, with_menu) = (request.trace_id.clone(), request.trace_id.clone());
     let part = (totals.duration_ms / slowest) as f32;
-    let row_ = col()
+    let row_ = menu::on_row(col(), move |state, tx| state.select_request(&with_menu, tx))
         .key(id.clone())
-        .role("option")
-        .label(format!("{} {}", request.method, request.path))
-        .a11y_selected(on)
         .h(52.0)
         .px(10.0)
         .pt(7.0)
@@ -335,7 +330,7 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
                 .child(small(queries))
                 .child(small(findings))
                 .child(spacer())
-                .child(small(age)),
+                .child(small(age).a11y_hidden()),
         )
         .child(
             el().absolute(10.0, 45.0)
@@ -343,9 +338,5 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
                 .radius(1.0)
                 .fill(color(if on { reds.bar } else { reds.dim })),
         );
-    match (on, active) {
-        (_, true) => row_.fill(color(SELECTED)),
-        (true, _) => row_.fill(color(QUIET)),
-        _ => row_.hover_fill(color(SIDE_ROW_HOVER)),
-    }
+    list_row(row_, "requests", on, active, SIDE_ROW_HOVER)
 }

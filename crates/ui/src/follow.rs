@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use flatline_core::{Analysis, Problem, Request, same_page};
-use rune::{El, Key, Tx, el, row, text};
+use rune::{El, Tx, el, row, text};
 
 use crate::address;
 use crate::compare;
@@ -11,7 +11,6 @@ use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
 use crate::snapshot::Snapshot;
 use crate::state::{Pane, State, finding_ids};
-use crate::states;
 use crate::tabs::Tab;
 use crate::theme::*;
 
@@ -30,7 +29,7 @@ enum Use {
 
 impl Use {
     /// `on`: no older request was selected. `compared`: there is something to compare with. `picked`: the finding
-    /// was selected by hand. `scrolled`: its detail isn't at the top.
+    /// was selected by hand, or shows its prompt. `scrolled`: its detail isn't at the top.
     fn of(on: bool, tab: Tab, compared: bool, picked: bool, scrolled: bool) -> Self {
         let reading = match tab {
             Tab::Findings => picked || scrolled,
@@ -45,9 +44,15 @@ impl Use {
     }
 
     fn now(state: &State) -> Self {
-        let scrolled = state.finding().is_some() && state.window.scrolled.get();
+        let scrolled = state.finding().is_some() && state.window.scrolled.get()[0] > 0.0;
         let compared = compare::is_read(state);
-        Self::of(state.follow.on, state.tab, compared, state.picked, scrolled)
+        Self::of(
+            state.follow.on,
+            state.tab,
+            compared,
+            state.picked || state.prompt,
+            scrolled,
+        )
     }
 
     /// Whether a new request takes the place of the one on screen.
@@ -160,8 +165,11 @@ pub(crate) fn newer(state: &State) -> usize {
     on_screen.map_or(0, |id| newer_than(&state.snapshot, id).count())
 }
 
-/// Back to the newest request, and to following.
-fn show_newest(state: &mut State, tx: &mut Tx) {
+/// `N`: back to the newest request, and to following.
+pub(crate) fn show_newest(state: &mut State, tx: &mut Tx) {
+    if newer(state) == 0 {
+        return;
+    }
     let on_screen = state.request.clone().unwrap_or_default();
     let newest = newer_than(&state.snapshot, &on_screen).next();
     if let Some(id) = newest.map(|request| request.trace_id.clone()) {
@@ -174,8 +182,12 @@ fn show_newest(state: &mut State, tx: &mut Tx) {
 /// Runs at the start of every frame. True when there is something else to show.
 pub(crate) fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     address::chosen(state, now, tx);
-    let latest = state.source.latest();
-    let mut changed = latest.is_some() | states::poll(state, now);
+    let latest = if state.holds_still() {
+        None
+    } else {
+        state.source.latest()
+    };
+    let mut changed = latest.is_some();
     if let Some(snapshot) = latest {
         receive(state, snapshot, tx);
         compare::answered(state, tx);
@@ -226,6 +238,7 @@ fn receive(state: &mut State, snapshot: Snapshot, tx: &mut Tx) {
     if state.finding().is_none() {
         state.finding = state.first_finding();
         state.picked = false;
+        state.prompt = false;
     }
     crate::trace::received(state);
 }
@@ -270,16 +283,6 @@ fn keep_finding(state: &mut State, old: Option<&Analysis>, used: Use, tx: &mut T
     if !same || (!was_first && state.finding().is_none()) {
         state.show_first_finding(tx);
     }
-}
-
-/// `N`: the newest request.
-pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
-    let is_n = matches!(key, Key::Text(letter) if letter == "n");
-    let used = is_n && newer(state) > 0;
-    if used {
-        show_newest(state, tx);
-    }
-    used
 }
 
 /// In the toolbar: whether new requests come on screen by themselves, or how many wait.
@@ -333,11 +336,13 @@ fn label(on: bool, words: &str) -> El {
     };
     row()
         .key("status")
+        .role("status")
+        .label(words)
         .px(6.0)
         .gap(7.0)
         .items_center()
         .child(dot)
-        .child(text(words).font(BODY).color(color(SOFT)))
+        .child(text(words).font(BODY).color(color(SOFT)).a11y_hidden())
 }
 
 #[cfg(test)]

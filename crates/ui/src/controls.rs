@@ -1,8 +1,8 @@
 //! Controls that more than one part of the window uses.
 
-use rune::{Color, El, Icon, TextStyle, Tx, el, row, text};
+use rune::{Color, El, FocusGroupAxis, Icon, TextStyle, Tx, el, row, text};
 
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::theme::*;
 
 /// Line drawings on a square of 16.
@@ -36,7 +36,6 @@ pub mod icons {
         BACK "M9.5 4.5 6 8l3.5 3.5"
         TRACE "M2.5 4h6M5 8h6M8.5 12h5"
         UP "M8 12.5v-9M4.5 7 8 3.5 11.5 7"
-        DONE "M3.5 8.5l3 3 6-7"
         DATABASE "M3 4.2c0-1.2 2.2-1.9 5-1.9s5 .7 5 1.9-2.2 1.9-5 1.9-5-.7-5-1.9zM3 4.2v7.6c0 1.2 2.2 1.9 5 1.9s5-.7 5-1.9V4.2"
         TEMPLATE "M4 2.5h5l3 3v8H4zM9 2.5v3h3"
         CALL "M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM2.7 8h10.6M8 2.5c-3.4 3.4-3.4 7.6 0 11 3.4-3.4 3.4-7.6 0-11"
@@ -44,9 +43,6 @@ pub mod icons {
         CODE "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5"
     }
 }
-
-/// What a control that belongs to a later version says.
-const LATER: &str = "Not available yet";
 
 /// How a button looks.
 #[derive(Clone, Copy, PartialEq)]
@@ -121,17 +117,12 @@ pub fn button_led(
     }
 }
 
-/// The place of a button that a later version makes work.
-pub fn later(key: &'static str, icon: Option<&'static Icon>, label: &str, name: &str, look: Look) -> El {
-    disabled(key, icon, label, &format!("{name}: {}", LATER.to_lowercase()), look).label(name)
-}
-
 /// A button that can't be used now. `why` says so.
 pub fn disabled(key: &'static str, icon: Option<&'static Icon>, label: &str, why: &str, look: Look) -> El {
     let icon = icon.map(|icon| rune::icon(icon, 16.0).color(color(DISABLED)));
     let button = shape(icon, label, color(DISABLED), color(DISABLED))
         .key(key)
-        .label(label)
+        .label(if label.is_empty() { why } else { label })
         .help(why)
         .disabled(true);
     match look {
@@ -168,50 +159,92 @@ pub struct Choice {
     /// How much there is of it.
     pub count: Option<String>,
     pub on: bool,
-    /// `None` when it doesn't work yet.
-    pub press: Option<fn(&mut State)>,
+    pub help: &'static str,
+    /// The key that does the same.
+    pub key: &'static str,
+    pub press: fn(&mut State, &mut Tx),
 }
 
-/// A row of choices, of which one is on.
-pub fn choices(key: &'static str, options: impl IntoIterator<Item = Choice>) -> El {
+/// A row of choices, of which one is on. `label` says what is chosen.
+pub fn choices(key: &'static str, label: &'static str, options: impl IntoIterator<Item = Choice>) -> El {
     let options = options.into_iter().map(|choice| {
-        let Choice { name, count, on, press } = choice;
-        let option = row()
+        let Choice {
+            name,
+            count,
+            on,
+            help,
+            key,
+            press,
+        } = choice;
+        let (ink, soft) = if on { (INK, SOFT_ON) } else { (SOFT, SOFT) };
+        let words = text(name).font(MEDIUM).color(color(ink)).group_color(color(INK));
+        let count = count.map(|count| text(count).font(MEDIUM.features("'tnum' 1")).color(color(soft)).ml(5.0));
+        row()
             .key(name)
             .role("tab")
-            .label(name)
+            .help(help)
+            .help_keys([key])
             .a11y_selected(on)
+            .focusable(true)
+            .focus_selected(on)
             .h(24.0)
             .px(12.0)
             .radius(5.0)
-            .center();
-        let words = |ink: u32| text(name).font(MEDIUM).color(color(ink));
-        let Some(press) = press else {
-            return option
-                .help(format!("{name}: {}", LATER.to_lowercase()))
-                .disabled(true)
-                .child(words(DISABLED));
-        };
-        let (ink, soft) = if on { (INK, SOFT_ON) } else { (SOFT, SOFT) };
-        let count = count.map(|count| text(count).font(MEDIUM.features("'tnum' 1")).color(color(soft)).ml(5.0));
-        option
+            .center()
             .fill(color(if on { SELECTED } else { PANEL }))
             .hover_group()
+            .press_fill(color(EDGE_ON))
             .on_press(move |state: &mut State, tx: &mut Tx| {
                 tx.instant();
-                press(state);
+                press(state, tx);
             })
-            .child(words(ink).group_color(color(INK)))
+            .child(words)
             .children(count)
     });
     row()
         .key(key)
         .role("tablist")
+        .label(label)
+        // Up and down are for the list below it.
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
         .padding(2.0)
         .radius(7.0)
         .fill(color(PANEL))
         .border(1.0, color(HAIR))
         .children(options)
+}
+
+/// A list of which one row is selected. It has the focus as a whole: the arrow keys go through its rows.
+/// `selected`: the key of that row, if it is there.
+pub fn list(list: El, pane: Pane, label: &'static str, selected: Option<String>) -> El {
+    let list = list.role("listbox").label(label).focusable(true).on_focus_change(
+        move |state: &mut State, focused, tx: &mut Tx| {
+            tx.instant();
+            if focused {
+                state.pane = pane;
+                if let Some(row) = state.selected_row().filter(|_| tx.focus_visible()) {
+                    tx.scroll_into_view_in(state.list(), row);
+                }
+            }
+        },
+    );
+    match selected {
+        // The row shows the ring.
+        Some(row) => list.active_descendant(row).no_focus_ring(),
+        None => list.focus_ring(2.0, -2.0, color(SECOND)),
+    }
+}
+
+/// The look of a row in such a list.
+pub fn list_row(row: El, list: &'static str, on: bool, active: bool, hover: u32) -> El {
+    let row = row.role("option").a11y_selected(on).press_fill(color(SELECTED));
+    match (on, active) {
+        (true, true) => row.fill(color(SELECTED)),
+        (true, false) => row.fill(color(QUIET)),
+        (false, _) => return row.hover_fill(color(hover)),
+    }
+    .focus_ring_for(list, 2.0, -2.0, color(SECOND))
 }
 
 /// The key that does the same as the control it stands in.

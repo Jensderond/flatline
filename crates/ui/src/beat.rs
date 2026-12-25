@@ -739,7 +739,7 @@ pub(crate) fn axis(scale: Scale, layout: &Layout) -> impl Iterator<Item = El> {
         let words = tick(ms);
         let x = scale.x(ms).round() + 6.0;
         let fits = x + width_of(&words, LABEL_ON) < scale.width;
-        fits.then(|| small(&words, SOFT).absolute(x, layout.band - 21.0))
+        fits.then(|| small(&words, SOFT).absolute(x, layout.band - 21.0).a11y_hidden())
     })
 }
 

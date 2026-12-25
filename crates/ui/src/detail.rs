@@ -6,12 +6,13 @@ use flatline_core::{
     Analysis, Evidence, FileEvidence, Finding, Kind, NOT_RECORDED, Place, Queries, TemplateEvidence, shorten, texts,
 };
 use regex::Regex;
-use rune::{El, ScrollSpec, Span, col, el, rich, row, spacer, text};
+use rune::{El, ScrollSpec, Span, Tx, col, el, rich, row, spacer, text};
 
-use crate::controls::{Choice, Look, button, choices, icons, later, tile_in};
+use crate::controls::{Choice, Look, button, choices, tile_in};
+use crate::copy;
 use crate::findings::in_group;
 use crate::sql;
-use crate::state::State;
+use crate::state::{State, detail_key};
 use crate::theme::*;
 use crate::trace;
 
@@ -29,16 +30,19 @@ pub fn view(state: &State, analysis: &Analysis, finding: &Finding, layout: &Layo
         let above = layout.pick(16.0, 20.0);
         col().child(conclusion).child(evidence(state, finding).mt(above))
     };
-    let scrolled = state.window.scrolled.clone();
+    let (scrolled, height) = (state.window.scrolled.clone(), state.window.heights[1].clone());
     // Another finding starts at its top; the same one stays where it was.
     col()
-        .key(format!("detail-{}", finding.id))
+        .key(detail_key(&finding.id))
         .role("region")
         .label("The selected finding")
         .w(layout.right)
         .h_full()
         .scroll(ScrollSpec::default())
-        .on_scroll_offset(move |place| scrolled.set(place.offset[1] > 0.0))
+        .on_scroll_offset(move |place| {
+            scrolled.set([place.offset[1], place.max[1]]);
+            height.set(place.viewport[1]);
+        })
         .child(body.px(x).pt(top).pb(bottom))
 }
 
@@ -130,13 +134,7 @@ fn conclusion(analysis: &Analysis, finding: &Finding, layout: &Layout, reds: Red
             row()
                 .mt(layout.pick(12.0, 16.0))
                 .gap(8.0)
-                .child(later(
-                    "copy",
-                    Some(&icons::COPY),
-                    "Copy prompt for Claude Code",
-                    "Copying",
-                    Look::Normal,
-                ))
+                .child(copy::main_button())
                 .child(trace::show_button()),
         )
 }
@@ -224,12 +222,12 @@ fn advice(finding: &Finding) -> El {
 // ---------------------------------------------------------------- the evidence
 
 fn evidence(state: &State, finding: &Finding) -> El {
-    let whole = state.whole_sql;
+    let (whole, prompt) = (state.whole_sql, state.prompt);
     let long = match &finding.evidence {
         Evidence::Queries(queries) => queries.statements.iter().any(|row| shorten(&row.sql) != row.sql),
         _ => false,
     };
-    let whole_button = long.then(|| {
+    let whole_button = (long && !prompt).then(|| {
         let (label, help) = if whole {
             ("Shorten the SQL", "Leave out the list of columns")
         } else {
@@ -240,20 +238,28 @@ fn evidence(state: &State, finding: &Finding) -> El {
         })
         .help_keys(["E"])
     });
-    let choice = |name, on, press| Choice {
+    let choice = |name, on, help, press: fn(&mut State, &mut Tx)| Choice {
         name,
         count: None,
         on,
+        help,
+        key: "V",
         press,
     };
-    let evidence = choice("Evidence", true, Some((|_| {}) as fn(&mut State)));
-    let prompt = choice("Prompt", false, None);
+    let evidence = choice("Evidence", !prompt, "What Flatline measured", |state, tx| {
+        state.show_prompt(false, tx);
+    });
+    let as_prompt = choice("Prompt", prompt, "Read the prompt before you copy it", |state, tx| {
+        state.show_prompt(true, tx);
+    });
     let head = row()
+        .key("evidence-top")
         .items_center()
-        .child(choices("evidence", [evidence, prompt]))
+        .child(choices("evidence", "Evidence or prompt", [evidence, as_prompt]))
         .child(spacer())
         .children(whole_button);
     let parts = match &finding.evidence {
+        _ if prompt => vec![code_box(&finding.prompt).key("prompt").mt(10.0)],
         Evidence::Queries(queries) => statements(finding, queries, whole),
         Evidence::Template(template) => renders(finding, template),
         Evidence::Files(files) => lookups(finding, files),

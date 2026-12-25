@@ -1,8 +1,8 @@
 //! Along the top of the window: the request on screen and what can be done with it.
 
-use rune::{Cx, El, el, row, spacer, text};
+use rune::{Cx, El, Tx, el, row, spacer, text};
 
-use crate::controls::{Look, edge_below, icons, later, tile_in};
+use crate::controls::{Look, button, edge_below, icons, tile_in};
 use crate::state::State;
 use crate::theme::*;
 use crate::{compare, follow, names, side, trace};
@@ -68,5 +68,6 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
 }
 
 fn keys() -> El {
-    later("keys", Some(&icons::HELP), "", "Keyboard shortcuts", Look::Plain)
+    let open = |state: &mut State, _: &mut Tx| state.overview = true;
+    button("keys", Some(&icons::HELP), "", "Keyboard shortcuts", Look::Plain, open).help_keys(["?"])
 }

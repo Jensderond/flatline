@@ -8,10 +8,13 @@ mod band;
 mod beat;
 mod compare;
 mod controls;
+mod copy;
 mod detail;
 mod findings;
 mod follow;
+mod keys;
 mod lanes;
+mod menu;
 mod names;
 mod side;
 mod snapshot;
@@ -59,7 +62,10 @@ fn with(state: impl FnOnce() -> State + 'static) -> App<State> {
         )
     };
     let (x, y) = theme::LIGHTS;
-    App::new_with(spec, state)
+    let app = App::new_with(spec, state)
         .titlebar(Titlebar::new(theme::BAR).traffic_lights(x, y))
         .font_smoothing(FontSmoothing::Off)
+        .tab_visits_controls(true);
+    // About, Quit, Edit with Copy, and Window with Close are there already.
+    keys::menu_bar().into_iter().fold(app, App::menu_item)
 }

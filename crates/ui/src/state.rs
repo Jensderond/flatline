@@ -1,19 +1,20 @@
-//! What is selected, and what keys do with it. `follow.rs` has what new data does.
+//! What is selected. `keys.rs` has what keys do with it, and `follow.rs` what new data does.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Finding, ListItem};
-use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{Key, TextEdit, Tx, Waker};
 
 use crate::address::{self, Address};
 use crate::compare::{self, Compare};
-use crate::follow::{self, Follow};
+use crate::follow::Follow;
+use crate::menu::Menu;
 use crate::snapshot::Snapshot;
-use crate::states::{self, Copied};
 use crate::tabs::Tab;
 use crate::theme::Reds;
+use crate::toast::Toast;
 use crate::trace::{self, Trace};
 
 /// Where the data comes from: this Mac, or in a browser the server of the page.
@@ -47,8 +48,10 @@ pub(crate) struct Window {
     pub reduced_motion: Cell<bool>,
     /// Milliseconds since 1970.
     pub now_ms: Cell<i64>,
-    /// The detail of the finding isn't at its top any more.
-    pub scrolled: Rc<Cell<bool>>,
+    /// How far the detail of the finding is scrolled, and how far it can be.
+    pub scrolled: Rc<Cell<[f32; 2]>>,
+    /// The heights of the requests and of the list under the tabs.
+    pub heights: [Rc<Cell<f32>>; 2],
 }
 
 pub struct State {
@@ -67,14 +70,17 @@ pub struct State {
     pub(crate) pane: Pane,
     pub(crate) filter: TextEdit,
     pub(crate) whole_sql: bool,
+    /// The finding shows its prompt instead of the evidence.
+    pub(crate) prompt: bool,
     pub(crate) show_side: bool,
-    /// The project menu, with the name of the project that is marked in it.
-    pub(crate) menu: Option<String>,
+    pub(crate) menu: Option<Menu>,
+    /// The overview of all keys is open.
+    pub(crate) overview: bool,
     /// Where the pointer is on the heartbeat.
     pub(crate) pointer: Option<[f32; 2]>,
     /// The ID of the finding under the pointer in the list.
     pub(crate) peek: Option<String>,
-    pub(crate) copied: Copied,
+    pub(crate) toast: Option<Toast>,
     pub(crate) window: Window,
     /// Only in a browser.
     pub(crate) address: Option<Address>,
@@ -95,11 +101,13 @@ impl State {
             pane: Pane::Main,
             filter: TextEdit::new(""),
             whole_sql: false,
+            prompt: false,
             show_side: true,
             menu: None,
+            overview: false,
             pointer: None,
             peek: None,
-            copied: Copied::default(),
+            toast: None,
             window: Window::default(),
             address: None,
         }
@@ -164,10 +172,11 @@ impl State {
     pub(crate) fn show_first_finding(&mut self, tx: &mut Tx) {
         self.finding = self.first_finding();
         self.picked = false;
-        self.window.scrolled.set(false);
+        self.prompt = false;
+        self.window.scrolled.set([0.0; 2]);
         tx.scroll_to_instant("findings", 0.0, 0.0);
         if let Some(id) = &self.finding {
-            tx.scroll_to_instant(format!("detail-{id}"), 0.0, 0.0);
+            tx.scroll_to_instant(detail_key(id), 0.0, 0.0);
         }
     }
 
@@ -214,19 +223,11 @@ impl State {
         self.request = None;
         self.finding = None;
         self.picked = false;
+        self.prompt = false;
         self.pointer = None;
         self.peek = None;
         self.compare = Compare::default();
         self.filter = TextEdit::new("");
-    }
-
-    pub(crate) fn toggle_menu(&mut self) {
-        let mut projects = self.snapshot.projects.iter().map(|listed| &listed.project.name);
-        let first = projects.next();
-        self.menu = match self.menu {
-            None => self.snapshot.open.as_ref().or(first).cloned(),
-            Some(_) => None,
-        };
     }
 
     pub(crate) fn toggle_side(&mut self) {
@@ -240,7 +241,7 @@ impl State {
         }
     }
 
-    fn go_to_requests(&mut self) {
+    pub(crate) fn go_to_requests(&mut self) {
         self.pane = Pane::Requests;
         if self.window.small.get() {
             self.window.drawer.set(true);
@@ -255,71 +256,38 @@ impl State {
         self.window.drawer.set(false);
     }
 
-    // ------------------------------------------------------------ keys
-
-    pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let mods = event.mods;
-        if mods.cmd || mods.ctrl || mods.alt {
-            return false;
-        }
-        tx.instant();
-        if self.menu.is_some() {
-            return self.key_in_menu(&event.key);
-        }
-        // The parts of the window have keys of their own, which come first.
-        let parts = [follow::key, states::key, trace::key, compare::key];
-        if parts.iter().any(|key| key(self, &event.key, tx)) {
-            return true;
-        }
-        match &event.key {
-            Key::Down => self.step(1, tx),
-            Key::Up => self.step(-1, tx),
-            Key::Left => self.go_to_requests(),
-            Key::Right | Key::Enter => self.go_to_main(),
-            Key::Escape => self.escape(),
-            Key::Text(text) => match text.as_str() {
-                "/" => {
-                    self.go_to_requests();
-                    tx.focus("filter", false);
-                }
-                "b" => self.toggle_side(),
-                "s" => self.toggle_menu(),
-                "e" => self.whole_sql = !self.whole_sql,
-                _ => return false,
-            },
-            _ => return false,
-        }
-        true
+    pub(crate) fn clear_filter(&mut self) {
+        self.filter = TextEdit::new("");
     }
 
-    fn key_in_menu(&mut self, key: &Key) -> bool {
-        let Some(marked) = self.menu.clone() else { return false };
-        let projects = self.snapshot.projects.iter().map(|listed| listed.project.name.clone());
-        let projects: Vec<String> = projects.collect();
-        match key {
-            Key::Down => self.menu = beside(&projects, Some(&marked), 1).map(|(name, _)| name),
-            Key::Up => self.menu = beside(&projects, Some(&marked), -1).map(|(name, _)| name),
-            Key::Enter => self.open_project(&marked),
-            Key::Escape => self.menu = None,
-            Key::Text(text) if text == "s" => self.menu = None,
-            _ => return false,
+    /// Shows the prompt of the finding, or what was measured.
+    pub(crate) fn show_prompt(&mut self, shown: bool, tx: &mut Tx) {
+        if self.finding().is_none() || self.tab != Tab::Findings {
+            return;
         }
-        true
+        self.prompt = shown;
+        self.pane = Pane::Main;
+        if self.window.small.get() {
+            // It starts at the lower edge there.
+            tx.scroll_key_to("evidence-top", 10.0);
+        }
     }
+
+    // ------------------------------------------------------------ moving
 
     /// Keys in the filter that do something else than typing.
     pub(crate) fn key_in_filter(&mut self, key: &Key, tx: &mut Tx) -> bool {
         match key {
             Key::Down => self.step(1, tx),
             Key::Up => self.step(-1, tx),
+            // The first time only empties the field.
+            Key::Escape if !self.filter.text.is_empty() => {
+                self.clear_filter();
+                tx.focus("filter", false);
+            }
             Key::Escape => {
-                // The first time only empties the field.
-                if self.filter.text.is_empty() {
-                    tx.blur();
-                } else {
-                    tx.focus("filter", false);
-                }
-                self.escape();
+                tx.blur();
+                self.go_to_main();
             }
             Key::Enter => {
                 tx.blur();
@@ -338,16 +306,46 @@ impl State {
         true
     }
 
-    fn escape(&mut self) {
-        if self.pane == Pane::Requests && !self.filter.text.is_empty() {
-            self.filter = TextEdit::new("");
-        } else {
-            self.go_to_main();
+    /// The key of the selected row in the list that the arrow keys are for.
+    pub(crate) fn selected_row(&self) -> Option<String> {
+        match (self.pane, self.tab) {
+            (Pane::Requests, _) => self.request.clone(),
+            (Pane::Main, Tab::Findings) => self.finding.clone(),
+            (Pane::Main, Tab::Trace) => trace::selected_row(self),
+            (Pane::Main, Tab::Compare) => compare::selected_row(self),
         }
     }
 
-    /// To the next row, or the previous one.
-    fn step(&mut self, by: isize, tx: &mut Tx) {
+    /// Most of what is in sight further, in the finding or in the list.
+    pub(crate) fn page(&mut self, by: isize, tx: &mut Tx) {
+        let (height, row) = match (self.pane, self.tab) {
+            (Pane::Requests, _) => (self.window.heights[0].get(), 53.0),
+            (Pane::Main, Tab::Findings) => {
+                let [at, end] = self.window.scrolled.get();
+                let page = self.window.heights[1].get() - 40.0;
+                return self.scroll_finding_to((at + by as f32 * page).clamp(0.0, end), tx);
+            }
+            (Pane::Main, Tab::Trace) => (self.window.heights[1].get(), trace::ROW),
+            (Pane::Main, Tab::Compare) => (self.window.heights[1].get(), compare::ROW),
+        };
+        let rows = (height / row) as isize - 1;
+        self.step(by * rows.max(1), tx);
+    }
+
+    /// Whether the keys are for a finding that can't be scrolled further down.
+    pub(crate) fn finding_is_at_its_end(&self) -> bool {
+        let [at, end] = self.window.scrolled.get();
+        (self.pane, self.tab) == (Pane::Main, Tab::Findings) && at >= end - 2.0
+    }
+
+    pub(crate) fn scroll_finding_to(&self, y: f32, tx: &mut Tx) {
+        if let Some(id) = &self.finding {
+            tx.scroll_to_instant(detail_key(id), 0.0, y);
+        }
+    }
+
+    /// This many rows further.
+    pub(crate) fn step(&mut self, by: isize, tx: &mut Tx) {
         match self.pane {
             Pane::Requests => {
                 let rows: Vec<String> = self
@@ -359,6 +357,8 @@ impl State {
                     tx.scroll_into_view_in("requests", id);
                 }
             }
+            Pane::Main if self.tab == Tab::Trace => trace::step(self, by),
+            Pane::Main if self.tab == Tab::Compare => compare::step(self, by, tx),
             Pane::Main => {
                 let Some(analysis) = self.analysis() else { return };
                 let rows = finding_ids(analysis);
@@ -376,10 +376,15 @@ impl State {
 }
 
 /// The row that is this many further than the selected one, and its place. The first row if none is selected.
-fn beside(rows: &[String], selected: Option<&String>, by: isize) -> Option<(String, usize)> {
+pub(crate) fn beside(rows: &[String], selected: Option<&String>, by: isize) -> Option<(String, usize)> {
     let at = rows.iter().position(|row| Some(row) == selected);
     let next = at.map_or(0, |at| at.saturating_add_signed(by).min(rows.len().saturating_sub(1)));
     Some((rows.get(next)?.clone(), next))
+}
+
+/// The key of the element that shows this finding in full.
+pub(crate) fn detail_key(finding: &str) -> String {
+    format!("detail-{finding}")
 }
 
 /// In the order of the list.

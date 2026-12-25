@@ -3,17 +3,14 @@
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Change, Comparison, Figure, Finding, Kind, What, compare, same_page, texts};
-use rune::{Cx, El, Key, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text};
+use rune::{El, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text};
 
-use crate::controls::{Look, button, disabled, edge_below, edge_right, icons, tile_in};
-use crate::names;
+use crate::controls::{Look, button, disabled, edge_below, edge_right, icons, list, list_row, tile_in};
 use crate::state::{Pane, State};
 use crate::tabs::{self, Tab};
 use crate::theme::*;
-use crate::toast::{self, Toast};
-
-/// Whether its tab can be opened.
-pub(crate) const READY: bool = true;
+use crate::toast::Toast;
+use crate::{menu, names};
 
 /// What is selected in it, and what was asked about pinning.
 #[derive(Default)]
@@ -25,7 +22,6 @@ pub(crate) struct Compare {
     asked: Option<Asked>,
     /// The trace ID that was pinned before the last change.
     before: Option<String>,
-    toast: Option<Toast>,
 }
 
 /// Which request to go back to.
@@ -105,20 +101,21 @@ fn ask(state: &mut State, wanted: Option<String>, done: String, before: Option<S
     };
     let seen = state.snapshot.pinned.as_ref().map(|pinned| id(pinned));
     state.source.pin(&project, wanted.as_deref(), seen);
-    // Mostly done before anyone sees this. Jaeger can take longer.
-    state.compare.toast = wanted.is_some().then(|| Toast::later("Pinning…", tx));
+    // Mostly this is there for a moment only, but Jaeger can take longer.
+    let doing = if wanted.is_some() { "Pinning…" } else { "Unpinning…" };
+    state.toast = Some(Toast::busy(doing, tx));
     state.compare.asked = Some(Asked { wanted, done, before });
 }
 
 /// Pins the request on screen, or unpins it.
-fn pin(state: &mut State, tx: &mut Tx) {
+pub(crate) fn pin(state: &mut State, tx: &mut Tx) {
     let Some(now) = state.analysis() else { return };
     let pinned = state.snapshot.pinned.as_ref();
     if pinned.is_some_and(|pinned| id(pinned) == id(now)) {
         return unpin(state, tx);
     }
     if now.request.partial {
-        state.compare.toast = Some(Toast::new(not_whole(now, tx.unix_ms()), false, tx));
+        state.toast = Some(Toast::new(not_whole(now, tx.unix_ms()), false, tx));
         return;
     }
     let done = match pinned {
@@ -132,18 +129,17 @@ fn pin(state: &mut State, tx: &mut Tx) {
     ask(state, Some(wanted), done, before, tx);
 }
 
-fn unpin(state: &mut State, tx: &mut Tx) {
+pub(crate) fn unpin(state: &mut State, tx: &mut Tx) {
     if let Some(before) = state.snapshot.pinned.as_ref().map(|old| id(old).to_owned()) {
         ask(state, None, "Unpinned".to_owned(), Some(before), tx);
     }
 }
 
 /// While its message is there, the last change can be undone.
-fn undo(state: &mut State, tx: &mut Tx) {
-    let compare = &mut state.compare;
-    let shown = compare.toast.as_ref();
+pub(crate) fn undo(state: &mut State, tx: &mut Tx) {
+    let shown = state.toast.as_ref();
     let can = shown.is_some_and(|toast| toast.undo && !toast.is_over(tx.unix_ms()));
-    if let Some(before) = compare.before.take_if(|_| can) {
+    if let Some(before) = state.compare.before.take_if(|_| can) {
         ask(state, Some(before), "Pinned again".to_owned(), None, tx);
     }
 }
@@ -153,18 +149,13 @@ pub(crate) fn answered(state: &mut State, tx: &mut Tx) {
     let pinned = state.snapshot.pinned.as_ref().map(|pinned| id(pinned));
     let compare = &mut state.compare;
     if let Some(asked) = compare.asked.take_if(|asked| asked.wanted.as_deref() == pinned) {
-        compare.toast = Some(Toast::new(asked.done, asked.before.is_some(), tx));
+        state.toast = Some(Toast::new(asked.done, asked.before.is_some(), tx));
         compare.before = asked.before;
     } else if let Some(problem) = &state.snapshot.pin_problem
         && compare.asked.take().is_some()
     {
-        compare.toast = Some(Toast::new(problem.clone(), false, tx));
+        state.toast = Some(Toast::new(problem.clone(), false, tx));
     }
-}
-
-/// Over everything else in the window.
-pub(crate) fn message(state: &State, cx: &Cx<State>) -> Option<El> {
-    toast::view(state.compare.toast.as_ref(), cx, undo)
 }
 
 /// Why a request can't be pinned.
@@ -213,7 +204,7 @@ const FORGET: &str = "Forget the pinned request";
 // ---------------------------------------------------------------- to a finding and back
 
 /// Shows the finding of the selected row, in the request that has it.
-fn open_row(state: &mut State, tx: &mut Tx) {
+pub(crate) fn open_row(state: &mut State, tx: &mut Tx) {
     let (Some(now), Some(pinned)) = (state.analysis().cloned(), beside(state).cloned()) else {
         return;
     };
@@ -242,11 +233,12 @@ fn open_row(state: &mut State, tx: &mut Tx) {
 }
 
 /// To the row where the finding on screen was opened.
-fn go_back(state: &mut State, tx: &mut Tx) {
-    let request = match state.compare.back.take() {
-        Some(Back::Newest) => newest(state).map(|newest| id(newest).to_owned()),
-        Some(Back::Request(id)) => state.snapshot.request(&id).map(|_| id),
-        Some(Back::Same) | None => None,
+pub(crate) fn back(state: &mut State, tx: &mut Tx) {
+    let Some(back) = state.compare.back.take() else { return };
+    let request = match back {
+        Back::Newest => newest(state).map(|newest| id(newest).to_owned()),
+        Back::Request(id) => state.snapshot.request(&id).map(|_| id),
+        Back::Same => None,
     };
     if let Some(request) = request {
         state.select_request(&request, tx);
@@ -262,7 +254,7 @@ pub(crate) fn back_button(state: &State, layout: &Layout) -> Option<El> {
     state.compare.back.as_ref().filter(|_| state.tab == Tab::Findings)?;
     let place = "Back to compare";
     let label = layout.pick("Back", place);
-    Some(button("back", Some(&icons::BACK), label, place, Look::Plain, go_back).help_keys(["Esc"]))
+    Some(button("back", Some(&icons::BACK), label, place, Look::Plain, back).help_keys(["Esc"]))
 }
 
 /// Shows the last request of the pinned page.
@@ -273,29 +265,41 @@ fn compare_newest(state: &mut State, tx: &mut Tx) {
     }
 }
 
-/// Called for every key, whichever tab is open. True when it did something with it.
-pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
-    match key {
-        Key::Text(text) => match text.as_str() {
-            "p" => pin(state, tx),
-            "u" => unpin(state, tx),
-            "z" => undo(state, tx),
-            "d" if state.analysis().is_some() => tabs::open(state, Tab::Compare),
-            _ => return false,
-        },
-        _ if state.pane != Pane::Main => return false,
-        Key::Escape if state.tab == Tab::Findings && state.compare.back.is_some() => go_back(state, tx),
-        _ if state.tab != Tab::Compare => return false,
-        Key::Down => step(state, 1, tx),
-        Key::Up => step(state, -1, tx),
-        Key::Enter if beside(state).is_some() => open_row(state, tx),
-        Key::Enter if other_page(state) => compare_newest(state, tx),
-        _ => return false,
+/// `Enter`: opens the selected finding, or goes to what can be compared.
+pub(crate) fn enter(state: &mut State, tx: &mut Tx) {
+    if beside(state).is_some() {
+        open_row(state, tx);
+    } else if other_page(state) {
+        compare_newest(state, tx);
     }
-    true
 }
 
-fn step(state: &mut State, by: isize, tx: &mut Tx) {
+/// The finding of the selected row, to copy, or why that makes no sense. `None` when nothing is compared.
+pub(crate) fn chosen(state: &State) -> Option<Result<&Finding, &'static str>> {
+    let (now, pinned) = (state.analysis()?, beside(state)?);
+    let Some(row) = &state.compare.row else {
+        return Some(Err("Select a finding first"));
+    };
+    let mut findings = now.findings.iter();
+    if let Some(finding) = findings.find(|finding| finding.id == *row) {
+        return Some(Ok(finding));
+    }
+    let was_there = pinned.findings.iter().any(|finding| finding.id == *row);
+    Some(Err(if was_there {
+        "This finding is gone, so there is nothing to fix"
+    } else {
+        "Select a finding first"
+    }))
+}
+
+/// The key of the element of the selected row.
+pub(crate) fn selected_row(state: &State) -> Option<String> {
+    beside(state)?;
+    state.compare.row.as_deref().map(row_key)
+}
+
+/// This many rows further.
+pub(crate) fn step(state: &mut State, by: isize, tx: &mut Tx) {
     let (Some(now), Some(pinned)) = (state.analysis(), beside(state)) else {
         return;
     };
@@ -541,6 +545,8 @@ fn unmeasured(pinned: &Analysis, now: &Analysis) -> Option<String> {
 // ---------------------------------------------------------------- the changes
 
 const COLUMN: f32 = 72.0;
+/// The height of a row.
+pub(crate) const ROW: f32 = 34.0;
 
 fn changes(state: &State, comparison: &Comparison, now: &Analysis, pinned: &Analysis, layout: &Layout) -> El {
     let first = layout.pick(104.0, 108.0);
@@ -565,10 +571,10 @@ fn changes(state: &State, comparison: &Comparison, now: &Analysis, pinned: &Anal
         "Neither request has findings."
     };
     let none = text(none).font(BODY).color(color(SOFT)).wrap();
-    let list = col()
-        .key("changes")
-        .role("listbox")
-        .label("Changes")
+    let height = state.window.heights[1].clone();
+    let list = list(col().key("changes"), Pane::Main, "Changes", selected_row(state));
+    let list = list
+        .on_scroll_offset(move |place| height.set(place.viewport[1]))
         .grow(1.0)
         .min_h(0.0)
         .px(8.0)
@@ -597,7 +603,6 @@ fn change_row(state: &State, change: &Change, now: &Analysis, pinned: &Analysis,
         What::Worse => "worse",
         What::Same => "about the same",
     };
-    let name = format!("{}: {word}", finding.kind.label());
     let word = if change.alarm {
         tile_in(state.reds(), word, ui(14.0, 18.0, 700.0), 6.0)
     } else if change.what == What::Same || change.dev {
@@ -627,21 +632,22 @@ fn change_row(state: &State, change: &Change, now: &Analysis, pinned: &Analysis,
         "Double click to see it"
     };
     let (chosen, opened) = (finding.id.clone(), finding.id.clone());
-    let shape = row()
+    let select = |state: &mut State, finding: &str| {
+        state.pane = Pane::Main;
+        state.compare.row = Some(finding.to_owned());
+    };
+    let with_menu = finding.id.clone();
+    let shape = menu::on_row(row(), move |state, _| select(state, &with_menu))
         .key(row_key(&finding.id))
-        .role("option")
-        .label(name)
         .help(help)
         .help_keys(["Enter"])
-        .a11y_selected(on)
-        .h(34.0)
+        .h(ROW)
         .px(12.0)
         .items_center()
         .radius(7.0)
         .on_press(move |state: &mut State, tx: &mut Tx| {
             tx.instant();
-            state.pane = Pane::Main;
-            state.compare.row = Some(chosen.clone());
+            select(state, &chosen);
         })
         .on_double_press(move |state: &mut State, tx: &mut Tx| {
             tx.instant();
@@ -661,9 +667,5 @@ fn change_row(state: &State, change: &Change, now: &Analysis, pinned: &Analysis,
         )
         .child(right(was))
         .child(right(Some(is)));
-    match (on, active) {
-        (_, true) => shape.fill(color(SELECTED)),
-        (true, _) => shape.fill(color(QUIET)),
-        _ => shape.hover_fill(color(ROW_HOVER)),
-    }
+    list_row(shape, "changes", on, active, ROW_HOVER)
 }

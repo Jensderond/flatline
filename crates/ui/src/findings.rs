@@ -3,10 +3,10 @@
 use flatline_core::{Analysis, Finding, Group, Kind, ListItem, texts};
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 
-use crate::controls::{edge_right, tile_in};
-use crate::names;
+use crate::controls::{edge_right, list, list_row, tile_in};
 use crate::state::{Pane, State};
 use crate::theme::*;
+use crate::{menu, names};
 
 pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let selected = state.finding().map(|finding| &finding.id);
@@ -49,10 +49,13 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         });
     }
     let (x, y) = layout.pick((6.0, 4.0), (8.0, 6.0));
-    let list = col()
-        .key("findings")
-        .role("listbox")
-        .label("Findings, most expensive first")
+    let list = list(
+        col().key("findings"),
+        Pane::Main,
+        "Findings, most expensive first",
+        state.finding.clone(),
+    );
+    let list = list
         .w(layout.left - 1.0)
         .h_full()
         .px(x)
@@ -84,11 +87,9 @@ impl Look {
 /// What every row of a finding does.
 fn pressable(shape: El, finding: &Finding, look: Look) -> El {
     let (id, hovered) = (finding.id.clone(), finding.id.clone());
-    let shape = shape
+    let selected = finding.id.clone();
+    let shape = menu::on_row(shape, move |state, _| state.select_finding(&selected))
         .key(finding.id.clone())
-        .role("option")
-        .label(finding.kind.label())
-        .a11y_selected(look.on)
         .on_press(move |state: &mut State, tx: &mut Tx| {
             tx.instant();
             state.select_finding(&id);
@@ -105,11 +106,7 @@ fn pressable(shape: El, finding: &Finding, look: Look) -> El {
                 state.peek = None;
             }
         });
-    match (look.on, look.active) {
-        (true, true) => shape.fill(color(SELECTED)),
-        (true, false) => shape.fill(color(QUIET)),
-        _ => shape.hover_fill(color(ROW_HOVER)),
-    }
+    list_row(shape, "findings", look.on, look.active, ROW_HOVER)
 }
 
 /// Shown in red when it needs attention.
@@ -193,7 +190,10 @@ fn single(finding: &Finding, look: Look) -> El {
 
 /// A finding of the template that stands above it: with what is in that template, so that the rows add up.
 fn child(finding: &Finding, look: Look) -> El {
-    let subject = text(finding.subject.clone()).font(BODY).color(color(look.soft()));
+    let subject = (!finding.subject.is_empty()).then(|| {
+        let subject = text(finding.subject.clone()).font(BODY).color(color(look.soft()));
+        subject.truncate()
+    });
     let shape = row()
         .h(29.0)
         .ml(14.0)
@@ -204,7 +204,7 @@ fn child(finding: &Finding, look: Look) -> El {
         .corners([0.0, 7.0, 7.0, 0.0])
         .child(text(finding.kind.label()).font(ui(14.0, 18.0, 550.0)).color(color(INK)))
         .children(times(finding.count_in_place, look))
-        .child(subject.truncate().grow(1.0))
+        .child(el().grow(1.0).min_w(0.0).children(subject))
         .child(
             row()
                 .min_w(58.0)
@@ -245,6 +245,7 @@ fn head(analysis: &Analysis, group: &Group, reds: Reds) -> El {
         .items_center()
         .radius(7.0)
         .hover_fill(color(ROW_HOVER))
+        .press_fill(color(SELECTED))
         .on_press(move |state: &mut State, tx: &mut Tx| {
             tx.instant();
             if let Some(id) = &first {

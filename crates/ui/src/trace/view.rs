@@ -8,13 +8,13 @@ use rune::{El, GrowthSpec, Icon, ScrollSpec, Shape, Span, TextStyle, Tx, col, el
 use super::rows::{Line, Rows, What};
 use super::{finding, lost, stretch, toggle_text};
 use crate::beat::Scale;
-use crate::controls::{Look, button, edge_below, edge_right, icons, tile_in};
+use crate::controls::{self, Look, button, edge_below, edge_right, icons, tile_in};
 use crate::findings::in_group;
 use crate::state::{Pane, State};
 use crate::theme::*;
-use crate::{names, states};
+use crate::{copy, menu, names};
 
-const ROW: f32 = 26.0;
+pub(crate) const ROW: f32 = 26.0;
 const TIME: f32 = 62.0;
 const OWN: f32 = 66.0;
 const SMALL: TextStyle = figures(12.0, 18.0, 400.0);
@@ -48,6 +48,9 @@ pub(crate) fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                 .as_deref(),
         );
     let (left, band) = (layout.left, layout.band);
+    let height = state.window.heights[1].clone();
+    let selected_key = Some(element_key(rows.lines[selected].key));
+    let scroll = controls::list(col().key("trace"), Pane::Main, "Trace", selected_key);
     let timeline = col()
         .key("timeline")
         .grow(1.0)
@@ -55,10 +58,9 @@ pub(crate) fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         .w_full()
         .child(head(state, analysis, &rows.lines[selected], layout))
         .child(
-            col()
-                .key("trace")
-                .role("listbox")
-                .label("Trace")
+            scroll
+                .role("tree")
+                .on_scroll_offset(move |place| height.set(place.viewport[1]))
                 .grow(1.0)
                 .min_h(0.0)
                 .w_full()
@@ -170,8 +172,10 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
     let weight = |weight: f32| if line.marked { 600.0 } else { weight };
 
     let fold = row()
-        .size(18.0, 22.0)
+        .size(24.0, 24.0)
+        .mx(-3.0)
         .radius(4.0)
+        .a11y_hidden()
         .center()
         .children(line.open.map(|open| {
             let icon = if open { &icons::DOWN } else { &icons::RIGHT };
@@ -188,9 +192,9 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
             }),
         None => fold,
     };
-    let what = icon_of(analysis, line).map(|icon| {
+    let what = icon_of(analysis, line).map(|(icon, name)| {
         let ink = if on || line.marked { SECOND } else { ICON };
-        rune::icon(icon, 13.0).color(color(ink))
+        rune::icon(icon, 13.0).color(color(ink)).label(name)
     });
     let number = match line.nth {
         Some((first, last)) if first == last => Some(format!("{}.", texts::count(first))),
@@ -259,10 +263,7 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
         .marked
         .then(|| el().absolute(0.0, 0.0).size(3.0, ROW).fill(color(state.reds().ink)));
 
-    let shape = row()
-        .role("option")
-        .label(name_of(analysis, line))
-        .a11y_selected(on)
+    let shape = menu::on_row(row(), move |state, _| select(state, key))
         .w_full()
         .h(ROW)
         .child(names)
@@ -287,11 +288,14 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
                 state.trace.over = None;
             }
         });
-    match (on, active) {
-        (true, true) => shape.fill(color(SELECTED)),
-        (true, false) => shape.fill(color(QUIET)),
-        _ if over => shape.fill(color(ROW_HOVER)),
-        _ => shape,
+    let shape = if over { shape.fill(color(ROW_HOVER)) } else { shape };
+    let shape = controls::list_row(shape, "trace", on, active, ROW_HOVER)
+        .role("treeitem")
+        .level(line.depth as u32 + 1)
+        .position_in_set(at + 1, rows.lines.len());
+    match line.open {
+        Some(open) => shape.expanded(open),
+        None => shape,
     }
 }
 
@@ -309,16 +313,18 @@ fn under_pointer(state: &State, analysis: &Analysis, rows: &Rows, layout: &Layou
     (ms <= analysis.totals.duration_ms).then(|| rows.at(&analysis.tree, ms))
 }
 
-fn icon_of(analysis: &Analysis, line: &Line) -> Option<&'static Icon> {
+/// Its icon, and what that says.
+fn icon_of(analysis: &Analysis, line: &Line) -> Option<(&'static Icon, &'static str)> {
+    let lookups = (&icons::FILE, "files");
     match line.what {
         What::Request | What::NothingMeasured => None,
-        What::Lookups => Some(&icons::FILE),
+        What::Lookups => Some(lookups),
         What::Work(work) | What::OneByOne(work) => Some(match analysis.tree.works[work as usize].layer {
-            Layer::Database => &icons::DATABASE,
-            Layer::Templates => &icons::TEMPLATE,
-            Layer::Files => &icons::FILE,
-            Layer::Http => &icons::CALL,
-            Layer::Php => &icons::CODE,
+            Layer::Database => (&icons::DATABASE, "query"),
+            Layer::Templates => (&icons::TEMPLATE, "template"),
+            Layer::Files => lookups,
+            Layer::Http => (&icons::CALL, "HTTP call"),
+            Layer::Php => (&icons::CODE, "PHP"),
         }),
     }
 }
@@ -512,6 +518,12 @@ fn told(analysis: &Analysis, rows: &Rows, line: &Line) -> Told {
     }
 }
 
+/// The statement of a row, if it is recorded and is all that the row stands for.
+pub(super) fn sql(analysis: &Analysis, rows: &Rows, at: usize) -> Option<String> {
+    let told = told(analysis, rows, &rows.lines[at]);
+    told.sql.then_some(told.full)
+}
+
 /// Whether one line isn't enough for it.
 fn is_long(told: &Told, layout: &Layout) -> bool {
     const LETTER: f32 = 7.2;
@@ -606,8 +618,10 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
         buttons.push(button("whole-text", None, label, help, Look::Normal, toggle_text).help_keys(["E"]));
     }
     if told.sql {
-        let help = "Copy the whole statement";
-        buttons.push(states::copy_button(state, "copy-sql", "Copy SQL", help, told.full));
+        let (help, sql) = ("Copy the whole statement", told.full);
+        let copy = move |_: &mut State, tx: &mut Tx| copy::copy(sql.clone(), copy::COPIED_SQL, tx);
+        let icon = Some(&icons::COPY);
+        buttons.push(button("copy-sql", icon, "Copy SQL", help, Look::Normal, copy).help_keys(["C"]));
     }
     if let Some(open) = line.open {
         let (label, help) = if open {

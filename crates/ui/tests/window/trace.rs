@@ -410,7 +410,13 @@ fn tells_all_about_the_selected_row() {
     window.click("whole-text");
     assert!(!about(&window).contains("canonicalId"));
     window.click("copy-sql");
-    assert!(about(&window).contains("Copied"));
+    assert!(
+        window
+            .copied()
+            .unwrap()
+            .starts_with("SELECT `elements`.`id`, `elements`.`canonicalId`")
+    );
+    assert!(window.shows("Copied the SQL"));
 
     let failed = window.row_with("Failed GET localhost");
     window.click(&failed);
