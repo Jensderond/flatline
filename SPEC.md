@@ -2,7 +2,7 @@
 
 Status: approved by the user. Written 2026-12-25.
 
-Flatline is a native Mac app that shows what makes a page of a local PHP site slow.
+Flatline is a native Mac app, with the same UI in the browser, that shows what makes a page of a local PHP site slow.
 It reads the traces that the `ddev-otel-apm` add-on records and turns them into a
 ranked list of findings in plain language. The trace is there as evidence.
 
@@ -25,7 +25,7 @@ browser and editor open next to it.
 
 ## Screens
 
-One window, usable from 900 × 600. Everything works with mouse and keyboard.
+One window, or one browser tab, usable from 900 × 600. Everything works with mouse and keyboard.
 
 ### Main screen: findings first
 
@@ -121,6 +121,10 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
   a full trace is only loaded when it is needed.
 - Jaeger keeps traces in memory and loses them on `ddev restart`. Flatline stores
   pinned requests on disk; everything else may disappear.
+- **Web UI:** a small local server gives the browser what the Mac app reads directly
+  (projects through Docker, traces, pinned requests). It listens on 127.0.0.1 only and
+  refuses requests from other websites (`Host` and `Origin` checks), because traces can
+  hold customer data. The app and the browser share pinned requests.
 - Local only: no account, no telemetry, nothing sent to other servers.
 - Flatline doesn't start, stop or change projects in this version.
 
@@ -169,14 +173,16 @@ native desktop app. Dark only in this version.
 
 - Rust with [Rune](https://github.com/anomalyco/rune), pinned to one revision of `dev`:
   `fe9b5cfd5409a32d66958d3ecad4645197ae2c75`.
+- One codebase for the Mac app and the web UI. The Mac app comes first.
 - macOS on Apple Silicon. Rune supports other platforms; they aren't tested here.
+- The web UI is checked in Chrome and Safari.
 - Checked through Rune's headless mode (screenshots, element tree, scripted input)
   as well as in the real app.
 
 ## Not in this version
 
 EXPLAIN, re-running requests from the app, CLI and queue runs, production or staging,
-other Jaeger servers, light mode, Windows and Linux, signing and auto-update.
+other Jaeger servers, using the web UI from another computer or phone, light mode, Windows and Linux, signing and auto-update.
 
 ## Unverified: test these first
 
@@ -196,6 +202,8 @@ Jaeger's API is light enough and `ddev list` is not.
 5. Rune draws a trace of 3,000+ spans smoothly.
 6. A native app can reach Jaeger through DDEV's local HTTPS certificate.
 7. `ddev list` and Jaeger's API are light enough to check every few seconds.
+8. Rune's web target can carry this app in current browsers, including the large trace, text
+   input, copying and links. If not, report the alternatives before building the web UI.
 
 If 1, 2 or 3 fails, **keep improving the add-on until it can do it**; dropping the data
 or falling back to sampling is not the answer. Routes to try, simplest first:
@@ -218,7 +226,9 @@ or if the only way left breaks a rule in this spec, such as changing a project's
 - The add-on records exact Twig and Blade times and file lookups on both test sites.
 - A new page load appears within 3 seconds, without touching the app.
 - Compare shows a fixed problem as gone.
-- Every state in the table above has been seen on screen.
+- The web UI does the same in a browser: findings, detail, requests, trace, compare and copy,
+  with new page loads appearing by themselves. Another website can't read its data.
+- Every state in the table above has been seen on screen, in the app and in the browser.
 - The README explains how to build, install and use it.
 
 ## Working agreements
