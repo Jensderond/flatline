@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Flatline</title>
+  <!-- Mac icon at 32 px (16 pt on Retina): cells of 2 px, lighter lids. -->
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="0" y1="3" x2="0" y2="29">
+      <stop offset="0" stop-color="#7d1624"/>
+      <stop offset="1" stop-color="#2a0810"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="3" y="3" width="26" height="26" rx="5.4"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="3" y="3" width="26" height="26" fill="url(#ground)"/>
+    <!-- lids -->
+    <rect x="4" y="10" width="10" height="2" fill="#9d1b2f"/>
+    <rect x="18" y="10" width="10" height="2" fill="#9d1b2f"/>
+    <rect x="4" y="12" width="10" height="2" fill="#c4283b"/>
+    <rect x="18" y="12" width="10" height="2" fill="#c4283b"/>
+    <!-- flat line -->
+    <rect x="3" y="14" width="26" height="2" fill="#ff3b47"/>
+    <!-- eyes -->
+    <rect x="4" y="16" width="10" height="4" fill="#fbe6e1"/>
+    <rect x="18" y="16" width="10" height="4" fill="#fbe6e1"/>
+    <rect x="4" y="20" width="10" height="2" fill="#dcb7ae"/>
+    <rect x="18" y="20" width="10" height="2" fill="#dcb7ae"/>
+    <!-- pupils -->
+    <rect x="10" y="16" width="4" height="4" fill="#1a070a"/>
+    <rect x="24" y="16" width="4" height="4" fill="#1a070a"/>
+  </g>
+</svg>

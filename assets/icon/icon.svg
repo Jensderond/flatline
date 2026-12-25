@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Flatline</title>
+  <!-- Mac icon from 64 px up. Cells of 64 on a 1024 canvas; the eyes sit a quarter cell inward, so every edge is a whole pixel down to 64 px. build.swift adds the shadow. -->
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="924">
+      <stop offset="0" stop-color="#7d1624"/>
+      <stop offset="1" stop-color="#2a0810"/>
+    </linearGradient>
+    <!-- outline of a macOS icon: 824 px with a 100 px margin -->
+    <clipPath id="tile"><path d="M924 512V593.808C924 688.886 924 736.424 907.819 787.597C887.483 843.47 843.47 887.483 787.597 907.819C736.424 924 688.886 924 593.808 924H430.192C335.114 924 287.576 924 236.403 907.819C180.53 887.483 136.517 843.47 116.181 787.597C100 736.424 100 688.886 100 593.808V430.192C100 335.114 100 287.576 116.181 236.403C136.517 180.53 180.53 136.517 236.403 116.181C287.576 100 335.114 100 430.192 100H593.808C688.886 100 736.424 100 787.597 116.181C843.47 136.517 887.483 180.53 907.819 236.403C924 287.576 924 335.114 924 430.192Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#ground)"/>
+    <!-- lids -->
+    <rect x="144" y="320" width="320" height="64" fill="#971a2d"/>
+    <rect x="560" y="320" width="320" height="64" fill="#971a2d"/>
+    <rect x="144" y="384" width="320" height="64" fill="#bb2033"/>
+    <rect x="560" y="384" width="320" height="64" fill="#bb2033"/>
+    <!-- flat line -->
+    <rect x="100" y="448" width="824" height="64" fill="#ff3b47"/>
+    <!-- eyes -->
+    <rect x="144" y="512" width="320" height="128" fill="#fbe6e1"/>
+    <rect x="560" y="512" width="320" height="128" fill="#fbe6e1"/>
+    <rect x="144" y="640" width="320" height="64" fill="#dcb7ae"/>
+    <rect x="560" y="640" width="320" height="64" fill="#dcb7ae"/>
+    <!-- pupils -->
+    <rect x="336" y="512" width="128" height="128" fill="#1a070a"/>
+    <rect x="752" y="512" width="128" height="128" fill="#1a070a"/>
+  </g>
+</svg>

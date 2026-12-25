@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180">
+  <title>Flatline</title>
+  <!-- Home screen icon: a full square, the system rounds it. Cells of 12 px. -->
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="180">
+      <stop offset="0" stop-color="#7d1624"/>
+      <stop offset="1" stop-color="#2a0810"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="180" height="180" fill="url(#ground)"/>
+  <!-- lids -->
+  <rect x="18" y="54" width="60" height="12" fill="#971a2d"/>
+  <rect x="102" y="54" width="60" height="12" fill="#971a2d"/>
+  <rect x="18" y="66" width="60" height="12" fill="#bb2033"/>
+  <rect x="102" y="66" width="60" height="12" fill="#bb2033"/>
+  <!-- flat line -->
+  <rect x="0" y="78" width="180" height="12" fill="#ff3b47"/>
+  <!-- eyes -->
+  <rect x="18" y="90" width="60" height="24" fill="#fbe6e1"/>
+  <rect x="102" y="90" width="60" height="24" fill="#fbe6e1"/>
+  <rect x="18" y="114" width="60" height="12" fill="#dcb7ae"/>
+  <rect x="102" y="114" width="60" height="12" fill="#dcb7ae"/>
+  <!-- pupils -->
+  <rect x="54" y="90" width="24" height="24" fill="#1a070a"/>
+  <rect x="138" y="90" width="24" height="24" fill="#1a070a"/>
+</svg>
