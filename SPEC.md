@@ -196,8 +196,8 @@ One idea for the macOS app icon and the favicon, chosen by the user from three c
 designs that had one round of improvements. It must work large, in the Dock next to other Mac
 icons, and at 16 and 32 px on light and dark browser tabs. The favicon may be a simplified
 drawing of the same idea.
-The user chose Drip: a pale flat line with three red drips, the costliest first, drawn on a
-pixel grid.
+Still between two ideas: Drip (a pale flat line with three red drips, the costliest first, on a
+pixel grid) and Deadpan (the flat line is the eyelids of two unimpressed eyes).
 
 ## Technology
 
