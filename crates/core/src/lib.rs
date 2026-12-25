@@ -16,6 +16,7 @@ mod loops;
 mod matching;
 mod model;
 mod project;
+mod secrets;
 mod site;
 mod sql;
 pub mod texts;

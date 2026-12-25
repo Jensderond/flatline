@@ -1,9 +1,12 @@
-//! A trace as Jaeger sends it, OTLP as JSON, made into spans that know their parent.
+//! A trace as Jaeger sends it, OTLP as JSON, made into spans that know their parent. Names and passwords in addresses
+//! stop here.
 
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::secrets::{address_without_credentials, without_credentials};
 
 /// The spans of one request, in order of their start.
 #[derive(Debug, Clone)]
@@ -313,7 +316,10 @@ impl RawAttribute {
             double_value,
         } = self.value;
         let value = match string_value {
-            Some(text) => Attribute::Text(text),
+            Some(text) if ["url.full", "http.url"].contains(&self.key.as_str()) => {
+                Attribute::Text(address_without_credentials(text))
+            }
+            Some(text) => Attribute::Text(without_credentials(text)),
             None => Attribute::Number(number(&int_value.or(double_value)?)?),
         };
         Some((self.key, value))
@@ -329,7 +335,7 @@ impl RawEvent {
             at: nanoseconds(&self.time_unix_nano),
         };
         for attribute in self.attributes {
-            let text = attribute.value.string_value.unwrap_or_default();
+            let text = without_credentials(attribute.value.string_value.unwrap_or_default());
             match attribute.key.as_str() {
                 "exception.type" => exception.kind = text,
                 "exception.message" => exception.message = text,
@@ -372,14 +378,14 @@ impl RawSpan {
                 .filter_map(|link| ids.get(&link.span_id).copied())
                 .collect(),
             failed: self.status.code.as_u64() == Some(2) || self.status.code.as_str() == Some("STATUS_CODE_ERROR"),
-            message: self.status.message,
+            message: without_credentials(self.status.message),
             exception: self
                 .events
                 .into_iter()
                 .find(|event| event.name == "exception")
                 .map(RawEvent::into_exception),
             attributes: self.attributes.into_iter().filter_map(RawAttribute::read).collect(),
-            name: self.name,
+            name: without_credentials(self.name),
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::intervals::ms;
 use crate::limits;
 use crate::model::Model;
 use crate::project::{Problem, Project};
+use crate::secrets::without_secret_values;
 use crate::site::{Framework, Site};
 use crate::sql::{self, Verb};
 
@@ -896,7 +897,7 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
         }
     }
     lines.push(format!("Trace: {}", one_line(&request.trace_id)));
-    lines.join("\n")
+    without_secret_values(&lines.join("\n")).into_owned()
 }
 
 /// Characters that end a line, are invisible or turn the direction of text around.
