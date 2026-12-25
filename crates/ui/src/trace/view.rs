@@ -450,7 +450,8 @@ fn bars(analysis: &Analysis, line: &Line, scale: Scale, has_finding: bool, plain
 struct Told {
     short: String,
     full: String,
-    sql: bool,
+    /// The statement alone, without how it failed. Only when the row stands for one that is recorded.
+    sql: Option<String>,
 }
 
 fn told(analysis: &Analysis, rows: &Rows, line: &Line) -> Told {
@@ -458,7 +459,7 @@ fn told(analysis: &Analysis, rows: &Rows, line: &Line) -> Told {
     let same = |words: String| Told {
         short: one_line(&words),
         full: words,
-        sql: false,
+        sql: None,
     };
     let work_of = |span: Option<&u32>| -> Option<&Work> {
         let span = &analysis.tree.spans[*span? as usize];
@@ -508,11 +509,11 @@ fn told(analysis: &Analysis, rows: &Rows, line: &Line) -> Told {
             };
             Told {
                 short: about(&if sql { shorten(&detail) } else { detail.clone() }),
+                sql: (sql && !more).then(|| detail.clone()),
                 full: match failure {
                     Some(message) => format!("{message}\n{detail}"),
                     None => detail,
                 },
-                sql: sql && !more,
             }
         }
     }
@@ -520,8 +521,7 @@ fn told(analysis: &Analysis, rows: &Rows, line: &Line) -> Told {
 
 /// The statement of a row, if it is recorded and is all that the row stands for.
 pub(super) fn sql(analysis: &Analysis, rows: &Rows, at: usize) -> Option<String> {
-    let told = told(analysis, rows, &rows.lines[at]);
-    told.sql.then_some(told.full)
+    told(analysis, rows, &rows.lines[at]).sql
 }
 
 /// Whether one line isn't enough for it.
@@ -529,7 +529,7 @@ fn is_long(told: &Told, layout: &Layout) -> bool {
     const LETTER: f32 = 7.2;
     let buttons = 330.0;
     let room = layout.left + layout.right - buttons;
-    told.short.chars().count() as f32 * LETTER > room || (told.sql && shorten(&told.full) != told.full)
+    told.short.chars().count() as f32 * LETTER > room || told.sql.as_ref().is_some_and(|sql| shorten(sql) != *sql)
 }
 
 /// The height of the part below the rows.
@@ -617,8 +617,8 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
         let help = "All of this text, or one line";
         buttons.push(button("whole-text", None, label, help, Look::Normal, toggle_text).help_keys(["E"]));
     }
-    if told.sql {
-        let (help, sql) = ("Copy the whole statement", told.full);
+    if let Some(sql) = told.sql {
+        let help = "Copy the whole statement";
         let copy = move |_: &mut State, tx: &mut Tx| copy::copy(sql.clone(), copy::COPIED_SQL, tx);
         let icon = Some(&icons::COPY);
         buttons.push(button("copy-sql", icon, "Copy SQL", help, Look::Normal, copy).help_keys(["C"]));

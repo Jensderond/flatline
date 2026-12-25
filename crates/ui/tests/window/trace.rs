@@ -1235,3 +1235,29 @@ fn a_time_that_misses_templates_is_called_at_least_that() {
         assert!(about.contains(words), "{about}");
     }
 }
+
+#[test]
+fn the_sql_of_a_failed_query_is_copied_without_its_error() {
+    let at = |ms: u64| ((NOW + 5000 + ms) * 1_000_000).to_string();
+    let text = |key: &str, value: &str| json!({ "key": key, "value": { "stringValue": value } });
+    let (sql, error) = ("select nope from posts", "Column not found: 'nope'");
+    let request = json!({ "traceId": "5f", "spanId": "1", "flags": 257, "name": "GET", "kind": 2,
+        "startTimeUnixNano": at(0), "endTimeUnixNano": at(90),
+        "attributes": [text("http.request.method", "GET"), text("url.path", "/posts"), text("http.response.status_code", "200")] });
+    let query = json!({ "traceId": "5f", "spanId": "2", "parentSpanId": "1", "flags": 257, "name": "PDO::query", "kind": 3,
+        "startTimeUnixNano": at(5), "endTimeUnixNano": at(20), "status": { "code": 2, "message": error },
+        "attributes": [text("db.system.name", "mysql"), text("db.query.text", sql)] });
+    let trace = json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": [request, query] }] }] } });
+    let trace = Trace::from_json(trace.to_string().as_bytes()).unwrap();
+    let site = Site {
+        name: "lab".into(),
+        framework: Framework::Laravel,
+    };
+    let mut window = Window::with(Analysis::new(&trace, &site), LARGE);
+    window.press(Key::Enter);
+    assert!(window.shows(error), "the window still says why it failed");
+    window.press(Key::Text("c".into()));
+    assert_eq!(window.copied().as_deref(), Some(sql));
+    window.click("copy-sql");
+    assert_eq!(window.copied().as_deref(), Some(sql));
+}
