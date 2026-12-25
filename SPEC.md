@@ -70,7 +70,9 @@ HTTP, queries, templates, file lookups, and findings that are new, gone or chang
 It says that a difference between two single runs can be noise. A request to another page is
 not compared. A finding counts as changed from 25% and
 at least 20 ms. Without a finding that explains it, a request only counts as faster or slower
-from 25% and at least 25 ms.
+from 25% and at least 25 ms. "Gone" and "new" need the same margin: a finding that is just under its
+limit in the other request is about the same. Requests with a different outcome (one failed or
+redirected) are shown next to each other, but nothing is called gone or faster.
 
 ## Findings
 
