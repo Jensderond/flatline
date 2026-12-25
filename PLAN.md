@@ -17,7 +17,7 @@ Pieces 2 to 8 follow the mockup and start once the user has approved it.
 - [ ] **3. Following and states.** Follow rules, filter, every row of the States table, last data kept and
   marked old. Needs 2.
 - [ ] **4. Trace.** Nested, folded timeline under the same time axis, 3,000+ spans, link to Jaeger. Needs 2.
-- [ ] **5. Pin and compare.** Pinned requests on disk, comparison, noise note. Needs 2.
+- [x] **5. Pin and compare.** Pinned requests on disk, comparison, noise note. Needs 2.
 - [ ] **6. Copy, keyboard and controls.** Copy for agent, all shortcuts, menus, tooltips, focus,
   reduced motion. Needs 3, 4, 5.
 - [ ] **7. Web UI.** `flatline web`: the same UI through a local server on 127.0.0.1, `Host` and `Origin`
