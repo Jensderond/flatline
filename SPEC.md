@@ -68,7 +68,9 @@ A link opens the same trace in Jaeger.
 The pinned request next to the current one: duration, duration without outgoing
 HTTP, queries, templates, file lookups, and findings that are new, gone or changed.
 It says that a difference between two single runs can be noise. A request to another page is
-not compared. A finding counts as changed from 25% and at least 5 ms.
+not compared. A finding counts as changed from 25% and
+at least 20 ms. Without a finding that explains it, a request only counts as faster or slower
+from 25% and at least 25 ms.
 
 ## Findings
 

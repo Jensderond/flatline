@@ -69,3 +69,9 @@ What turned out different from, or more precise than, what the spec assumed.
   pushed out the real requests within a minute. Fixed twice: the add-on turns `jaeger_query` tracing
   off, and Flatline sends a `traceparent` header that says "not sampled", for older versions of the add-on.
 - A 404 that DDEV's router answers itself never reaches PHP, so it never becomes a request in Flatline.
+
+## Noise between two loads of the same code (2026-12-25)
+
+- 5 ms was too small a limit. In 20 unchanged loads of the lab's busiest page, 16 findings "changed", and
+  a page of 20 to 47 ms was called faster or slower 18 times. With 20 ms per finding and 25 ms for the
+  headline, each on top of 25%, there were no false changes in the last round.
