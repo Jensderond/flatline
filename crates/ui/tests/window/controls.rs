@@ -148,10 +148,9 @@ fn the_trace_copies_the_sql_of_a_row_and_the_prompt_of_its_finding() {
     window.types("c");
     assert_eq!(window.copied().as_ref(), Some(&prompt));
 
-    // From the tab of a request without findings nothing is marked.
+    // Not opened from a finding: then nothing is marked.
     let mut window = Window::open(SMALL);
-    window.arrives(data::about(3, NOW + 1000));
-    window.types("t");
+    window.types("dt");
     assert!(!window.has("copy-prompt"));
     window.press_with_shift(Key::Text("C".into()));
     assert_eq!(window.copied(), None);
@@ -217,9 +216,14 @@ fn the_prompt_can_be_read_first() {
         window.click("Evidence");
         assert!(!window.shows(&first_line));
 
-        window.types("v");
-        window.click("newest");
-        window.click("Findings");
+        // Another request starts with what was measured.
+        window.types("vr");
+        for _ in 0..3 {
+            window.press(Key::Down);
+        }
+        assert_eq!(window.path(), "/exhibitions/salt-and-steam");
+        window.press(Key::Enter);
+        assert!(window.has("whole") || window.has("evidence"));
         assert!(!window.has("prompt"));
     }
 }

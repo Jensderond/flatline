@@ -300,7 +300,7 @@ mod tests {
             None
         }
         fn open(&mut self, _: &str) {}
-        fn pin(&mut self, _: &str, _: Option<&str>) {}
+        fn pin(&mut self, _: &str, _: Option<&str>, _: Option<&str>) {}
     }
 
     fn window() -> Runtime<State> {
