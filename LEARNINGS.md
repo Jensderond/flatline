@@ -75,3 +75,9 @@ What turned out different from, or more precise than, what the spec assumed.
 - 5 ms was too small a limit. In 20 unchanged loads of the lab's busiest page, 16 findings "changed", and
   a page of 20 to 47 ms was called faster or slower 18 times. With 20 ms per finding and 25 ms for the
   headline, each on top of 25%, there were no false changes in the last round.
+
+## macOS slows a covered window (2026-12-25)
+
+- With its window fully covered, App Nap made Flatline miss the 3 second limit: stalls of up to 8 s,
+  against 0.8 s with App Nap off. Turning it off cost no measurable processor time. A tool that sits behind
+  the browser has to ask macOS not to do this.
