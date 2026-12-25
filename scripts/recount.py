@@ -405,7 +405,9 @@ class Recount:
             if not near(f['max_gain_ms'], saving) or f['max_gain_ms'] > duration + 0.02:
                 say(f'saves {f["max_gain_ms"]:.2f} ms, recounted {saving:.2f}')
             if round(f['max_gain_ms']) > 0:
-                if f'at most {shown(f["max_gain_ms"])}:' not in f['gain']:
+                loop = kind in ('n_plus_one', 'repeated_query') and any(row['normalized'] != NOT_RECORDED for row in f['evidence']['statements'])
+                more = ', with the PHP work of the loop' if loop and f['max_gain_ms'] > f['cost_ms'] and shown(f['max_gain_ms']) != shown(f['cost_ms']) else ''
+                if f'at most {shown(f["max_gain_ms"])}{more}:' not in f['gain']:
                     say('the sentence about the saving')
             elif f['gain'] and not f['gain'].startswith('Other work runs at the same time'):
                 say('a saving of nothing')

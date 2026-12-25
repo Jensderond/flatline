@@ -218,7 +218,7 @@ fn the_prompt_has_what_an_agent_needs() {
 
 Problem: N+1 query, 120 ms, 62% of the request.
 The page runs this query 12 times, once in every round of a loop. More items means more queries.
-A fix saves at most 186 ms: 192 ms would become about 6.0 ms.
+A fix saves at most 186 ms, with the PHP work of the loop: 192 ms would become about 6.0 ms.
 The same template also has: Slow template (72 ms).
 Usual fix: If the table of the query below is a relation, load it using with([…]). Otherwise get all rows with one whereIn().
 
@@ -351,4 +351,17 @@ fn a_prompt_points_at_queries_by_their_number() {
             .prompt
             .contains("Query 2, runs 12×, 2.0 ms each:\n    insert into `b`")
     );
+}
+
+#[test]
+fn showing_fewer_items_may_change_the_page() {
+    let analysis = request(|r| {
+        for _ in 0..30 {
+            r.template("card.twig", |r| r.php(5.0));
+        }
+    })
+    .analyze();
+    let prompt = &analysis.findings[0].prompt;
+    assert!(prompt.contains("Show fewer items per page"), "{prompt}");
+    assert!(prompt.contains("Apart from how many items it shows, the page must look the same"));
 }

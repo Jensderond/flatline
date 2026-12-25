@@ -7,7 +7,7 @@ use crate::finding::{Finding, Group, Kind, Range};
 use crate::findings::{relative, unmeasured};
 use crate::intervals::{clip, covered, merge, ms};
 use crate::model::{Model, Role};
-use crate::secrets::without_secret_values;
+use crate::secrets::masked;
 use crate::site::Site;
 use crate::texts;
 use crate::trace::Trace;
@@ -212,7 +212,7 @@ impl Trace {
         Request {
             trace_id: self.id().to_owned(),
             page_load: is_page_load(&method, &path, query.as_deref(), status),
-            query: query.map(|query| without_secret_values(&format!("?{query}"))[1..].to_owned()),
+            query: query.map(|query| masked(&format!("?{query}"))[1..].to_owned()),
             method,
             path,
             status,
