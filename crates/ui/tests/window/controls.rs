@@ -253,6 +253,15 @@ fn letters_go_to_every_part_whatever_caps_lock_does() {
     assert!(!window.has("side"));
     window.types("b");
 
+    // Held down, a letter does something once.
+    let held = KeyEvent {
+        key: Key::Text("b".into()),
+        mods: Mods::default(),
+    };
+    window.app.repeat_key(held);
+    window.app.frame(0.02);
+    assert!(window.has("side"));
+
     // With shift or cmd they are something else.
     window.press_with_shift(Key::Text("T".into()));
     window.app.key(KeyEvent {
@@ -553,11 +562,14 @@ fn a_list_has_the_focus_as_a_whole_and_hands_it_to_the_next() {
     assert_ne!(window.selected().id, before);
 
     // From the requests on, the arrow keys are for the list again when the focus gets there.
-    tab_to(&mut window, "requests");
-    tab_to(&mut window, "to-trace");
-    let (page, before) = (window.on_screen(), window.selected().id.clone());
-    window.press(Key::Down);
-    assert!(window.on_screen() == page && window.selected().id != before);
+    for (button, key) in [("Findings", Key::Up), ("to-trace", Key::Down)] {
+        tab_to(&mut window, "requests");
+        tab_to(&mut window, button);
+        let (page, before) = (window.on_screen(), window.selected().id.clone());
+        window.press(key);
+        assert_eq!(window.on_screen(), page, "{button}");
+        assert_ne!(window.selected().id, before, "{button} {}", window.focused());
+    }
 
     // A button does what it says, and not what the key does elsewhere.
     tab_to(&mut window, "copy");
@@ -565,6 +577,18 @@ fn a_list_has_the_focus_as_a_whole_and_hands_it_to_the_next() {
     assert!(window.copied().is_some() && window.has("findings"));
     window.press(Key::Text(" ".into()));
     assert!(window.copied().is_some());
+}
+
+#[test]
+fn after_going_back_the_arrow_keys_are_for_the_findings() {
+    let mut window = Window::open(LARGE);
+    window.types("t");
+    window.press(Key::Home);
+    window.press(Key::Left);
+    window.click("back");
+    let page = window.on_screen();
+    window.press(Key::Down);
+    assert_eq!(window.on_screen(), page);
 }
 
 #[test]
@@ -613,6 +637,11 @@ fn a_screen_reader_hears_what_is_on_screen() {
     );
     named("button", "Switch project: harbour-museum Craft");
     named("status", "Live");
+    // In a list that has the focus, the selected row is the active one.
+    let heard = window.app.accessibility_json().to_string();
+    for row in [window.on_screen(), window.selected().id.clone()] {
+        assert!(heard.contains(&format!(r#""activeDescendant":"{row}""#)), "{heard}");
+    }
 }
 
 #[test]
