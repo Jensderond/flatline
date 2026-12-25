@@ -112,8 +112,11 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
 
 ## Data and connections
 
-- Projects come from `ddev list`; the add-on is recognized by `.ddev/otel-apm`.
-- Traces come from each project's own Jaeger, through its query API (port 16687).
+- Running projects come from Docker's local socket (DDEV's container labels), because
+  `ddev list` is too heavy to repeat; the add-on is recognized by `.ddev/otel-apm`.
+- Traces come from each project's own Jaeger, through its query API
+  (`/api/v3`, plain HTTP on 127.0.0.1). New requests are found through trace summaries;
+  a full trace is only loaded when it is needed.
 - Jaeger keeps traces in memory and loses them on `ddev restart`. Flatline stores
   pinned requests on disk; everything else may disappear.
 - Local only: no account, no telemetry, nothing sent to other servers.
@@ -157,7 +160,8 @@ Dark only in this version.
 
 ## Technology
 
-- Rust with [Rune](https://github.com/anomalyco/rune), pinned to one revision of `dev`.
+- Rust with [Rune](https://github.com/anomalyco/rune), pinned to one revision of `dev`:
+  `fe9b5cfd5409a32d66958d3ecad4645197ae2c75`.
 - macOS on Apple Silicon. Rune supports other platforms; they aren't tested here.
 - Checked through Rune's headless mode (screenshots, element tree, scripted input)
   as well as in the real app.
@@ -170,7 +174,9 @@ other Jaeger servers, light mode, Windows and Linux, signing and auto-update.
 ## Unverified: test these first
 
 Outcomes are in `LEARNINGS.md`. 1, 2 and 4 are confirmed through route 1. 3 is met on
-test pages (about 8%), still to be measured on the Craft test site.
+test pages (about 8%), still to be measured on the Craft test site. 5 is confirmed on
+processor time and still has to be watched on an unlocked screen. 6 is confirmed. For 7,
+Jaeger's API is light enough and `ddev list` is not.
 
 1. The distro's PHP extension can hook Twig and Blade rendering from outside the
    project, without Composer.

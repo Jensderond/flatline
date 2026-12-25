@@ -15,3 +15,17 @@ What turned out different from, or more precise than, what the spec assumed.
 - **Template self time can't be found by subtracting child spans**, because repeated renders are
   folded into shared spans. The add-on records it as `template.self_ms`; read that.
 - "Not measured" is recognizable: the root span then has no `insights.parts`.
+
+## Rune, Jaeger and DDEV (tested 2026-12-25)
+
+- **Rune draws 3,200 nested spans at 60 frames/s** with at most 6.9 ms of processor time per frame, in a
+  release window. Lists are virtual by default. The screen was locked, so on-screen smoothness is
+  still to be watched.
+- **Rune fades and springs by default**; use `tx.instant()` wherever we don't want motion.
+- **Jaeger 2.23 has no `/api/traces` or `/api/services`** (404). Use `/api/v3/...`.
+- `/api/v3/trace-summaries` takes 2 ms when nothing is new, about 9 ms per large trace in the window, so
+  the window must be short. A full trace of 2,723 spans is 1.8 MB and takes about 20 ms.
+- **`ddev list` costs 0.6 s and a second of processor time per call.** Docker's socket gives the same in 3 ms.
+- About a quarter of the traces arrive in steps. Incomplete means: no root span yet, and many spans
+  whose parent is missing.
+- HTTPS through DDEV's certificate works with `ureq` and its `platform-verifier`; plain HTTP on 127.0.0.1 is simpler.
