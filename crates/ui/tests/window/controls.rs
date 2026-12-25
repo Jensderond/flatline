@@ -218,7 +218,7 @@ fn the_prompt_can_be_read_first() {
 
         // Another request starts with what was measured.
         window.types("vr");
-        for _ in 0..3 {
+        for _ in 0..2 {
             window.press(Key::Down);
         }
         assert_eq!(window.path(), "/exhibitions/salt-and-steam");
