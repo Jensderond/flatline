@@ -823,3 +823,19 @@ fn the_same_page_again_is_about_the_same() {
         );
     }
 }
+
+#[test]
+fn other_values_in_the_address_are_mentioned() {
+    for size in [LARGE, SMALL] {
+        let mut window = Window::comparing(size);
+        assert!(!window.shows("This address has"));
+        let mut now = window.now().clone();
+        now.request.trace_id = "other".into();
+        now.request.started_at_ms += 1000;
+        now.request.query = Some("page=3".into());
+        window.arrives(now);
+        assert!(window.shows("This address has ?page=3, the pinned one doesn’t."));
+        let [_, top, _, height] = window.element("other-values").rect;
+        assert!(top + height <= window.element("figure-Duration").rect[1]);
+    }
+}

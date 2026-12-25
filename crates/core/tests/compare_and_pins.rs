@@ -251,3 +251,44 @@ fn a_duplicate_is_gone_when_only_other_values_are_left() {
     });
     assert_eq!(said(&twice, &unknown.analyze()), "The same findings as before.");
 }
+
+#[test]
+fn says_which_values_in_the_address_differ() {
+    let said = |pinned: &str, now: &str| {
+        let page = |query: &str| {
+            let mut r = request(|r| r.php(10.0));
+            r.path = format!("/blog{query}");
+            r.analyze()
+        };
+        let (pinned, now) = (page(pinned), page(now));
+        assert!(same_page(&pinned.request, &now.request));
+        compare(&pinned, &now).other_values
+    };
+    assert_eq!(said("", ""), None);
+    assert_eq!(said("?a=1&page=2", "?page=2&a=1"), None);
+    for (pinned, now, expected) in [
+        (
+            "?a=1&page=2",
+            "?a=1&page=3",
+            "This address has ?page=3, the pinned one ?page=2.",
+        ),
+        ("", "?fixed=1", "This address has ?fixed=1, the pinned one doesn’t."),
+        ("?page=2", "", "The pinned address has ?page=2, this one doesn’t."),
+    ] {
+        assert_eq!(said(pinned, now).as_deref(), Some(expected));
+    }
+    // Two secrets aren't shown, not even that they differ.
+    assert_eq!(said("?token=abcdef", "?token=ghijkl"), None);
+}
+
+#[test]
+fn an_address_shows_its_query_but_no_secrets() {
+    let mut r = request(|r| r.php(1.0));
+    r.path = "/blog?page=2&token=abcdef".into();
+    let request = r.analyze().request;
+    assert_eq!(
+        (request.path.as_str(), request.query.as_deref()),
+        ("/blog", Some("page=2&token=***"))
+    );
+    assert_eq!(request.address(), "/blog?page=2&token=***");
+}

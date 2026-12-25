@@ -255,6 +255,29 @@ fn follows_new_pages_until_an_older_one_is_selected() {
 }
 
 #[test]
+fn pages_that_differ_in_their_query_can_be_told_apart() {
+    let mut window = Window::open(LARGE);
+    for (second, query) in [(5, "page=2"), (9, "page=3&token=***")] {
+        let mut page = same_page(second);
+        page.request.query = Some(query.into());
+        window.arrives(page);
+    }
+    assert!(
+        window
+            .words_in("toolbar")
+            .contains(&"/exhibitions?page=3&token=***".to_owned())
+    );
+    let row = window.trace_id(1);
+    assert!(window.words_in(&row).contains(&"/exhibitions?page=2".to_owned()));
+    window.press(Key::Text("t".into()));
+    assert!(window.shows("GET /exhibitions?page=3"));
+
+    window.press(Key::Text("/".into()));
+    window.types("page=2");
+    assert!(window.app.find(&row).is_some() && window.app.find(&window.trace_id(0)).is_none());
+}
+
+#[test]
 fn work_in_the_background_is_only_listed() {
     let mut window = Window::open(LARGE);
     let mut queue = data::about(3, NOW + 1000);

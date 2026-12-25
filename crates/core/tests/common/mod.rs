@@ -207,7 +207,7 @@ impl Request {
     pub fn spans(&self) -> Vec<Value> {
         let mut pairs = vec![
             ("http.request.method", json!(self.method)),
-            ("url.path", json!(self.path)),
+            ("url.path", json!(self.path.split('?').next())),
             ("url.full", json!(format!("https://shop.test{}", self.path))),
             ("http.response.status_code", json!(self.status)),
         ];

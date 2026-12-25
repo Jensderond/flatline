@@ -260,16 +260,11 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     let pinned = pinned.is_some_and(|pinned| pinned.request.trace_id == request.trace_id);
     let room =
         width - if pinned { 77.0 } else { 55.0 } - rune::text::measure(&time, &[], ui(14.0, 18.0, 700.0), None).0;
-    let path = names::middle(names::page(request), |path| {
-        rune::text::measure(path, &[], path_style, None).0 <= room
-    });
-    let cut = path != names::page(request);
+    let page = names::page(request);
+    let path = names::middle(&page, |path| rune::text::measure(path, &[], path_style, None).0 <= room);
+    let cut = path != page;
     let path = text(path).font(path_style).color(color(INK));
-    let path = if cut {
-        path.help(&request.path).label(&request.path)
-    } else {
-        path
-    };
+    let path = if cut { path.help(&page).label(&page) } else { path };
     let pin = pinned.then(|| {
         rune::icon(&icons::PIN, 13.0)
             .color(color(SECOND))

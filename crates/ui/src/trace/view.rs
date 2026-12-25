@@ -379,7 +379,7 @@ fn request_name(analysis: &Analysis) -> String {
     if request.path.is_empty() {
         "the request".to_owned()
     } else {
-        format!("{} {}", request.method, request.path)
+        format!("{} {}", request.method, request.address())
     }
 }
 

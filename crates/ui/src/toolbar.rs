@@ -43,11 +43,12 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
     };
     let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
     cx.wake_at_unix(next);
-    let path = text(names::page(request).to_owned())
+    let page = names::page(request);
+    let path = text(page.clone())
         .font(mono(14.0, 18.0, 600.0))
         .color(color(INK))
         .truncate_middle()
-        .help_when_truncated(names::page(request));
+        .help_when_truncated(&page);
     // The button for newer requests needs its room.
     let room_for_age = layout.width >= 960.0 || follow::newer(state) == 0;
     let title = row()

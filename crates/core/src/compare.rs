@@ -6,7 +6,7 @@ use crate::analysis::{Analysis, Layer, Request};
 use crate::finding::{Evidence, Finding, Kind};
 use crate::limits;
 use crate::matching::{self, Match};
-use crate::texts::time;
+use crate::texts::{one_line, time};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
@@ -17,6 +17,8 @@ pub struct Comparison {
     /// One of the two failed or redirected, or this one has another error, so a difference says nothing about the code:
     /// `changes` holds only the errors that are new.
     pub other_outcome: bool,
+    /// Which values in the addresses differ, if any: the page can show something else then.
+    pub other_values: Option<String>,
     /// That a difference between two runs can be noise.
     pub note: String,
     pub figures: Vec<Figure>,
@@ -62,9 +64,33 @@ pub enum What {
 
 const NOTE: &str =
     "These are two single runs, so a small difference can be noise. Load the page a few times to be sure.";
-/// Only requests of the same page can be compared.
+
+/// Only requests of the same page can be compared. Its query doesn't matter here: `?page=2` is still the same code.
 pub fn same_page(a: &Request, b: &Request) -> bool {
     a.method == b.method && a.path == b.path
+}
+
+/// `This address has ?page=3, the pinned one ?page=2.` Only what isn't the same in both.
+fn other_values(pinned: &Request, current: &Request) -> Option<String> {
+    let parts = |request: &Request| -> Vec<String> {
+        let parts = request.query.iter().flat_map(|query| query.split('&'));
+        parts.filter(|part| !part.is_empty()).map(str::to_owned).collect()
+    };
+    let (was, now) = (parts(pinned), parts(current));
+    let only_in = |these: &[String], others: &[String]| {
+        let own: Vec<&str> = these
+            .iter()
+            .filter(|part| !others.contains(part))
+            .map(String::as_str)
+            .collect();
+        (!own.is_empty()).then(|| one_line(&format!("?{}", own.join("&"))))
+    };
+    match (only_in(&was, &now), only_in(&now, &was)) {
+        (None, None) => None,
+        (Some(was), Some(now)) => Some(format!("This address has {now}, the pinned one {was}.")),
+        (None, Some(now)) => Some(format!("This address has {now}, the pinned one doesn’t.")),
+        (Some(was), None) => Some(format!("The pinned address has {was}, this one doesn’t.")),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -104,6 +130,7 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
             headline: headline(&changes, pinned.totals.duration_ms, current.totals.duration_ms),
             summary: summary(&changes, pinned, current),
             other_outcome,
+            other_values: other_values(&pinned.request, &current.request),
             note: NOTE.to_owned(),
             figures,
             changes,
@@ -144,6 +171,7 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
         headline: headline.to_owned(),
         summary,
         other_outcome,
+        other_values: other_values(&pinned.request, &current.request),
         note: format!("So the figures don’t say whether a change in the code helped. {advice}"),
         figures,
         changes,

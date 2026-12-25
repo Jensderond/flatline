@@ -7,6 +7,7 @@ use crate::finding::{Finding, Group, Kind, Range};
 use crate::findings::{relative, unmeasured};
 use crate::intervals::{clip, covered, merge, ms};
 use crate::model::{Model, Role};
+use crate::secrets::without_secret_values;
 use crate::site::Site;
 use crate::texts;
 use crate::trace::Trace;
@@ -36,6 +37,7 @@ pub struct Request {
     /// Empty when the trace doesn't say, as for a command.
     pub method: String,
     pub path: String,
+    /// What comes after the `?`, without values that look like a secret.
     pub query: Option<String>,
     pub status: Option<u16>,
     /// Milliseconds since 1970.
@@ -210,9 +212,9 @@ impl Trace {
         Request {
             trace_id: self.id().to_owned(),
             page_load: is_page_load(&method, &path, query.as_deref(), status),
+            query: query.map(|query| without_secret_values(&format!("?{query}"))[1..].to_owned()),
             method,
             path,
-            query,
             status,
             started_at_ms: root.or(self.spans.first()).map_or(0, |span| span.start / 1_000_000),
             partial: !self.is_complete(),
@@ -221,6 +223,14 @@ impl Trace {
 }
 
 impl Request {
+    /// The path with its query. Both parts tell people which page this is.
+    pub fn address(&self) -> String {
+        match &self.query {
+            Some(query) if !query.is_empty() => format!("{}?{query}", self.path),
+            _ => self.path.clone(),
+        }
+    }
+
     /// Whether this new request takes the place of the one on screen: a page load, a request that fails, or
     /// the same page again. Others are only listed.
     pub fn takes_over(&self, on_screen: Option<&Request>) -> bool {

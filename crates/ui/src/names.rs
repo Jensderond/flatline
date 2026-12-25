@@ -104,11 +104,11 @@ pub fn middle(path: &str, fits: impl Fn(&str) -> bool) -> String {
 }
 
 /// What to call a request: its address comes with its last span.
-pub fn page(request: &Request) -> &str {
+pub fn page(request: &Request) -> String {
     match request.path.as_str() {
-        "" if request.partial => "unknown page",
-        "" => "without a path",
-        path => path,
+        "" if request.partial => "unknown page".to_owned(),
+        "" => "without a path".to_owned(),
+        _ => request.address(),
     }
 }
 

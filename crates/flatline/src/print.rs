@@ -27,7 +27,7 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
         out,
         "{} {}  → {status}{}",
         request.method,
-        request.path,
+        request.address(),
         if request.partial { "  (partial)" } else { "" }
     )?;
     if let Some(url) = project.trace_url(&request.trace_id) {

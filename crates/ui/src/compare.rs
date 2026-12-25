@@ -395,7 +395,7 @@ fn which(pinned: &Analysis, now: &Analysis) -> El {
     ] {
         words.push_str(before);
         let start = words.len();
-        words.push_str(&format!("{} {}", request.method, request.path));
+        words.push_str(&format!("{} {}", request.method, request.address()));
         spans.push(Span::new(start, words.len()).mono().size(12.0).color(color(INK)));
         words.push_str(after);
     }
@@ -453,6 +453,10 @@ fn figures_beside(comparison: &Comparison, now: &Analysis, pinned: &Analysis, la
     let body = col()
         .child(headline)
         .child(summary.wrap().mt(2.0))
+        .children(comparison.other_values.as_ref().map(|words| {
+            let words = text(words.clone()).font(BODY).color(color(INK));
+            words.wrap_anywhere().mt(2.0).key("other-values")
+        }))
         .child(columns(head, widths).h(22.0).mt(gap))
         .children(
             comparison

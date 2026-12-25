@@ -140,7 +140,7 @@ impl State {
     pub(crate) fn listed(&self) -> impl Iterator<Item = &Arc<Analysis>> {
         let wanted = self.filter.text.trim().to_lowercase();
         let requests = self.snapshot.requests.iter();
-        requests.filter(move |analysis| analysis.request.path.to_lowercase().contains(&wanted))
+        requests.filter(move |analysis| analysis.request.address().to_lowercase().contains(&wanted))
     }
 
     pub(crate) fn start(&mut self, waker: Waker) {
