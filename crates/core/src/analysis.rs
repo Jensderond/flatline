@@ -24,7 +24,7 @@ pub struct Analysis {
     pub findings: Vec<Finding>,
     /// What stayed just under the limits, so that half of a finding can be left in it. Only to compare with: it has no texts.
     pub near: Vec<Finding>,
-    /// Findings to show together. Empty when `limits::GROUP_BY_TEMPLATE` is off.
+    /// Findings to show together.
     pub groups: Vec<Group>,
     /// What was checked, for a request without findings.
     pub checks: Vec<Check>,

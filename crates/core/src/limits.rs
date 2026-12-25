@@ -1,4 +1,5 @@
-//! Every threshold of the analysis. Change them here and nowhere else.
+//! Every threshold of the analysis. Change them here and nowhere else. Only what makes repeats a loop is in `loops.rs`
+//! and `intervals::bursts`, because that has to be the same as in the add-on's `analyze.php`.
 
 /// The same statement this often in a row is an N+1, spread out it is a repeated query.
 pub const REPEATED_QUERY: usize = 10;
@@ -22,9 +23,7 @@ pub const SAME_LOOP_ROUNDS: f64 = 0.8;
 /// A statement can run up to this many times in each round of a loop.
 pub const RUNS_PER_ROUND: usize = 5;
 
-/// Show the findings of one template that renders in a loop as a group. False gives the plain ranked list.
-pub const GROUP_BY_TEMPLATE: bool = true;
-/// A template that renders this often renders in a loop.
+/// The findings of a template that renders this often stand together: it renders in a loop.
 pub const GROUP_RENDERS: usize = 10;
 /// From this part on, something that also happens elsewhere counts as happening in one template.
 pub const MOSTLY: f64 = 0.8;

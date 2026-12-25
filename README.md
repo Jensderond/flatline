@@ -24,7 +24,7 @@ sites in [DDEV](https://ddev.com). It reads the traces that the
 | Template rendered often  | the same template renders 20 times or more                       |
 | Many file lookups        | PHP looks up 200 files or more, or the same one 10 times or more |
 | Slow or failed HTTP call | a call to another server takes 200 ms or more, or fails          |
-| Error                    | an exception, or an answer with a 5xx status                     |
+| Error                    | an exception, a query that fails, or an answer with a 5xx status |
 | Unexplained PHP time     | PHP is busy for 100 ms or more without a query, template or call |
 
 The most expensive finding comes first, and errors come before everything else.
@@ -209,6 +209,32 @@ These scripts do the rest:
 - `scripts/readme-images.sh` draws the images above again, from made-up data.
 - `scripts/licenses.py` writes the list of licenses again after a change of
   dependencies.
+- `scripts/compare-with-analyzer.py` checks Flatline against `ddev apm analyze`
+  and against its own count from the raw traces (`scripts/recount.py`), on
+  running projects.
+
+### Where to find what
+
+`crates/core` turns a trace into findings and knows nothing of screens.
+`crates/flatline` is the program, `crates/ui` draws the window, and `crates/web`
+is what `flatline web` adds to that. A request takes this route:
+
+1. `flatline/src/live.rs` follows Docker and Jaeger, through `core/src/docker.rs`
+   and `feed.rs`.
+2. In `core/src`, `trace.rs` reads the spans, `model.rs` tells what they are
+   (queries, templates, calls), `findings.rs` finds the problems, and `texts.rs`
+   writes about them. `analysis.rs` holds the result.
+3. `live.rs` puts the requests in a `Snapshot`. `ui/src/follow.rs` decides which
+   one comes on screen, `state.rs` keeps what is selected, and `view.rs` draws it.
+
+| To change              | Look in                                                |
+| ---------------------- | ------------------------------------------------------ |
+| a limit                | `core/src/limits.rs`                                   |
+| a sentence or a prompt | `core/src/texts.rs`                                    |
+| a kind of finding      | `Kind` in `core/src/finding.rs`, then `findings.rs`    |
+| what compare says      | `core/src/compare.rs`, and `matching.rs` for the pairs |
+| a key                  | `ui/src/keys.rs`                                       |
+| a color or a size      | `ui/src/theme.rs`                                      |
 
 ## License
 

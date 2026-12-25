@@ -69,7 +69,7 @@ struct Finder<'a> {
     near: bool,
 }
 
-/// What differs per finding; the rest follows from it.
+/// What differs per finding; the rest follows from it. Start with `Draft::new` and fill in what there is.
 struct Draft {
     kind: Kind,
     /// What makes it the same finding in another request.
@@ -88,6 +88,29 @@ struct Draft {
     ranges: Vec<Interval>,
     spans: Vec<usize>,
     evidence: Evidence,
+}
+
+impl Draft {
+    /// Happened once, costs nothing, and is nowhere in particular.
+    fn new(kind: Kind, place: Place, evidence: Evidence) -> Self {
+        Self {
+            kind,
+            identity: String::new(),
+            subject: String::new(),
+            place,
+            count: 1,
+            cost_ms: 0.0,
+            count_in_place: 0,
+            cost_in_place_ms: 0.0,
+            time_in_place: Vec::new(),
+            max_gain_ms: 0.0,
+            has_company: false,
+            dev: false,
+            ranges: Vec::new(),
+            spans: Vec::new(),
+            evidence,
+        }
+    }
 }
 
 impl Finder<'_> {
@@ -276,31 +299,24 @@ impl Finder<'_> {
         } else {
             message
         };
+        let evidence = Evidence::Error(ErrorEvidence {
+            exception: exception.map(|e| e.kind.clone()).unwrap_or_default(),
+            message: subject.clone(),
+            stack,
+            origin,
+            sql,
+        });
         self.add(Draft {
-            kind: Kind::Error,
             identity: subject.clone(),
-            place,
+            subject,
             count: failures.len().max(1),
-            cost_ms: 0.0,
             count_in_place: failures.len().max(1),
-            cost_in_place_ms: 0.0,
-            time_in_place: Vec::new(),
-            max_gain_ms: 0.0,
-            has_company: false,
-            dev: false,
             ranges: match failures.as_slice() {
                 [] | [_] => vec![(at, at)],
                 several => several.iter().map(|(_, end)| (*end, *end)).collect(),
             },
             spans: members.to_vec(),
-            evidence: Evidence::Error(ErrorEvidence {
-                exception: exception.map(|e| e.kind.clone()).unwrap_or_default(),
-                message: subject.clone(),
-                stack,
-                origin,
-                sql,
-            }),
-            subject,
+            ..Draft::new(Kind::Error, place, evidence)
         });
     }
 
@@ -514,43 +530,32 @@ impl Finder<'_> {
                 names
             };
             let parents = template.spans.iter().filter_map(|i| model.trace.spans[*i].parent);
+            let children = template.spans.iter().filter_map(|i| children.get(i)).flatten();
+            let evidence = Evidence::Template(TemplateEvidence {
+                path: template.path.clone(),
+                engine: template.engine.clone(),
+                part: template.kind.clone(),
+                query_ms: template.query_ms,
+                slowest_ms: template.slowest_ms,
+                self_ms: template.self_ms,
+                rendered_by: names(parents.collect()),
+                renders: names(children.copied().collect()),
+            });
+            let place = Place::Template {
+                name: template.name.clone(),
+                others: 0,
+                mostly: false,
+            };
             self.add(Draft {
-                kind,
                 identity: [template.engine.as_str(), &template.kind, &template.name].join(" "),
-                subject: String::new(),
-                place: Place::Template {
-                    name: template.name.clone(),
-                    others: 0,
-                    mostly: false,
-                },
                 count: template.count,
                 cost_ms: template.own_ms,
                 count_in_place: template.count,
                 cost_in_place_ms: template.own_ms,
-                time_in_place: Vec::new(),
                 max_gain_ms: template.own_ms,
-                has_company: false,
-                dev: false,
                 ranges: burst_intervals(&intervals),
                 spans: template.spans.clone(),
-                evidence: Evidence::Template(TemplateEvidence {
-                    path: template.path.clone(),
-                    engine: template.engine.clone(),
-                    part: template.kind.clone(),
-                    query_ms: template.query_ms,
-                    slowest_ms: template.slowest_ms,
-                    self_ms: template.self_ms,
-                    rendered_by: names(parents.collect()),
-                    renders: names(
-                        template
-                            .spans
-                            .iter()
-                            .filter_map(|i| children.get(i))
-                            .flatten()
-                            .copied()
-                            .collect(),
-                    ),
-                }),
+                ..Draft::new(kind, place, evidence)
             });
         }
     }
@@ -631,35 +636,26 @@ impl Finder<'_> {
         };
         let mut intervals: Vec<Interval> = spans.iter().map(|i| model.trace.spans[*i].interval()).collect();
         intervals.sort_unstable();
+        let top_paths = files.top_paths.iter().map(|row| PathLookups {
+            path: row.path.clone(),
+            count: row.count,
+            ms: row.ms,
+            template: row.template.clone(),
+        });
+        let evidence = Evidence::Files(FileEvidence {
+            distinct_paths: files.distinct_paths,
+            top_paths: top_paths.collect(),
+            by_template: by,
+        });
         self.add(Draft {
-            kind: Kind::ManyFileLookups,
-            identity: String::new(),
-            subject: String::new(),
-            place,
             count: files.count,
             cost_ms: files.ms,
             count_in_place,
             cost_in_place_ms: in_place,
-            time_in_place: Vec::new(),
             max_gain_ms: files.ms,
-            has_company: false,
-            dev: false,
             ranges: burst_intervals(&intervals),
             spans,
-            evidence: Evidence::Files(FileEvidence {
-                distinct_paths: files.distinct_paths,
-                top_paths: files
-                    .top_paths
-                    .iter()
-                    .map(|row| PathLookups {
-                        path: row.path.clone(),
-                        count: row.count,
-                        ms: row.ms,
-                        template: row.template.clone(),
-                    })
-                    .collect(),
-                by_template: by,
-            }),
+            ..Draft::new(Kind::ManyFileLookups, place, evidence)
         });
     }
 
@@ -695,19 +691,25 @@ impl Finder<'_> {
             let count_in_place = in_place().count();
             let own: HashSet<usize> = calls.iter().map(|call| call.span).collect();
             let alone = self.model.time_alone(&own, time.clone());
+            let kind = if first.error.is_some() {
+                Kind::FailedHttpCall
+            } else {
+                Kind::SlowHttpCall
+            };
+            let evidence = Evidence::Http(HttpEvidence {
+                method: first.method.clone(),
+                url: first.url.clone(),
+                status: first.status,
+                error: first.error.clone(),
+                slowest_ms: intervals.iter().map(|(start, end)| ms(end - start)).fold(0.0, f64::max),
+            });
             self.add(Draft {
-                kind: if first.error.is_some() {
-                    Kind::FailedHttpCall
-                } else {
-                    Kind::SlowHttpCall
-                },
                 identity: format!("{} {}{}", first.method, first.host, first.path),
                 subject: if first.host.is_empty() {
                     first.url.clone()
                 } else {
                     first.host.clone()
                 },
-                place,
                 count: calls.len(),
                 cost_ms: ms(covered(time.clone())),
                 count_in_place,
@@ -717,14 +719,8 @@ impl Finder<'_> {
                 has_company: has_company(alone, covered(time.clone())),
                 dev: first.is_local(),
                 spans: calls.iter().map(|call| call.span).collect(),
-                evidence: Evidence::Http(HttpEvidence {
-                    method: first.method.clone(),
-                    url: first.url.clone(),
-                    status: first.status,
-                    error: first.error.clone(),
-                    slowest_ms: intervals.iter().map(|(start, end)| ms(end - start)).fold(0.0, f64::max),
-                }),
                 ranges: merge(time),
+                ..Draft::new(kind, place, evidence)
             });
         }
     }
@@ -754,22 +750,13 @@ impl Finder<'_> {
             let after = after.map_or("the end of the request".to_owned(), |(i, _)| {
                 texts::one_line(&self.describe(i))
             });
+            let place = Place::After { what: before.clone() };
             self.add(Draft {
-                kind: Kind::UnexplainedPhpTime,
                 identity: format!("{before} / {after}"),
-                subject: String::new(),
-                place: Place::After { what: before.clone() },
-                count: 1,
                 cost_ms: ms(end - start),
-                count_in_place: 0,
-                cost_in_place_ms: 0.0,
-                time_in_place: Vec::new(),
                 max_gain_ms: ms(end - start),
-                has_company: false,
-                dev: false,
                 ranges: vec![(start, end)],
-                spans: Vec::new(),
-                evidence: Evidence::Gap { before, after },
+                ..Draft::new(Kind::UnexplainedPhpTime, place, Evidence::Gap { before, after })
             });
         }
     }

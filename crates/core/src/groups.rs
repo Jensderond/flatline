@@ -1,5 +1,4 @@
-//! An optional step on top of the ranked list: findings of one template that renders in a loop stand together.
-//! Switched with `limits::GROUP_BY_TEMPLATE`.
+//! On top of the ranked list: findings of one template that renders in a loop stand together.
 
 use crate::finding::{Finding, Group, Kind};
 use crate::findings::{Found, relative, renders};
@@ -8,9 +7,6 @@ use crate::limits;
 use crate::model::Model;
 
 pub(crate) fn find(model: &Model, found: &[Found]) -> Vec<Group> {
-    if !limits::GROUP_BY_TEMPLATE {
-        return Vec::new();
-    }
     let mut groups: Vec<Group> = Vec::new();
     for (i, Found { finding, .. }) in found.iter().enumerate() {
         let Some(name) = finding.place.single_template() else {
