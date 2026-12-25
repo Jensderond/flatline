@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::NOT_RECORDED;
+
 /// Milliseconds since the start of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Range {
@@ -136,6 +138,13 @@ pub struct StatementRuns {
     pub slowest_ms: f64,
     /// Every run had exactly the same text, without placeholders.
     pub identical: bool,
+}
+
+impl StatementRuns {
+    /// Without it nothing is known about the runs, not even whether they are of one statement.
+    pub(crate) fn is_recorded(&self) -> bool {
+        self.sql != NOT_RECORDED
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -714,3 +714,22 @@ fn a_pin_that_is_awaited_does_not_hold_up_a_project_without_jaeger() {
     assert_eq!(following.snapshot().open.as_deref(), Some("wiki"));
     assert!(following.snapshot().problem.is_some());
 }
+
+#[test]
+fn why_a_request_was_not_pinned_waits_until_the_window_has_seen_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, mut following) = start_with_pins(folder.path());
+    following.pin("shop", Some("lost".into()));
+    let refused = following.snapshot();
+    assert!(following.look(), "Jaeger answers again");
+    let later = following.snapshot();
+    assert_eq!(later.pin_problem, None);
+    let shown = after(Some(refused.clone()), later.clone());
+    assert_eq!(shown.pin_problem.as_deref(), Some("Jaeger lost it"));
+    assert_eq!(after(None, later).pin_problem, None, "it was seen");
+
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(after(Some(refused.clone()), following.snapshot()).pin_problem, None);
+    following.open("blog".into());
+    assert_eq!(after(Some(refused), following.snapshot()).pin_problem, None);
+}

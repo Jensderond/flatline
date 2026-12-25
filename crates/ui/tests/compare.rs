@@ -708,6 +708,28 @@ fn a_request_that_is_not_complete_is_not_compared_or_pinned() {
 }
 
 #[test]
+fn a_request_that_broke_off_is_not_waited_for() {
+    let mut half = data::exhibitions(3, NOW);
+    half.request.partial = true;
+    let mut snapshot = data::snapshot(NOW);
+    snapshot.requests.insert(0, Arc::new(half));
+    let mut window = Window::open(LARGE, snapshot);
+    window.at_second(80);
+    window.click(&id(&window.snapshot.requests[0]));
+    window.types("p");
+    assert!(window.shows("never came in, so it can’t be pinned") && !window.shows("Wait until"));
+    window.snapshot.requests[0] = Arc::new({
+        let mut coming_in = data::exhibitions(4, NOW + 79_000);
+        coming_in.request.partial = true;
+        coming_in
+    });
+    window.send();
+    window.click(&id(&window.snapshot.requests[0]));
+    window.types("p");
+    assert!(window.shows("Wait until the whole request is in"));
+}
+
+#[test]
 fn says_what_one_of_the_two_did_not_measure() {
     for (size, pinned_without) in [(LARGE, true), (SMALL, false)] {
         let mut snapshot = data::after_a_fix(NOW);

@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use flatline_core::{
-    Analysis, Evidence, FileEvidence, Finding, Kind, Place, Queries, TemplateEvidence, shorten, texts,
+    Analysis, Evidence, FileEvidence, Finding, Kind, NOT_RECORDED, Place, Queries, TemplateEvidence, shorten, texts,
 };
 use regex::Regex;
 use rune::{El, ScrollSpec, Span, col, el, rich, row, spacer, text};
@@ -375,7 +375,9 @@ fn statements(finding: &Finding, queries: &Queries, whole: bool) -> Vec<El> {
     }
     for row in &queries.statements {
         let per_round = (row.count as f64 / queries.rounds.max(1) as f64).round() as usize;
-        let table = row.table.as_deref().unwrap_or("database");
+        let is_recorded = row.sql != NOT_RECORDED;
+        let other = if is_recorded { "database" } else { "unknown SQL" };
+        let table = row.table.as_deref().unwrap_or(other);
         let each_time = if finding.kind == Kind::NPlusOne && per_round > 1 {
             format!(", {per_round} each time")
         } else {
@@ -390,7 +392,7 @@ fn statements(finding: &Finding, queries: &Queries, whole: bool) -> Vec<El> {
             total
         };
         parts.push(caption(times, format!("{table}{each_time}"), right));
-        parts.push(sql_box(&row.sql, whole));
+        parts.extend(is_recorded.then(|| sql_box(&row.sql, whole)));
     }
     parts
 }

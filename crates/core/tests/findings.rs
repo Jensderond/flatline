@@ -1518,3 +1518,55 @@ fn rows_say_the_same_as_the_finding_about_them() {
         row.ms
     );
 }
+
+/// Its SQL is lost when OpenTelemetry sent the prepare away before the query ran.
+fn unrecorded(r: &mut common::Request, ms: f64) {
+    let start = r.now();
+    r.php(ms);
+    r.span("PDOStatement::execute", 3, start, &[("db.system.name", json!("mysql"))]);
+}
+
+#[test]
+fn queries_without_their_sql_are_not_called_the_same_and_get_no_advice_about_sql() {
+    let analysis = request(|r| {
+        for _ in 0..12 {
+            unrecorded(r, 1.0);
+            r.php(0.5);
+        }
+    })
+    .analyze();
+    let finding = only(&analysis);
+    assert_eq!(
+        (finding.kind, finding.subject.as_str()),
+        (Kind::RepeatedQuery, "unknown SQL")
+    );
+    assert!(
+        finding
+            .why
+            .contains("12 queries of which the trace doesn’t have the SQL")
+            && finding.why.contains("can be different"),
+        "{}",
+        finding.why
+    );
+    // Not the work between them, as in a loop.
+    assert!(close(finding.max_gain_ms, 12.0), "{}", finding.max_gain_ms);
+
+    let analysis = request(|r| unrecorded(r, 150.0)).analyze();
+    let slow = only(&analysis);
+    assert_eq!(slow.kind, Kind::SlowQuery);
+    assert!(
+        slow.why
+            .contains("150 ms for one query, of which the trace doesn’t have the SQL"),
+        "{}",
+        slow.why
+    );
+    for finding in [finding, slow] {
+        assert_eq!(finding.fixes.len(), 1);
+        assert!(
+            finding.fixes[0].starts_with("Find out first which SQL this is"),
+            "{:?}",
+            finding.fixes
+        );
+        assert!(!finding.prompt.contains("index") && !finding.prompt.contains("once in every round"));
+    }
+}

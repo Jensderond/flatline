@@ -305,6 +305,17 @@ fn why_queries(finding: &Finding, queries: &Queries, context: &Context) -> Strin
     } else {
         " Nothing in it differs."
     };
+    if !queries.statements.iter().any(StatementRuns::is_recorded) {
+        let lost = "OpenTelemetry can lose it on a page with many queries.";
+        return if finding.count > 1 {
+            let queries = count(finding.count);
+            format!(
+                "{page} runs {queries} queries of which the trace doesn’t have the SQL, so they can be different ones. {lost}"
+            )
+        } else {
+            format!("{page} waits {cost} for one query, of which the trace doesn’t have the SQL. {lost}")
+        };
+    }
     match finding.kind {
         Kind::SchemaLookups => {
             let cached = if context.site.framework == Framework::Craft {
@@ -483,6 +494,9 @@ fn error_fix(error: &ErrorEvidence) -> &'static str {
 }
 
 fn query_fixes(kind: Kind, queries: &Queries, in_template: bool, framework: &Framework, names: &Names) -> Vec<String> {
+    if !queries.statements.iter().any(StatementRuns::is_recorded) {
+        return vec!["Find out first which SQL this is: look in the trace at what runs just before it.".to_owned()];
+    }
     let fix = match kind {
         Kind::NPlusOne => return loop_fixes(queries, framework, names),
         Kind::RepeatedQuery => repeated_fix(queries).to_owned(),

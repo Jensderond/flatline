@@ -6,7 +6,7 @@ use flatline_core::{Analysis, Finding, Framework, Kind, Site, Trace, texts};
 use rune::Key;
 use serde_json::{Value, json};
 
-use super::{ACCENT, DIM, LARGE, NOW, SECOND, SMALL, Window, near, recorder, same_page};
+use super::{ACCENT, DIM, LARGE, NOW, SECOND, SMALL, Window, data, near, recorder, same_page};
 
 /// So high that all rows of the made-up requests are on screen.
 const HIGH: (f32, f32) = (1440.0, 3000.0);
@@ -271,7 +271,7 @@ fn escape_goes_back_to_the_finding() {
     }
     let kind = window.kind();
     window.press(Key::Enter);
-    assert!(window.app.find("trace").is_some() && window.shows("Back to the finding"));
+    assert!(window.app.find("trace").is_some() && window.app.find("back").is_some());
     window.press(Key::Down);
     window.press(Key::Escape);
     assert!(window.app.find("trace").is_none());
@@ -481,7 +481,16 @@ fn analyze(trace: &Trace) -> Analysis {
 
 /// From spans of: number, number of the parent, name, start, length, attributes.
 fn odd(spans: &[(u32, u32, &str, f64, f64, Value)]) -> Analysis {
+    odd_failing(spans, &[])
+}
+
+/// The same, with the numbers of the spans that failed: PHP code with an exception.
+fn odd_failing(spans: &[(u32, u32, &str, f64, f64, Value)], failed: &[u32]) -> Analysis {
     let nanoseconds = |ms: f64| ((NOW + 5000) * 1_000_000 + (ms * 1e6) as u64).to_string();
+    let exception = json!({ "name": "exception", "timeUnixNano": nanoseconds(0.0), "attributes": [
+        { "key": "exception.type", "value": { "stringValue": "RuntimeError" } },
+        { "key": "exception.message", "value": { "stringValue": "No price" } },
+    ] });
     let spans: Vec<Value> = spans
         .iter()
         .map(|(id, parent, name, start, ms, attributes)| {
@@ -497,7 +506,9 @@ fn odd(spans: &[(u32, u32, &str, f64, f64, Value)]) -> Analysis {
                 "parentSpanId": if *parent == 0 { String::new() } else { format!("{parent:016x}") },
                 "flags": 0x100, "name": name, "kind": if *parent == 0 { 2 } else { 3 },
                 "startTimeUnixNano": nanoseconds(*start), "endTimeUnixNano": nanoseconds(start + ms),
-                "attributes": attributes, "status": {},
+                "attributes": attributes,
+                "status": if failed.contains(id) { json!({ "code": 2 }) } else { json!({}) },
+                "events": if failed.contains(id) && attributes.is_empty() { vec![exception.clone()] } else { Vec::new() },
             })
         })
         .collect();
@@ -788,6 +799,19 @@ fn a_statement_that_is_not_recorded_cannot_be_copied() {
 }
 
 #[test]
+fn a_finding_without_its_sql_shows_no_empty_statement() {
+    let unknown = json!({ "db.system.name": "mysql" });
+    let spans = [
+        (1, 0, "GET /odd", 0.0, 400.0, page()),
+        (2, 1, "PDO::query", 10.0, 150.0, unknown),
+    ];
+    let mut window = Window::with(odd(&spans), LARGE);
+    window.click(&window.id_of(Kind::SlowQuery));
+    assert!(window.shows("150 ms for one query, of which the trace doesn’t have the SQL"));
+    assert!(window.shows("unknown SQL") && !window.shows("not recorded)"));
+}
+
+#[test]
 fn starts_where_the_finding_takes_most_time() {
     let mut r = recorder::Recorder::new(3, NOW + 5000);
     for (template, runs) in [("menu.twig", 2), ("list.twig", 30), ("foot.twig", 3)] {
@@ -941,4 +965,267 @@ fn a_request_of_no_time_at_all_can_be_opened() {
     let [x, y, width, _] = window.rect("beat");
     window.hover(x + width / 2.0, y + 50.0);
     assert!(window.row().contains('x'));
+}
+
+// ------------------------------------------------------------ a finding that a new load doesn't have
+
+/// A page with a loop of this many rounds in it.
+fn looped(later: u64, rounds: usize, sql: &str) -> Analysis {
+    let mut r = recorder::Recorder::new(3, NOW + later);
+    r.template("list.twig", |r| (0..rounds).for_each(|_| r.query(sql, 1.0)));
+    analyze(&r.finish("GET", "/prices", 200))
+}
+
+const PRICE: &str = "SELECT * FROM `prices` WHERE `id` = ?";
+
+fn head(window: &Window) -> String {
+    window.words_in("trace-head").join(" ")
+}
+
+#[test]
+fn a_finding_that_is_gone_after_a_new_load_says_so_and_leads_to_the_findings() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    assert!(head(&window).contains("Marked: N+1 query") && window.shows("Back to the finding"));
+    window.arrives(data::exhibitions_fixed(98, NOW + 5000));
+    for later in [6000, 7000] {
+        assert!(
+            head(&window).contains("N+1 query is gone in this load"),
+            "{}",
+            head(&window)
+        );
+        assert!(window.shows("Back to the findings"));
+        window.arrives(data::exhibitions_fixed(98, NOW + later));
+    }
+    window.press(Key::Escape);
+    assert!(window.app.find("findings").is_some() && window.app.find("back").is_none());
+    let first = window.analysis().findings[0].id.clone();
+    assert!(window.rect(&first)[1] < 900.0);
+    // Nobody picked what is selected now, so the next page comes in.
+    window.arrives(data::about(3, NOW + 9000));
+    assert_eq!(window.path(), "/about");
+}
+
+#[test]
+fn a_finding_that_comes_back_is_marked_again() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    window.arrives(data::exhibitions_fixed(98, NOW + 5000));
+    window.arrives(same_page(9));
+    assert!(head(&window).contains("Marked: N+1 query"), "{}", head(&window));
+    window.press(Key::Escape);
+    assert_eq!(window.kind(), Kind::NPlusOne);
+}
+
+#[test]
+fn only_a_finding_that_is_really_gone_is_called_that() {
+    let load = |now: Analysis| {
+        let mut window = Window::with(looped(1000, 12, PRICE), LARGE);
+        window.show(&window.id_of(Kind::NPlusOne));
+        window.arrives(now);
+        head(&window)
+    };
+    assert!(load(looped(5000, 0, PRICE)).contains("N+1 query is gone in this load"));
+    assert!(load(looped(5000, 8, PRICE)).contains("N+1 query is under its limit in this load"));
+    let other = "SELECT `id`, `value` FROM `prices` WHERE `id` = ?";
+    assert!(
+        load(looped(5000, 12, other)).contains("Marked: N+1 query"),
+        "in another form it is still there"
+    );
+    let mut failed = looped(5000, 0, PRICE);
+    failed.request.status = Some(500);
+    assert!(load(failed).contains("N+1 query isn’t in this load"));
+    let mut part = looped(5000, 0, PRICE);
+    part.request.partial = true;
+    assert!(load(part).contains("N+1 query isn’t in this part"));
+}
+
+#[test]
+fn what_is_not_measured_fits_beside_the_way_back_in_a_small_window() {
+    let [small, large] = [SMALL, LARGE].map(|size| {
+        let mut window = Window::open(size);
+        window.snapshot = super::states::snapshot("insights-off", NOW + 60_000).unwrap();
+        window.send();
+        window.wait(1.2);
+        window.press(Key::Enter);
+        window
+    });
+    let note = |window: &Window| {
+        let mut elements = window.app.elements().into_iter();
+        let is_note = |text: &String| text.starts_with("Templates and files");
+        elements
+            .find(|element| element.text.as_ref().is_some_and(is_note))
+            .unwrap()
+            .rect[2]
+    };
+    assert_eq!(note(&small), note(&large), "it isn't cut off");
+    assert_eq!(small.words_in("back"), ["Back"]);
+}
+
+// ------------------------------------------------------------ small things that a user sees
+
+#[test]
+fn rows_stand_in_the_order_of_their_start() {
+    let spans = [
+        (1, 0, "GET /odd", 0.0, 1000.0, page()),
+        (2, 1, "PDO::query", 900.0, 90.0, query("SELECT * FROM `late`")),
+        (3, 1, "first", 5.0, 5.0, json!({})),
+        (4, 1, "PDO::query", 20.0, 5.0, query("SELECT * FROM `early`")),
+        (5, 1, "middle", 600.0, 20.0, json!({})),
+    ];
+    let mut window = Window::with(odd(&spans), HIGH);
+    window.click("Trace");
+    let rows = window.all_rows();
+    let order = [
+        "first",
+        "early",
+        "nothing measured",
+        "middle",
+        "nothing measured",
+        "late",
+    ];
+    let mut at = 0;
+    for row in &rows {
+        at += usize::from(at < order.len() && row.contains(order[at]));
+    }
+    assert_eq!(at, order.len(), "{rows:?}");
+}
+
+#[test]
+fn an_error_starts_at_the_innermost_row() {
+    let failing = |id: u32, parent: u32, name: &'static str| (id, parent, name, 10.0, 50.0, json!({}));
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 100.0, page())];
+    spans.extend([failing(2, 1, "outer"), failing(3, 2, "inner")]);
+    let mut window = Window::with(odd_failing(&spans, &[2, 3]), LARGE);
+    window.show(&window.id_of(Kind::Error));
+    assert!(window.row().contains("inner"), "{:?}", window.all_rows());
+}
+
+#[test]
+fn what_was_folded_by_hand_does_not_hide_the_next_finding() {
+    let mut window = Window::open(HIGH);
+    window.press(Key::Enter);
+    let around = window.row_with("exhibitions/_index.twig");
+    window.click(&around);
+    window.press(Key::Left);
+    assert!(!window.all_rows().iter().any(|row| row.contains("exhibition-card")));
+    window.press(Key::Escape);
+    window.press(Key::Enter);
+    let rows = window.rows();
+    assert!(rows.iter().any(|key| window.is_marked(key)), "{:?}", window.all_rows());
+}
+
+#[test]
+fn own_time_stands_below_the_rows_too() {
+    let mut window = Window::open((1200.0, 780.0));
+    window.click("Trace");
+    let template = window.row_with("timeline.twig");
+    window.click(&template);
+    let about = window.words_in("inspector").join(" ");
+    assert!(about.contains("own time"), "{about}");
+}
+
+#[test]
+fn failed_runs_are_counted_apart() {
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 100.0, page())];
+    for i in 0..5 {
+        spans.push((i + 2, 1, "GET", 10.0 * f64::from(i) + 5.0, 5.0, call("a")));
+    }
+    spans.push((9, 1, "PDO::query", 40.0, 150.0, query("SELECT * FROM `slow`")));
+    let mut window = Window::with(odd_failing(&spans, &[3, 5]), LARGE);
+    // The calls that belong to the finding would have a row of their own.
+    window.show(&window.id_of(Kind::SlowQuery));
+    let calls = window.row_with("5×");
+    assert!(window.words(&calls).contains("2 failed"), "{}", window.words(&calls));
+}
+
+/// The part of a row from here to there, as rows of whether something is drawn there.
+fn drawn(window: &mut Window, key: &str, [from, to]: [f32; 2], ink: impl Fn(u32) -> bool) -> Vec<Vec<bool>> {
+    let pixels = window.app.capture_subtree_pixels(key).expect("it can be painted");
+    let (width, rgba) = (pixels.size().0 as usize, pixels.rgba());
+    let line = |y: usize| {
+        let row = &rgba[y * width * 4..][(from * 2.0) as usize * 4..(to * 2.0) as usize * 4];
+        let colour = |p: &[u8]| p[3] > 128 && ink(u32::from_be_bytes([0, p[0], p[1], p[2]]));
+        row.chunks(4).map(colour).collect()
+    };
+    (0..52).map(line).collect()
+}
+
+#[test]
+fn the_arrow_of_a_row_points_down_when_it_is_open() {
+    let mut window = Window::open(HIGH);
+    window.press(Key::Enter);
+    let row = window.row_with("22× elements, relations");
+    let shape = |window: &mut Window| {
+        let [x, y, ..] = window.rect(&row);
+        let mut elements = window.app.elements().into_iter();
+        let arrow = elements.find(|element| {
+            let is_here = (y - 0.5..y + 26.0).contains(&element.rect[1]);
+            is_here && element.key.as_deref() == Some("fold-arrow")
+        });
+        let from = arrow.expect("it can be folded").rect[0] - x;
+        let soft = |colour: u32| colour >> 16 > 0x70;
+        let dots = drawn(window, &row, [from, from + 18.0], soft);
+        let high = dots.iter().filter(|line| line.contains(&true)).count();
+        let wide = (0..36).filter(|x| dots.iter().any(|line| line[*x])).count();
+        (wide, high)
+    };
+    let (wide, high) = shape(&mut window);
+    assert!(high > wide && wide > 0, "to the right: {wide} by {high}");
+    window.press(Key::Right);
+    let (wide, high) = shape(&mut window);
+    assert!(wide > high, "down: {wide} by {high}");
+}
+
+#[test]
+fn between_runs_that_touch_there_is_a_thin_line() {
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 100.0, page())];
+    for i in 0..5 {
+        spans.push((
+            i + 2,
+            1,
+            "PDO::query",
+            20.0 * f64::from(i),
+            20.0,
+            query("SELECT * FROM `prices`"),
+        ));
+    }
+    let mut window = Window::with(odd(&spans), LARGE);
+    window.click("Trace");
+    let runs = window.row_with("5× prices");
+    let left = window.rect(&runs)[2] - window.rect("beat")[2];
+    let width = window.rect("beat")[2];
+    let red = |colour| near(colour, ACCENT);
+    let line = drawn(&mut window, &runs, [left, left + width], red).swap_remove(26);
+    let starts = (1..line.len()).filter(|x| line[*x] && !line[*x - 1]).count();
+    assert!(starts >= 4, "{starts} bars can be told apart");
+}
+
+#[test]
+fn the_hair_stands_at_the_pointer_and_goes_when_it_leaves_the_rows() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    let [x, ..] = window.rect("beat");
+    let [_, top, ..] = window.rect("trace");
+    window.hover(x + 300.0, top + 40.0);
+    assert!((window.rect("beat-hair")[0] - (x + 300.0)).abs() <= 1.0);
+    window.hover(x - 100.0, top + 40.0);
+    assert!(window.app.find("beat-hair").is_none(), "over the names");
+    window.hover(x + 300.0, top + 40.0);
+    let [_, y, _, height] = window.rect("inspector");
+    window.hover(x + 300.0, y + height / 2.0);
+    assert!(window.app.find("beat-hair").is_none(), "below the rows");
+}
+
+#[test]
+fn a_time_that_misses_templates_is_called_at_least_that() {
+    let mut whole = shared_renders();
+    for (without_span, words) in [(0, "took 20 ms"), (7, "took at least 20 ms")] {
+        whole.tree.templates_without_span = without_span;
+        let mut window = Window::with(whole.clone(), LARGE);
+        window.click("Trace");
+        window.click(&window.row_with("40× icon.twig"));
+        let about = window.words_in("inspector").join(" ");
+        assert!(about.contains(words), "{about}");
+    }
 }

@@ -6,7 +6,7 @@ use flatline_core::{Analysis, Finding, Kind, Layer, NOT_RECORDED, TreeSpan, Work
 use rune::{El, GrowthSpec, Icon, ScrollSpec, Shape, Span, TextStyle, Tx, col, el, rich, row, text};
 
 use super::rows::{Line, Rows, What};
-use super::{finding, stretch, toggle_text};
+use super::{finding, lost, stretch, toggle_text};
 use crate::beat::Scale;
 use crate::controls::{Look, button, edge_below, edge_right, icons, tile_in};
 use crate::findings::in_group;
@@ -101,7 +101,7 @@ fn head(state: &State, analysis: &Analysis, selected: &Line, layout: &Layout) ->
             let strong = Span::new(start, start + kind.len()).weight(700.0).color(color(INK));
             rich(words, vec![strong]).font(SMALL).color(color(SOFT))
         }
-        None => small("What ran".to_owned()),
+        None => small(lost(state, analysis).unwrap_or_else(|| "What ran".to_owned())),
     };
     let column = |words: &str, width: f32| small(words.to_owned()).w(width).align(rune::Align::End);
     let names = row()

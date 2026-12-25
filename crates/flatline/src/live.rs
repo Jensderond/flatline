@@ -68,7 +68,9 @@ impl Source for Live {
         thread::spawn(move || {
             let keeper = Keeper::new(Pins::of_user());
             follow(Following::new(Local::default(), keeper), &asked, |snapshot| {
-                *news.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
+                let mut news = news.lock().unwrap_or_else(PoisonError::into_inner);
+                *news = Some(after(news.take(), snapshot));
+                drop(news);
                 waker();
             });
         });
@@ -85,6 +87,18 @@ impl Source for Live {
     fn pin(&mut self, project: &str, trace_id: Option<&str>) {
         self.send(Asked::Pin(project.to_owned(), trace_id.map(str::to_owned)));
     }
+}
+
+/// The next data for the window, instead of what it hasn't seen yet. Why a request couldn't be pinned is told only once,
+/// so that stays, unless the pin did change after all.
+fn after(unseen: Option<Snapshot>, mut next: Snapshot) -> Snapshot {
+    let pinned = |snapshot: &Snapshot| snapshot.pinned.as_ref().map(|pinned| pinned.request.trace_id.clone());
+    if let Some(unseen) = unseen
+        && (&unseen.open, pinned(&unseen)) == (&next.open, pinned(&next))
+    {
+        next.pin_problem = next.pin_problem.or(unseen.pin_problem);
+    }
+    next
 }
 
 impl Live {

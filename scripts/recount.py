@@ -251,7 +251,8 @@ class Recount:
             runs = sorted(runs, key=lambda parts: union(self.clipped(parts)))[1:]
         own = [s for parts in runs for s in parts]
         stretches = self.clipped(own)
-        if kind in ('n_plus_one', 'repeated_query'):
+        # Queries of which the SQL is lost don't have to be a loop.
+        if kind in ('n_plus_one', 'repeated_query') and any(row['normalized'] != NOT_RECORDED for row in evidence['statements']):
             stretches += [burst for row in evidence['statements'] for burst in self.bursts(row['normalized'])]
         return self.alone(tuple(own), tuple(stretches))
 
@@ -404,7 +405,9 @@ class Recount:
             if f['alarm'] != (not f['dev'] and (costly or kind in ('error', 'failed_http_call'))):
                 say('alarm')
             if kind in ('n_plus_one', 'repeated_query'):
-                if (kind == 'n_plus_one') != self.runs_in_a_row({row['normalized'] for row in f['evidence']['statements']}):
+                norms = {row['normalized'] for row in f['evidence']['statements']}
+                # Queries of which the SQL is lost can be different ones.
+                if (kind == 'n_plus_one') != (norms != {NOT_RECORDED} and self.runs_in_a_row(norms)):
                     say('in a row or not')
             if counts := self.places(f):
                 place, total = f['place'], sum(counts.values())
@@ -483,8 +486,10 @@ class Recount:
         if kind != 'unexplained_php_time' and not f['spans'] or evidence['type'] in ('queries', 'http') and len(f['spans']) != f['count']:
             say('the marked spans')
         if evidence['type'] == 'queries':
-            table = evidence['statements'][0]['table'] or next((row['table'] for row in evidence['statements'] if row['table']), 'database')
-            if not f['subject'].startswith(table) or table != 'database' and not any(table in row['normalized'] for row in evidence['statements']):
+            lost = all(row['normalized'] == NOT_RECORDED for row in evidence['statements'])
+            other = 'unknown SQL' if lost else 'database'
+            table = next((row['table'] for row in evidence['statements'] if row['table']), other)
+            if not f['subject'].startswith(table) or table != other and not any(table in row['normalized'] for row in evidence['statements']):
                 say('the subject')
         elif evidence['type'] == 'http' and f['subject'] != urlsplit(evidence['url']).hostname or evidence['type'] in ('template', 'files', 'gap') and f['subject']:
             say('the subject')

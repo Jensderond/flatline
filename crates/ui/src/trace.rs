@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flatline_core::{Analysis, Finding, Kind, Range, texts};
+use flatline_core::{Analysis, Finding, Kind, Range, What as Became, compare, texts};
 use rune::{El, Key, Tx};
 
 use crate::controls::{Look, button, disabled, icons};
@@ -24,6 +24,8 @@ pub(crate) use view::{inspector_height, view};
 pub(crate) struct Trace {
     /// The ID of the finding that it was opened from. Its rows are marked.
     finding: Option<String>,
+    /// The last load of the page that had it, when this one doesn't.
+    had_it: Option<Arc<Analysis>>,
     /// The key of the selected row, or `None` for the row to start on.
     row: Option<u64>,
     /// The key of the row that a click selected: that one doesn't have to be brought into sight.
@@ -85,11 +87,61 @@ pub(crate) fn finding(state: &State) -> Option<&Finding> {
     state.analysis()?.findings.iter().find(|finding| finding.id == *id)
 }
 
+/// Whether a new load of the page doesn't have the finding any more.
+fn is_lost(state: &State) -> bool {
+    state.trace.finding.is_some() && finding(state).is_none()
+}
+
+/// What became of a finding that this load doesn't have.
+fn lost(state: &State, now: &Analysis) -> Option<String> {
+    let before = state.trace.had_it.as_ref().filter(|_| is_lost(state))?;
+    let id = state.trace.finding.as_ref()?;
+    let at = before.findings.iter().position(|finding| finding.id == *id)?;
+    let label = before.findings[at].kind.label();
+    if now.request.partial {
+        return Some(format!("{label} isn’t in this part"));
+    }
+    let changes = compare(before, now).changes;
+    let change = changes.iter().find(|change| change.pinned.contains(&at));
+    Some(match change.map(|change| change.what) {
+        Some(Became::Gone) => format!("{label} is gone in this load"),
+        Some(_) => format!("{label} is under its limit in this load"),
+        // This load failed, for one.
+        None => format!("{label} isn’t in this load"),
+    })
+}
+
+/// Another load of the page is there. The finding can be gone, or be the same problem under another ID.
+fn follow_finding(state: &mut State, before: &Arc<Analysis>, now: &Analysis) {
+    if !is_lost(state) {
+        state.trace.had_it = None;
+        return;
+    }
+    let position = |analysis: &Analysis| {
+        let mut findings = analysis.findings.iter();
+        findings.position(|finding| Some(&finding.id) == state.trace.finding.as_ref())
+    };
+    if position(before).is_some() {
+        state.trace.had_it = Some(before.clone());
+    }
+    let had_it = state.trace.had_it.as_ref().filter(|_| !now.request.partial);
+    let Some((had_it, at)) = had_it.and_then(|had_it| Some((had_it, position(had_it)?))) else {
+        return;
+    };
+    let changes = compare(had_it, now).changes;
+    let change = changes.iter().find(|change| change.pinned.contains(&at));
+    if let Some(same) = change.and_then(|change| change.current.first()) {
+        state.trace.finding = Some(now.findings[*same].id.clone());
+        state.trace.had_it = None;
+    }
+}
+
 /// Its tab was chosen. From a finding that shows where in the request it happens.
 pub(crate) fn open(state: &mut State) {
     if state.tab != Tab::Trace {
         let finding = state.finding().filter(|_| state.tab == Tab::Findings);
         state.trace.finding = finding.map(|finding| finding.id.clone());
+        state.trace.had_it = None;
         // What was folded by hand can hide it.
         state.trace.open.retain(|_, open| *open);
         state.trace.row = None;
@@ -101,7 +153,7 @@ pub(crate) fn open(state: &mut State) {
     state.go_to_main();
 }
 
-/// To the finding that it was opened from.
+/// To the finding that it was opened from. When that is gone, to the findings as they opened.
 fn back(state: &mut State, tx: &mut Tx) {
     if let Some(id) = finding(state).map(|finding| finding.id.clone()) {
         tx.scroll_into_view_in("findings", id.clone());
@@ -111,6 +163,7 @@ fn back(state: &mut State, tx: &mut Tx) {
         }
     }
     state.trace.finding = None;
+    state.trace.had_it = None;
     state.trace.version += 1;
     state.tab = Tab::Findings;
     state.pointer = None;
@@ -126,11 +179,12 @@ pub(crate) fn reset(state: &mut State, tx: &mut Tx) {
 /// unfolded as they were.
 pub(crate) fn received(state: &mut State) {
     let Some(made) = state.trace.made.take() else { return };
-    let Some(now) = state.analysis() else { return };
+    let Some(now) = &state.analysis().cloned() else { return };
     if Arc::ptr_eq(&made.analysis, now) {
         state.trace.made = RefCell::new(Some(made));
         return;
     }
+    follow_finding(state, &made.analysis, now);
     if made.analysis.request.trace_id != now.request.trace_id {
         return;
     }
@@ -264,19 +318,16 @@ fn key_in_rows(state: &mut State, key: &Key) -> bool {
 }
 
 /// Beside the tabs.
-pub(crate) fn back_button(state: &State) -> Option<El> {
+pub(crate) fn back_button(state: &State, layout: &Layout) -> Option<El> {
     let is_here = state.tab == Tab::Trace && state.trace.finding.is_some();
-    is_here.then(|| {
-        button(
-            "back",
-            Some(&icons::BACK),
-            "Back to the finding",
-            "Back",
-            Look::Plain,
-            back,
-        )
-        .help_keys(["Esc"])
-    })
+    let place = if is_lost(state) {
+        "Back to the findings"
+    } else {
+        "Back to the finding"
+    };
+    // In a small window what isn't measured has to fit beside it.
+    let label = layout.pick("Back", place);
+    is_here.then(|| button("back", Some(&icons::BACK), label, place, Look::Plain, back).help_keys(["Esc"]))
 }
 
 /// In the toolbar.

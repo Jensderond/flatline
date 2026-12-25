@@ -117,7 +117,7 @@ fn pin(state: &mut State, tx: &mut Tx) {
         return unpin(state, tx);
     }
     if now.request.partial {
-        state.compare.toast = Some(Toast::new(NOT_YET, false, tx));
+        state.compare.toast = Some(Toast::new(not_whole(now, tx.unix_ms()), false, tx));
         return;
     }
     let done = match pinned {
@@ -166,7 +166,15 @@ pub(crate) fn message(state: &State, cx: &Cx<State>) -> Option<El> {
     toast::view(state.compare.toast.as_ref(), cx, undo)
 }
 
-const NOT_YET: &str = "Wait until the whole request is in";
+/// Why a request can't be pinned.
+fn not_whole(now: &Analysis, now_ms: i64) -> &'static str {
+    if names::is_coming_in(now, now_ms) {
+        "Wait until the whole request is in"
+    } else {
+        "The end of this request never came in, so it can’t be pinned"
+    }
+}
+
 const KEEP: &str = "Keep this request to compare with";
 
 /// In the toolbar.
@@ -182,7 +190,13 @@ pub(crate) fn pin_button(state: &State, layout: &Layout) -> El {
         }
     };
     if now.request.partial {
-        return disabled("pin", Some(&icons::PIN), label, NOT_YET, look);
+        return disabled(
+            "pin",
+            Some(&icons::PIN),
+            label,
+            not_whole(now, state.window.now_ms.get()),
+            look,
+        );
     }
     button("pin", Some(&icons::PIN), label, &help, look, pin).help_keys(["P"])
 }
@@ -243,19 +257,11 @@ fn go_back(state: &mut State, tx: &mut Tx) {
 }
 
 /// Beside the tabs.
-pub(crate) fn back_button(state: &State) -> Option<El> {
+pub(crate) fn back_button(state: &State, layout: &Layout) -> Option<El> {
     state.compare.back.as_ref().filter(|_| state.tab == Tab::Findings)?;
-    Some(
-        button(
-            "back",
-            Some(&icons::BACK),
-            "Back to compare",
-            "Back",
-            Look::Plain,
-            go_back,
-        )
-        .help_keys(["Esc"]),
-    )
+    let place = "Back to compare";
+    let label = layout.pick("Back", place);
+    Some(button("back", Some(&icons::BACK), label, place, Look::Plain, go_back).help_keys(["Esc"]))
 }
 
 /// Shows the last request of the pinned page.
@@ -328,7 +334,13 @@ pub(crate) fn view(state: &State, now: &Analysis, layout: &Layout) -> El {
     let unpin = || button("unpin-here", None, "Unpin", FORGET, Look::Normal, unpin).help_keys(["U"]);
     let Some(pinned) = &state.snapshot.pinned else {
         let pin = match now.request.partial {
-            true => disabled("pin-here", Some(&icons::PIN), PIN_THIS, NOT_YET, Look::Main),
+            true => disabled(
+                "pin-here",
+                Some(&icons::PIN),
+                PIN_THIS,
+                not_whole(now, state.window.now_ms.get()),
+                Look::Main,
+            ),
             false => button("pin-here", Some(&icons::PIN), PIN_THIS, KEEP, Look::Main, pin).help_keys(["P"]),
         };
         let (title, words) = match &state.snapshot.pin_problem {

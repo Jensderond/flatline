@@ -43,7 +43,7 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                 }),
             ],
         ))
-        .children(trace::back_button(state).or_else(|| compare::back_button(state)))
+        .children(trace::back_button(state, layout).or_else(|| compare::back_button(state, layout)))
         .child(spacer())
         .children(measuring.into_iter().flatten())
         .children(compare::unpin_button(state))

@@ -11,7 +11,7 @@ use crate::finding::{
 use crate::intervals::{Interval, burst_intervals, clip, covered, gaps, merge, ms};
 use crate::limits;
 use crate::loops;
-use crate::model::{Call, Model, Query, Role, Template, calls_of};
+use crate::model::{Call, Model, NOT_RECORDED, Query, Role, Template, calls_of};
 use crate::sql;
 use crate::texts;
 
@@ -322,6 +322,13 @@ impl Finder<'_> {
         for found in loops::find(model) {
             for statement in &found.statements {
                 done[*statement] = true;
+            }
+            // Queries of which the statement is lost don't have to be the same one, so nothing says that they are a loop.
+            let is_lost = |s: &usize| model.statements[*s].text == NOT_RECORDED;
+            if found.statements.iter().all(is_lost) {
+                let runs = found.statements.iter().map(|s| (*s, runs(*s))).collect::<Vec<_>>();
+                self.query_finding(Kind::RepeatedQuery, &runs, None);
+                continue;
             }
             let kind = if found.in_a_row {
                 Kind::NPlusOne
@@ -828,6 +835,9 @@ pub(crate) fn since(model: &Model, at: u64) -> f64 {
 }
 
 fn subject_of(rows: &[StatementRuns]) -> String {
+    if !rows.iter().any(StatementRuns::is_recorded) {
+        return "unknown SQL".to_owned();
+    }
     let mut tables: Vec<&str> = Vec::new();
     for table in rows.iter().filter_map(|row| row.table.as_deref()) {
         if !tables.contains(&table) {

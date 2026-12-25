@@ -337,3 +337,25 @@ fn renders_that_share_a_span_take_as_long_as_they_really_ran() {
         Some(&cards.spans[3])
     );
 }
+
+#[test]
+fn renders_that_share_a_span_do_not_get_the_templates_of_a_called_site() {
+    let mut call = 0;
+    let mut r = request(|r| {
+        r.template("card.twig", |r| {
+            call = r.http("https://prices.example/", 100.0, Some(200));
+            r.php(8.0);
+        });
+        r.template("elsewhere.twig", |r| r.php(50.0));
+        r.php(300.0);
+    });
+    // The card stands for 16 renders, and the other template ran in the site that it called.
+    let calls = json!({ "key": "template.calls", "value": { "intValue": "16" } });
+    let caller = r.edit(call)["spanId"].clone();
+    r.edit(call - 1)["attributes"].as_array_mut().unwrap().push(calls);
+    r.edit(call - 1)["endTimeUnixNano"] = json!(common::nanoseconds(400.0));
+    r.edit(call + 1)["parentSpanId"] = caller;
+    let analysis = analyze(&r.spans());
+    let shared = analysis.tree.spans.iter().find_map(|span| span.shared_ms);
+    assert!(close(shared.unwrap(), 108.0), "{shared:?}");
+}
