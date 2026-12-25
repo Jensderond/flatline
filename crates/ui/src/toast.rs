@@ -10,6 +10,7 @@ pub(crate) struct Toast {
     /// What its button does, if it has one.
     pub undo: bool,
     /// In milliseconds since 1970.
+    from_ms: i64,
     until_ms: i64,
 }
 
@@ -19,7 +20,18 @@ impl Toast {
         Self {
             words: words.into(),
             undo,
+            from_ms: 0,
             until_ms: tx.unix_ms() + if undo { 9000 } else { 2600 },
+        }
+    }
+
+    /// For something that is mostly done at once: only shows when it takes longer.
+    pub fn later(words: impl Into<String>, tx: &Tx) -> Self {
+        Self {
+            words: words.into(),
+            undo: false,
+            from_ms: tx.unix_ms() + 300,
+            until_ms: tx.unix_ms() + 30_000,
         }
     }
 
@@ -31,6 +43,10 @@ impl Toast {
 /// `undo`: what the button does.
 pub(crate) fn view(toast: Option<&Toast>, cx: &Cx<State>, undo: fn(&mut State, &mut Tx)) -> Option<El> {
     let toast = toast.filter(|toast| !toast.is_over(cx.unix_ms()))?;
+    if cx.unix_ms() < toast.from_ms {
+        cx.wake_at_unix(toast.from_ms);
+        return None;
+    }
     cx.wake_at_unix(toast.until_ms);
     let button = toast.undo.then(|| {
         row()

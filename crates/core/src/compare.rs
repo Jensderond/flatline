@@ -57,8 +57,6 @@ pub enum What {
     Better,
     New,
     Worse,
-    /// PHP time without a name that came or went, while PHP took about as long in all.
-    Changed,
     Same,
 }
 
@@ -210,7 +208,6 @@ fn summary(changes: &[Change], pinned: &Analysis, current: &Analysis) -> String 
         let moved = [
             say(What::Worse, "got worse", "got worse"),
             say(What::Better, "got better", "got better"),
-            say(What::Changed, "changed", "changed"),
         ];
         out.extend(moved.into_iter().flatten());
     }
@@ -261,15 +258,23 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
         if was.is_empty() && now.is_empty() || !can_be_compared(&found, pinned, current) {
             continue;
         }
-        let cost = |some: &[&Finding]| (!some.is_empty()).then(|| some.iter().map(|finding| finding.cost_ms).sum());
-        let (was_ms, now_ms): (Option<f64>, Option<f64>) = (cost(&found.pinned), cost(&found.current));
-        let what = what(
-            &found,
-            (was.is_empty(), was_ms),
-            (now.is_empty(), now_ms),
-            pinned,
-            current,
-        );
+        let (mut left_was, mut left_now) = (Amount::of(&found.pinned), Amount::of(&found.current));
+        // Of the one that is over its limit.
+        let kind = match now.first() {
+            Some(i) => current.findings[*i].kind,
+            None => pinned.findings[was[0]].kind,
+        };
+        if kind == Kind::UnexplainedPhpTime {
+            // Queries that come or go only cut it in other pieces, so what is left follows from all time of PHP.
+            let more = php_ms(current) - php_ms(pinned);
+            if now.is_empty() {
+                left_now = left_was.and_then(|was| was.php_left(-more));
+            } else if was.is_empty() {
+                left_was = left_now.and_then(|now| now.php_left(more));
+            }
+        }
+        let what = what(kind, (was.is_empty(), left_was), (now.is_empty(), left_now));
+        let (was_ms, now_ms) = (left_was.map(|amount| amount.ms), left_now.map(|amount| amount.ms));
         let any = |indexes: &[usize], is: fn(&Finding) -> bool, analysis: &Analysis| {
             indexes.iter().any(|i| is(&analysis.findings[*i]))
         };
@@ -300,46 +305,59 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
     rows.into_iter().map(|(change, _)| change).collect()
 }
 
-/// `was` and `now`: whether it stayed under the limits there, and what it cost.
-fn what(
-    found: &Match,
-    was: (bool, Option<f64>),
-    now: (bool, Option<f64>),
-    pinned: &Analysis,
-    current: &Analysis,
-) -> What {
-    let (was_ms, now_ms) = (was.1.unwrap_or(0.0), now.1.unwrap_or(0.0));
-    let difference = now_ms - was_ms;
-    // Two amounts differ more than noise does, from this part of `whole` on.
-    let differs = |a: f64, b: f64, whole: f64| (a - b).abs() >= whole * limits::CHANGED_SHARE;
-    let in_time = |a: f64, b: f64, whole: f64| (a - b).abs() >= limits::CHANGED_MS && differs(a, b, whole);
-    if was.0 || now.0 {
-        let count = |some: &[&Finding]| some.iter().map(|finding| finding.count).sum::<usize>() as f64;
-        let over = if was.0 { &found.current } else { &found.pinned };
-        let is_other = match over[0].kind {
-            // It isn't in the other request at all, or not near a limit.
-            _ if was.1.is_none() || now.1.is_none() => true,
-            Kind::SlowQuery | Kind::SlowTemplate | Kind::SlowHttpCall | Kind::UnexplainedPhpTime => {
-                in_time(was_ms, now_ms, was_ms.max(now_ms))
-            }
-            _ => {
-                let (was, now) = (count(&found.pinned), count(&found.current));
-                differs(was, now, was.max(now))
-            }
-        };
-        // Queries that come or go cut such a stretch in pieces or join them, and then PHP still does the same work.
-        let php = (php_ms(current) - php_ms(pinned)) * difference.signum();
-        if is_other && over[0].kind == Kind::UnexplainedPhpTime && !in_time(php.max(0.0), 0.0, was_ms.max(now_ms)) {
-            return What::Changed;
-        }
-        if is_other {
-            return if now.0 { What::Gone } else { What::New };
-        }
+/// How much there is of a problem.
+#[derive(Clone, Copy)]
+struct Amount {
+    count: f64,
+    ms: f64,
+}
+
+impl Amount {
+    /// `None` when there is nothing of it.
+    fn of(findings: &[&Finding]) -> Option<Self> {
+        (!findings.is_empty()).then(|| Self {
+            count: findings.iter().map(|finding| finding.count).sum::<usize>() as f64,
+            ms: findings.iter().map(|finding| finding.cost_ms).sum(),
+        })
     }
-    match in_time(was_ms, now_ms, was_ms) {
-        false => What::Same,
-        true if difference < 0.0 => What::Better,
-        true => What::Worse,
+
+    /// When PHP takes this much less in all.
+    fn php_left(self, less: f64) -> Option<Self> {
+        let ms = self.ms - less.max(0.0);
+        (ms > 0.0).then_some(Self { ms, ..self })
+    }
+}
+
+/// `was` and `now`: whether it stayed under the limits there, and how much there was of it.
+fn what(kind: Kind, was: (bool, Option<Amount>), now: (bool, Option<Amount>)) -> What {
+    // Less than half of it is left: in time, and also in count when that is what its limit is about.
+    let is_solved = |whole: Option<Amount>, left: Option<Amount>| {
+        let (Some(whole), Some(left)) = (whole, left) else {
+            return true;
+        };
+        let in_time = left.ms < whole.ms * limits::STILL_THERE;
+        let in_count = left.count < whole.count * limits::STILL_THERE;
+        match kind {
+            Kind::SlowQuery | Kind::SlowTemplate | Kind::SlowHttpCall | Kind::UnexplainedPhpTime => in_time,
+            // A query that runs once isn't repeated any more.
+            Kind::NPlusOne | Kind::RepeatedQuery | Kind::DuplicateQuery if left.count <= 1.0 => true,
+            _ => in_time && in_count,
+        }
+    };
+    if now.0 && is_solved(was.1, now.1) {
+        return What::Gone;
+    }
+    if was.0 && is_solved(now.1, was.1) {
+        return What::New;
+    }
+    let ms = |amount: Option<Amount>| amount.map_or(0.0, |amount| amount.ms);
+    let (was, difference) = (ms(was.1), ms(now.1) - ms(was.1));
+    if difference.abs() < limits::CHANGED_MS || difference.abs() < was * limits::CHANGED_SHARE {
+        What::Same
+    } else if difference < 0.0 {
+        What::Better
+    } else {
+        What::Worse
     }
 }
 

@@ -1,7 +1,7 @@
 //! Makes up traces in the format of the ddev-otel-apm add-on. All names and figures are invented.
 #![allow(dead_code)] // every test file uses a part of it
 
-use flatline_core::{Analysis, Finding, Framework, Kind, Site, Trace};
+use flatline_core::{Analysis, Finding, Framework, Kind, Site, Trace, compare};
 use serde_json::{Value, json};
 
 pub const START: u64 = 1_790_000_000_000_000_000;
@@ -328,4 +328,25 @@ pub fn large(spans: usize) -> Request {
         });
         r.php(5.0);
     })
+}
+
+/// What is said: the headline, the summary, and `what kind pinned>now` for each row, with `!` when it is red.
+pub fn said(pinned: &Request, now: &Request) -> (String, String, Vec<String>) {
+    let (pinned, now) = (pinned.analyze(), now.analyze());
+    let result = compare(&pinned, &now);
+    let rows = result.changes.iter().map(|change| {
+        let current = change.current.first().map(|i| &now.findings[*i]);
+        let finding = current.unwrap_or_else(|| &pinned.findings[change.pinned[0]]);
+        let ms = |ms: Option<f64>| ms.map_or("-".to_owned(), |ms| format!("{ms:.0}"));
+        format!(
+            "{:?}{} {} {}>{}",
+            change.what,
+            if change.alarm { "!" } else { "" },
+            finding.kind.label(),
+            ms(change.pinned_ms),
+            ms(change.current_ms)
+        )
+    });
+    let rows = rows.collect();
+    (result.headline, result.summary, rows)
 }

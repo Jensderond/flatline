@@ -47,7 +47,6 @@ pub(crate) fn find(model: &Model, tree_index: &[u32]) -> (Vec<Found>, Vec<Findin
     finder.templates();
     finder.files();
     finder.http();
-    finder.unexplained_time();
     let near = finder.found.into_iter().map(|found| found.finding).collect();
     (found, near)
 }
@@ -92,20 +91,10 @@ struct Draft {
 }
 
 impl Finder<'_> {
-    /// Whether it is over this limit in ms, or in the second round so close under it that the difference can be noise.
-    fn is_slow(&self, time: f64, limit: f64) -> bool {
-        let close = (limit * (1.0 - limits::CHANGED_SHARE)).min(limit - limits::CHANGED_MS);
-        time >= if self.near { close } else { limit } && !(self.near && time >= limit)
-    }
-
-    /// The same for how often something happens.
-    fn is_often(&self, count: usize, limit: usize) -> bool {
-        let close = limit as f64 * (1.0 - limits::CHANGED_SHARE);
-        if self.near {
-            count < limit && count as f64 >= close
-        } else {
-            count >= limit
-        }
+    /// Whether something under the limits is worth remembering: half of a finding can be left in it. `limit`: of how often
+    /// it may happen.
+    fn is_near(&self, count: usize, limit: usize, time: f64) -> bool {
+        count as f64 >= limit as f64 * limits::STILL_THERE || time >= limits::CHANGED_MS
     }
 
     fn add(&mut self, draft: Draft) {
@@ -365,7 +354,7 @@ impl Finder<'_> {
         }
     }
 
-    /// Statements without a finding that run nearly often enough or take nearly long enough.
+    /// Statements without a finding of which half a finding can be left.
     fn near_queries(&mut self, found: &[Found]) {
         let model = self.model;
         let mut seen: HashSet<(&str, bool)> = HashSet::new();
@@ -381,16 +370,14 @@ impl Finder<'_> {
                     continue;
                 }
                 let runs = statement.runs.iter().map(|q| &model.queries[*q]);
-                let mut runs: Vec<&Query> = runs
+                let runs: Vec<&Query> = runs
                     .filter(|q| model.site[q.span].is_some() == in_called_site)
                     .collect();
-                if self.is_often(runs.len(), limits::REPEATED_QUERY) {
-                    self.query_finding(Kind::RepeatedQuery, &[(i, runs)], None);
-                    continue;
-                }
-                runs.retain(|query| self.is_slow(ms(query.time()), limits::SLOW_QUERY_MS));
-                if !runs.is_empty() {
-                    self.query_finding(Kind::SlowQuery, &[(i, runs)], None);
+                let time = ms(runs.iter().map(|query| query.time()).sum());
+                let is_loop = self.is_near(runs.len(), limits::REPEATED_QUERY, 0.0);
+                if self.is_near(runs.len(), limits::REPEATED_QUERY, time) {
+                    let kind = if is_loop { Kind::RepeatedQuery } else { Kind::SlowQuery };
+                    self.query_finding(kind, &[(i, runs)], None);
                 }
             }
         }
@@ -575,12 +562,16 @@ impl Finder<'_> {
         } else {
             template.own_ms
         };
-        if self.near && (is_loop || slow >= limits::SLOW_TEMPLATE_MS) {
-            None
-        } else if self.is_slow(slow, limits::SLOW_TEMPLATE_MS) {
+        let problem = if slow >= limits::SLOW_TEMPLATE_MS {
             Some(Kind::SlowTemplate)
         } else {
-            (renders && self.is_often(template.count, limits::TEMPLATE_RENDERS)).then_some(Kind::TemplateRenderedOften)
+            is_loop.then_some(Kind::TemplateRenderedOften)
+        };
+        if self.near {
+            let is_near = self.is_near(template.count, limits::TEMPLATE_RENDERS, template.own_ms);
+            (problem.is_none() && is_near).then_some(Kind::TemplateRenderedOften)
+        } else {
+            problem
         }
     }
 
@@ -589,9 +580,7 @@ impl Finder<'_> {
         let Some(files) = &model.files else { return };
         let most = files.top_paths.iter().map(|path| path.count).max().unwrap_or(0);
         let many = files.count >= limits::FILE_LOOKUPS || most >= limits::LOOKUPS_OF_ONE_PATH;
-        let close =
-            self.is_often(files.count, limits::FILE_LOOKUPS) || self.is_often(most, limits::LOOKUPS_OF_ONE_PATH);
-        if self.near && many || !close {
+        if many == self.near || self.near && files.count == 0 {
             return;
         }
         let mut by: Vec<TemplateLookups> = Vec::new();
@@ -675,11 +664,8 @@ impl Finder<'_> {
         // Calls to one address that all failed, or were all slow, are one problem.
         let mut groups: Vec<Vec<&Call>> = Vec::new();
         for call in &self.model.calls {
-            let wanted = match &call.error {
-                Some(_) => !self.near,
-                None => self.is_slow(ms(call.end - call.start), limits::SLOW_HTTP_MS),
-            };
-            if !wanted {
+            let is_slow = ms(call.end - call.start) >= limits::SLOW_HTTP_MS;
+            if !self.near && !is_slow && call.error.is_none() {
                 continue;
             }
             let key = |c: &Call| (c.error.is_some(), c.method.clone(), c.host.clone(), c.path.clone());
@@ -687,6 +673,14 @@ impl Finder<'_> {
                 Some(group) => group.push(call),
                 None => groups.push(vec![call]),
             }
+        }
+        if self.near {
+            groups.retain(|calls| {
+                let time = |call: &&Call| ms(call.end - call.start);
+                let slowest = calls.iter().map(time).fold(0.0, f64::max);
+                let total = calls.iter().map(time).sum::<f64>();
+                calls[0].error.is_none() && slowest < limits::SLOW_HTTP_MS && total >= limits::CHANGED_MS
+            });
         }
         for calls in groups {
             let first = calls[0];
@@ -739,8 +733,7 @@ impl Finder<'_> {
         }
         for (start, end) in unmeasured(self.model)
             .into_iter()
-            .filter(|(a, b)| self.is_slow(ms(b - a), limits::UNEXPLAINED_MS))
-            .collect::<Vec<_>>()
+            .filter(|(a, b)| ms(b - a) >= limits::UNEXPLAINED_MS)
         {
             let work = || {
                 self.model

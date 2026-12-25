@@ -384,6 +384,17 @@ fn replacing_the_pinned_request_can_be_undone() {
 }
 
 #[test]
+fn says_that_it_is_pinning_when_that_takes_a_while() {
+    let mut window = Window::comparing(LARGE);
+    window.types("p");
+    assert!(window.app.find("toast").is_none(), "mostly it is done by now");
+    window.at_second(4);
+    assert_eq!(window.words("toast"), ["Pinning…"]);
+    window.answer();
+    assert!(window.words("toast")[0].starts_with("Pinned instead of"));
+}
+
+#[test]
 fn a_request_that_cannot_be_pinned_says_why() {
     let mut window = Window::comparing(LARGE);
     let pinned = window.snapshot.pinned.clone();

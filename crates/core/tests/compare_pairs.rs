@@ -2,32 +2,11 @@
 
 mod common;
 
-use common::{Request, request};
+use common::{Request, request, said};
 use flatline_core::{Analysis, Comparison, What, compare};
 
 const AUTHOR: &str = "select * from `authors` where `id` = ?";
 const TAG: &str = "select * from `tags` where `id` = ?";
-
-/// What is said: the headline, the summary, and `what kind pinned>now` for each row, with `!` when it is red.
-fn said(pinned: &Request, now: &Request) -> (String, String, Vec<String>) {
-    let (pinned, now) = (pinned.analyze(), now.analyze());
-    let result = compare(&pinned, &now);
-    let rows = result.changes.iter().map(|change| {
-        let current = change.current.first().map(|i| &now.findings[*i]);
-        let finding = current.unwrap_or_else(|| &pinned.findings[change.pinned[0]]);
-        let ms = |ms: Option<f64>| ms.map_or("-".to_owned(), |ms| format!("{ms:.0}"));
-        format!(
-            "{:?}{} {} {}>{}",
-            change.what,
-            if change.alarm { "!" } else { "" },
-            finding.kind.label(),
-            ms(change.pinned_ms),
-            ms(change.current_ms)
-        )
-    });
-    let rows = rows.collect();
-    (result.headline, result.summary, rows)
-}
 
 fn rows(pinned: &Request, now: &Request) -> Vec<String> {
     said(pinned, now).2
@@ -211,7 +190,7 @@ fn what_is_measured_in_time_needs_20_ms_to_be_gone_or_new() {
         &slow(37.0),
         ["Same Slow query 52>37", "Same Slow query 37>52"],
     );
-    assert_eq!(rows(&slow(52.0), &slow(31.0)), ["Gone Slow query 52>31"]);
+    assert_eq!(rows(&slow(52.0), &slow(31.0)), ["Better Slow query 52>31"]);
     assert_eq!(rows(&slow(52.0), &slow(12.0)), ["Gone Slow query 52>-"]);
     let template = |ms: f64| {
         request(|r| {
@@ -221,7 +200,7 @@ fn what_is_measured_in_time_needs_20_ms_to_be_gone_or_new() {
     };
     let expected = ["Same Slow template 50>37", "Same Slow template 37>50"];
     assert_noise(&template(50.0), &template(37.0), expected);
-    assert_eq!(rows(&template(50.0), &template(25.0)), ["Gone Slow template 50>-"]);
+    assert_eq!(rows(&template(50.0), &template(24.0)), ["Gone Slow template 50>24"]);
 }
 
 #[test]
@@ -298,21 +277,43 @@ fn a_dev_server_that_does_not_answer_is_no_other_outcome() {
 
 #[test]
 fn each_problem_goes_with_the_one_that_looks_most_like_it() {
-    let filter = |column: &str| format!("select * from `authors` where `{column}` = ?");
     let page = |loops: [(&str, f64); 2]| {
         request(|r| {
             for (column, ms) in loops {
-                turn(r, 20, &[&filter(column)], ms);
+                turn(r, 20, &[&format!("select * from `authors` where `{column}` = ?")], ms);
                 r.php(50.0);
             }
         })
     };
-    let expected = ["Same N+1 query 160>158", "Same N+1 query 100>102"];
-    for now in [[("c", 5.1), ("d", 7.9)], [("d", 7.9), ("c", 5.1)]] {
-        let mut found = rows(&page([("a", 5.0), ("b", 8.0)]), &page(now));
-        found.sort_by_key(|row| std::cmp::Reverse(row.clone()));
-        assert_eq!(found, expected);
+    // The most expensive ones could go together as well: 190 is less than twice as long as 100.
+    let found = rows(&page([("a", 5.0), ("b", 3.0)]), &page([("c", 9.5), ("d", 4.9)]));
+    assert_eq!(
+        found,
+        ["Gone N+1 query 60>-", "New! N+1 query ->190", "Same N+1 query 100>98"]
+    );
+}
+
+#[test]
+fn gone_is_less_than_half_of_it() {
+    let page = looped(40, AUTHOR, 5.0);
+    for (times, ms, expected) in [
+        (40, 2.0, "Better N+1 query 200>80"),
+        (9, 12.0, "Better N+1 query 200>108"),
+        (9, 11.0, "Gone N+1 query 200>99"),
+        (4, 20.0, "Gone N+1 query 200>80"),
+        (4, 30.0, "Better N+1 query 200>120"),
+        // Once isn't repeated.
+        (1, 45.0, "Gone N+1 query 200>45"),
+    ] {
+        assert_eq!(rows(&page, &looped(times, AUTHOR, ms)), [expected], "{times} x {ms}");
     }
+    // Half of the count is still there, in hardly any time.
+    let short = looped(12, AUTHOR, 5.0);
+    assert_eq!(rows(&short, &looped(6, AUTHOR, 1.0)), ["Better N+1 query 60>6"]);
+    assert_eq!(rows(&short, &looped(5, AUTHOR, 1.0)), ["Gone N+1 query 60>5"]);
+    // New is the mirror image.
+    assert_eq!(rows(&looped(9, AUTHOR, 11.0), &page), ["New! N+1 query 99>200"]);
+    assert_eq!(rows(&looped(9, AUTHOR, 12.0), &page), ["Worse! N+1 query 108>200"]);
 }
 
 #[test]
@@ -366,12 +367,12 @@ fn what_really_went_is_gone_and_what_really_came_is_new() {
     assert_eq!(rows(&page, &fixed), ["Gone N+1 query 200>-"]);
     assert_eq!(rows(&fixed, &page), ["New! N+1 query ->200"]);
     // The statement is still needed in a few other places.
-    assert_eq!(rows(&page, &looped(4, AUTHOR, 5.0)), ["Gone N+1 query 200>-"]);
-    // Few rounds are no loop, however long they take. One slow run is another problem.
-    assert_eq!(rows(&page, &looped(7, AUTHOR, 28.0)), ["Gone N+1 query 200>-"]);
+    assert_eq!(rows(&page, &looped(4, AUTHOR, 5.0)), ["Gone N+1 query 200>20"]);
+    // Fewer rounds that take as long together solve nothing, and neither does a shorter list.
+    assert_eq!(rows(&page, &looped(7, AUTHOR, 28.0)), ["Same N+1 query 200>196"]);
     assert_eq!(
         rows(&looped(11, AUTHOR, 8.0), &looped(8, AUTHOR, 8.0)),
-        ["Gone N+1 query 88>64"]
+        ["Better N+1 query 88>64"]
     );
 
     let count = "select count(*) from `b`";
@@ -387,8 +388,8 @@ fn what_really_went_is_gone_and_what_really_came_is_new() {
     assert_eq!(rows(&twice(2), &twice(1)), ["Gone Duplicate query 80>40"]);
 
     let call = |ms: f64| request(|r| _ = r.http("https://api.test/v1/x", ms, Some(200)));
-    assert_eq!(rows(&call(420.0), &call(120.0)), ["Gone Slow HTTP call 420>-"]);
-    // Under the limit, and by more than noise.
+    assert_eq!(rows(&call(420.0), &call(120.0)), ["Gone Slow HTTP call 420>120"]);
+    // Under the limit, and less than half is left.
     assert_eq!(rows(&call(420.0), &call(190.0)), ["Gone Slow HTTP call 420>190"]);
     assert_eq!(rows(&call(190.0), &call(420.0)), ["New! Slow HTTP call 190>420"]);
 
@@ -540,11 +541,11 @@ fn a_stretch_without_work_survives_other_queries_around_it() {
     assert_eq!(rows(&was, &elsewhere), same);
     // Cut into many pieces, PHP still does the same work. That is no fix, and the other way round no new problem.
     let pieces = page(&[posts], &[45.0; 4], &[menu]);
-    assert_eq!(rows(&was, &pieces), ["Changed Unexplained PHP time 180>-"]);
-    assert_eq!(rows(&pieces, &was), ["Changed Unexplained PHP time ->180"]);
+    assert_eq!(rows(&was, &pieces), same);
+    assert_eq!(rows(&pieces, &was), same);
     assert_eq!(
         rows(&was, &page(&[posts], &[10.0], &[menu])),
-        ["Gone Unexplained PHP time 180>-"]
+        ["Gone Unexplained PHP time 180>10"]
     );
 }
 

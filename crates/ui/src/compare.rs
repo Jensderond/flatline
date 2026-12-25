@@ -99,12 +99,13 @@ fn finding_of<'a>(change: &Change, now: &'a Analysis, pinned: &'a Analysis) -> &
 // ---------------------------------------------------------------- pinning
 
 /// Asks to pin another request, or none.
-fn ask(state: &mut State, wanted: Option<String>, done: String, before: Option<String>) {
+fn ask(state: &mut State, wanted: Option<String>, done: String, before: Option<String>, tx: &Tx) {
     let Some(project) = state.snapshot.open.clone() else {
         return;
     };
     state.source.pin(&project, wanted.as_deref());
-    state.compare.toast = None;
+    // Mostly done before anyone sees this. Jaeger can take longer.
+    state.compare.toast = wanted.is_some().then(|| Toast::later("Pinning…", tx));
     state.compare.asked = Some(Asked { wanted, done, before });
 }
 
@@ -127,12 +128,12 @@ fn pin(state: &mut State, tx: &mut Tx) {
         }
     };
     let (wanted, before) = (id(now).to_owned(), pinned.map(|old| id(old).to_owned()));
-    ask(state, Some(wanted), done, before);
+    ask(state, Some(wanted), done, before, tx);
 }
 
-fn unpin(state: &mut State, _: &mut Tx) {
+fn unpin(state: &mut State, tx: &mut Tx) {
     if let Some(before) = state.snapshot.pinned.as_ref().map(|old| id(old).to_owned()) {
-        ask(state, None, "Unpinned".to_owned(), Some(before));
+        ask(state, None, "Unpinned".to_owned(), Some(before), tx);
     }
 }
 
@@ -142,7 +143,7 @@ fn undo(state: &mut State, tx: &mut Tx) {
     let shown = compare.toast.as_ref();
     let can = shown.is_some_and(|toast| toast.undo && !toast.is_over(tx.unix_ms()));
     if let Some(before) = compare.before.take_if(|_| can) {
-        ask(state, Some(before), "Pinned again".to_owned(), None);
+        ask(state, Some(before), "Pinned again".to_owned(), None, tx);
     }
 }
 
@@ -581,7 +582,6 @@ fn change_row(state: &State, change: &Change, now: &Analysis, pinned: &Analysis,
         What::Better => "better",
         What::New => "new",
         What::Worse => "worse",
-        What::Changed => "changed",
         What::Same => "about the same",
     };
     let name = format!("{}: {word}", finding.kind.label());

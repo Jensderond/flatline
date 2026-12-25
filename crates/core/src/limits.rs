@@ -39,9 +39,10 @@ pub const WAITING_MS: f64 = 50.0;
 /// Points of the heartbeat over the length of the request.
 pub const HEARTBEAT_POINTS: usize = 1000;
 
-/// In compare, a finding changed when its cost moved by at least this share and this much time. Gone and new need as
-/// much, or this share of its count when that is what its limit is about. So what comes this close to a limit is
-/// remembered.
+/// In compare, a finding is only gone when less than this part of it is left, and only new when less than this part was
+/// there before.
+pub const STILL_THERE: f64 = 0.5;
+/// Otherwise it changed when its cost moved by at least this share and this much time.
 pub const CHANGED_SHARE: f64 = 0.25;
 pub const CHANGED_MS: f64 = 20.0;
 /// Findings with other SQL or another name can only be the same problem when neither takes more than this many times as
