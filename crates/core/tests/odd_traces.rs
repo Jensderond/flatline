@@ -1,0 +1,232 @@
+//! Traces that are broken, half, or strange must give an answer and never a panic.
+
+mod common;
+
+use common::{answer, close, request, site};
+use flatline_core::{Analysis, Framework, Kind, Trace, TraceError, compare};
+use serde_json::{Value, json};
+
+fn analyze(spans: &[Value]) -> Analysis {
+    let trace = Trace::from_json(&answer(spans)).unwrap();
+    let analysis = Analysis::new(&trace, &site(Framework::Other("php".into())));
+    // Everything a screen does with it has to work too.
+    serde_json::to_string(&analysis).unwrap();
+    analysis.list();
+    compare(&analysis, &analysis);
+    let mut open = vec![analysis.tree.tops()];
+    let mut seen = 0;
+    while let Some(spans) = open.pop() {
+        seen += spans.len();
+        open.extend(analysis.tree.fold(&spans).into_iter().map(|row| row.spans));
+    }
+    assert_eq!(
+        seen,
+        analysis.tree.spans.len(),
+        "every span is somewhere in the tree, once"
+    );
+    analysis
+}
+
+fn page() -> common::Request {
+    request(|r| {
+        r.php(5.0);
+        r.template("page.twig", |r| {
+            for _ in 0..12 {
+                r.prepared("select * from `a` where `id` = ?", 0.1, 0.5, 0.1);
+            }
+            r.php(120.0);
+        });
+        r.php(110.0);
+    })
+}
+
+#[test]
+fn answers_that_are_no_trace() {
+    for json in ["", "nonsense", "7", "{\"result\":", "null"] {
+        assert!(
+            matches!(Trace::from_json(json.as_bytes()), Err(TraceError::Unreadable(_))),
+            "{json}"
+        );
+    }
+    for json in ["{}", "[]", "{\"result\":{}}", "{\"error\":{\"httpCode\":404}}"] {
+        assert!(
+            matches!(Trace::from_json(json.as_bytes()), Err(TraceError::Empty)),
+            "{json}"
+        );
+    }
+    assert!(matches!(Trace::from_json(&answer(&[])), Err(TraceError::Empty)));
+}
+
+#[test]
+fn a_span_without_anything() {
+    let analysis = analyze(&[json!({})]);
+    assert_eq!((analysis.totals.spans, analysis.totals.queries), (1, 0));
+    assert!(!analysis.request.page_load);
+}
+
+#[test]
+fn a_trace_that_is_still_coming_in() {
+    let mut spans = page().spans();
+    spans.pop();
+    let analysis = analyze(&spans);
+    assert!(analysis.request.partial);
+    assert!(
+        close(analysis.totals.duration_ms, 128.4),
+        "what has arrived so far: {}",
+        analysis.totals.duration_ms
+    );
+    assert!(
+        analysis.totals.files.is_none(),
+        "the totals are on the span that is missing"
+    );
+    assert!(analysis.totals.templates.is_some());
+    assert!(!common::kinds(&analysis).contains(&Kind::UnexplainedPhpTime));
+
+    // Without the template around them, the queries have no parent.
+    let analysis = analyze(&spans[1..]);
+    assert!(analysis.request.partial);
+    assert_eq!(common::kinds(&analysis), [Kind::NPlusOne]);
+}
+
+#[test]
+fn a_request_that_was_sent_with_a_traceparent_is_complete() {
+    let mut spans = page().spans();
+    let root = spans.last_mut().unwrap();
+    root["parentSpanId"] = json!("00f067aa0ba902b7");
+    root["flags"] = json!(769);
+    // Laravel's own request span then stands beside it.
+    let mut kernel = root.clone();
+    kernel["spanId"] = json!("00000000000000ff");
+    kernel["startTimeUnixNano"] = json!(common::nanoseconds(1.0));
+    kernel["attributes"] = json!([]);
+    spans.push(kernel);
+    let analysis = analyze(&spans);
+    assert!(!analysis.request.partial);
+    assert_eq!(analysis.request.path, "/yarn");
+    assert_eq!(analysis.tree.tops().len(), 1);
+}
+
+#[test]
+fn spans_that_are_each_others_parent() {
+    let mut spans = page().spans();
+    let ids: Vec<Value> = spans.iter().map(|span| span["spanId"].clone()).collect();
+    spans[1]["parentSpanId"] = ids[2].clone();
+    spans[2]["parentSpanId"] = ids[3].clone();
+    spans[3]["parentSpanId"] = ids[1].clone();
+    spans[4]["parentSpanId"] = ids[4].clone();
+    analyze(&spans);
+    let root = spans.len() - 1;
+    spans[root]["parentSpanId"] = ids[0].clone();
+    analyze(&spans);
+}
+
+#[test]
+fn the_same_span_id_twice() {
+    let mut spans = page().spans();
+    spans.push(spans[3].clone());
+    spans.push(spans[spans.len() - 2].clone());
+    analyze(&spans);
+}
+
+#[test]
+fn clocks_that_disagree() {
+    let mut spans = page().spans();
+    spans[2]["startTimeUnixNano"] = json!(common::nanoseconds(-500.0));
+    spans[3]["endTimeUnixNano"] = json!("0"); // ends before it starts
+    spans[5]["endTimeUnixNano"] = json!(u64::MAX.to_string());
+    spans[6]["startTimeUnixNano"] = json!("not a number");
+    spans[7]["startTimeUnixNano"] = json!(-5);
+    let analysis = analyze(&spans);
+    let percent: u32 = analysis
+        .layers
+        .iter()
+        .filter_map(|row| row.time)
+        .map(|time| time.percent)
+        .sum();
+    assert_eq!(percent, 100);
+    assert!(
+        analysis
+            .layers
+            .iter()
+            .filter_map(|row| row.time)
+            .all(|time| time.ms >= 0.0)
+    );
+}
+
+#[test]
+fn a_request_that_took_no_time() {
+    let mut spans = page().spans();
+    for span in &mut spans {
+        span["startTimeUnixNano"] = json!("5");
+        span["endTimeUnixNano"] = json!("5");
+    }
+    let analysis = analyze(&spans);
+    assert!(analysis.findings.iter().all(|finding| finding.share.is_finite()));
+}
+
+#[test]
+fn attributes_with_the_wrong_contents() {
+    let mut spans = page().spans();
+    let root = spans.len() - 1;
+    spans[root]["attributes"] = common::attributes(&[
+        ("insights.parts", json!("templates,files")),
+        (
+            "template.summary",
+            json!("[{\"name\":\"a.twig\",\"count\":-1},{\"name\":\"b.twig\",\"count\":3},{\"na"),
+        ),
+        (
+            "file.top_paths",
+            json!("[{\"path\":\"a\"},7,{\"path\":\"b\",\"count\":12}]"),
+        ),
+        ("template.total_ms", json!("NaN")),
+        ("file.ms", json!(-3.5)),
+        ("http.response.status_code", json!("many")),
+    ]);
+    let analysis = analyze(&spans);
+    assert_eq!(analysis.request.status, None);
+    // The rows that can be read are used, the others are left out.
+    assert!(common::kinds(&analysis).contains(&Kind::ManyFileLookups));
+    spans[root]["attributes"] = json!([{ "key": "url.path" }, { "value": { "arrayValue": {} } }, { "key": "a", "value": { "boolValue": true } }]);
+    analyze(&spans);
+}
+
+#[test]
+fn paths_and_names_that_are_not_utf8() {
+    let mut r = request(|r| {
+        for i in 0..210 {
+            r.lookups(&format!("uploads/caf@@/{i}"), 1, 0.01);
+        }
+        r.template("br@@d.twig", |r| r.php(60.0));
+    });
+    r.path = "/caf@@".into();
+    // A lone 0xE9 is é in Latin-1, and no UTF-8.
+    let json = r
+        .json()
+        .split(|byte| *byte == b'@')
+        .map(<[u8]>::to_vec)
+        .collect::<Vec<_>>()
+        .join(&0xE9);
+    let trace = Trace::from_json(&json).unwrap();
+    let analysis = Analysis::new(&trace, &site(Framework::Craft));
+    assert_eq!(common::kinds(&analysis), [Kind::SlowTemplate, Kind::ManyFileLookups]);
+    assert!(analysis.request.path.starts_with("/caf\u{FFFD}"));
+}
+
+#[test]
+fn ten_thousand_spans_flat_and_deep() {
+    let started = std::time::Instant::now();
+    let analysis = common::large(10_000).analyze();
+    assert!(analysis.totals.spans > 9_900);
+
+    // Each span inside the one before it: nothing may use the stack for every level.
+    let id = |n: usize| format!("{n:016x}");
+    let deep: Vec<Value> = (1..=10_000)
+        .map(|n| {
+            json!({ "spanId": id(n), "parentSpanId": if n == 1 { String::new() } else { id(n - 1) }, "name": format!("f{}", n % 7), "kind": 1,
+                "startTimeUnixNano": common::nanoseconds(n as f64 * 0.001), "endTimeUnixNano": common::nanoseconds(100.0 - n as f64 * 0.001) })
+        })
+        .collect();
+    let analysis = analyze(&deep);
+    assert_eq!(analysis.tree.spans.len(), 10_000);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

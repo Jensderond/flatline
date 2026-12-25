@@ -1,0 +1,50 @@
+//! Every threshold of the analysis. Change them here and nowhere else.
+
+/// The same statement this often in a row is an N+1, spread out it is a repeated query.
+pub const REPEATED_QUERY: usize = 10;
+/// Exactly the same SQL text, without placeholders.
+pub const DUPLICATE_QUERY: usize = 2;
+pub const SLOW_QUERY_MS: f64 = 50.0;
+/// A template's own time, without its queries, HTTP calls and file lookups.
+pub const SLOW_TEMPLATE_MS: f64 = 50.0;
+pub const TEMPLATE_RENDERS: usize = 20;
+pub const FILE_LOOKUPS: usize = 200;
+pub const LOOKUPS_OF_ONE_PATH: usize = 10;
+pub const SLOW_HTTP_MS: f64 = 200.0;
+pub const UNEXPLAINED_MS: f64 = 100.0;
+
+/// A finding asks for attention (red) from this share of the request and this much time on.
+pub const ALARM_SHARE: f64 = 0.15;
+pub const ALARM_MS: f64 = 100.0;
+
+/// Statements run in one loop when at least this part of the runs of both follows the same pattern.
+pub const SAME_LOOP_ROUNDS: f64 = 0.8;
+/// A statement can run up to this many times in each round of a loop.
+pub const RUNS_PER_ROUND: usize = 5;
+
+/// Show the findings of one template that renders in a loop as a group. False gives the plain ranked list.
+pub const GROUP_BY_TEMPLATE: bool = true;
+/// A template that renders this often renders in a loop.
+pub const GROUP_RENDERS: usize = 10;
+/// From this part on, something that also happens elsewhere counts as happening in one template.
+pub const MOSTLY: f64 = 0.8;
+
+/// Other work runs at the same time when it covers more than this part of a query, call or loop.
+pub const COMPANY: f64 = 0.05;
+/// A gap mentions file lookups when they can be more than this part of it.
+pub const LOOKUPS_IN_GAP: f64 = 0.05;
+
+/// PHP waits for one query or HTTP call of at least this long.
+pub const WAITING_MS: f64 = 50.0;
+/// Points of the heartbeat over the length of the request.
+pub const HEARTBEAT_POINTS: usize = 1000;
+
+/// In compare, a finding changed when its cost moved by at least this share and this much time.
+pub const CHANGED_SHARE: f64 = 0.25;
+pub const CHANGED_MS: f64 = 5.0;
+/// A finding that got this much worse asks for attention.
+pub const MUCH_WORSE_SHARE: f64 = 0.5;
+/// Below this difference two requests are "about as fast".
+pub const ABOUT_AS_FAST: f64 = 0.1;
+/// Below this difference a figure in the comparison is "the same".
+pub const SAME_FIGURE: f64 = 0.01;
