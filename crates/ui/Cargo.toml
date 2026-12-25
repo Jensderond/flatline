@@ -1,0 +1,33 @@
+[package]
+name = "flatline-ui"
+description = "The screens of Flatline, for the Mac app and the browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+flatline-core = { path = "../core", default-features = false }
+regex.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["default"] }
+
+# Without the default features, because `jspi` shuts out Safari and Firefox.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { workspace = true, features = [
+    "a11y-tree",
+    "cpu-boot",
+    "embedded-sans",
+    "partial-damage",
+    "retained-paint",
+    "text-edit",
+    "virtual-list",
+    "web-browser",
+] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

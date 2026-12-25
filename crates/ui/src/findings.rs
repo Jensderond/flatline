@@ -1,0 +1,260 @@
+//! What makes the request slow, most expensive first.
+
+use flatline_core::{Analysis, Finding, Group, Kind, ListItem, texts};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
+
+use crate::controls::{edge_right, tile};
+use crate::names;
+use crate::state::{Pane, State};
+use crate::theme::*;
+
+pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
+    let selected = state.finding().map(|finding| &finding.id);
+    let active = state.pane == Pane::Main;
+    let mut rows = Vec::new();
+    // How many of the next findings belong to the group above them.
+    let mut members = 0;
+    let mut seen_dev = false;
+    let mut after_group = false;
+    for item in analysis.list() {
+        let row = match item {
+            ListItem::Group(group) => {
+                members = group.findings.len();
+                head(analysis, group)
+            }
+            ListItem::Finding(finding) => {
+                if finding.dev && !seen_dev {
+                    seen_dev = true;
+                    let words = text("Only in development").font(ui(12.0, 18.0, 400.0));
+                    rows.push(words.color(color(SOFT)).h(28.0).pt(9.0).px(12.0));
+                    after_group = false;
+                }
+                let on = selected == Some(&finding.id);
+                let look = Look { on, active };
+                if members > 0 {
+                    members -= 1;
+                    let row = child(finding, look);
+                    rows.push(row);
+                    after_group = members == 0;
+                    continue;
+                }
+                single(finding, look)
+            }
+        };
+        rows.push(if std::mem::take(&mut after_group) {
+            row.mt(5.0)
+        } else {
+            row
+        });
+    }
+    let (x, y) = layout.pick((6.0, 4.0), (8.0, 6.0));
+    let list = col()
+        .key("findings")
+        .role("listbox")
+        .label("Findings, most expensive first")
+        .w(layout.left - 1.0)
+        .h_full()
+        .px(x)
+        .py(y)
+        .scroll(ScrollSpec::default())
+        .scroll_margin(8.0)
+        .children(rows);
+    el().w(layout.left).h_full().child(list).child(edge_right(HAIR))
+}
+
+/// Whether the row is selected, and whether its list has the keyboard.
+#[derive(Clone, Copy)]
+struct Look {
+    on: bool,
+    active: bool,
+}
+
+impl Look {
+    fn soft(self) -> u32 {
+        if self.on && self.active { SOFT_ON } else { SOFT }
+    }
+
+    fn track(self) -> u32 {
+        if self.on && self.active { TRACK_ON } else { GRID }
+    }
+}
+
+/// What every row of a finding does.
+fn pressable(shape: El, finding: &Finding, look: Look) -> El {
+    let (id, hovered) = (finding.id.clone(), finding.id.clone());
+    let shape = shape
+        .key(finding.id.clone())
+        .role("option")
+        .label(finding.kind.label())
+        .a11y_selected(look.on)
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            state.select_finding(&id);
+        })
+        .on_hover_change(move |state: &mut State, inside, tx: &mut Tx| {
+            tx.instant();
+            if inside {
+                state.peek = Some(hovered.clone());
+            } else if state.peek.as_ref() == Some(&hovered) {
+                state.peek = None;
+            }
+        });
+    match (look.on, look.active) {
+        (true, true) => shape.fill(color(SELECTED)),
+        (true, false) => shape.fill(color(QUIET)),
+        _ => shape.hover_fill(color(ROW_HOVER)),
+    }
+}
+
+/// Shown in red when it needs attention.
+fn cost(finding: &Finding, cost_ms: f64) -> El {
+    let words = match finding.kind {
+        Kind::Error => "Error".to_owned(),
+        _ => texts::time(cost_ms),
+    };
+    if finding.alarm {
+        return tile(&words, ui(14.0, 18.0, 700.0), 6.0);
+    }
+    let (ink, weight) = if finding.dev { (SECOND, 500.0) } else { (INK, 700.0) };
+    text(words).font(figures(14.0, 18.0, weight)).color(color(ink))
+}
+
+fn share(share: f64, ink: u32, look: Look) -> El {
+    let part = (share as f32).min(1.0);
+    let bar = el()
+        .grow(1.0)
+        .h(3.0)
+        .radius(1.5)
+        .fill(color(look.track()))
+        .child(el().w_frac(part).min_w(2.0).h(3.0).radius(1.5).fill(color(ink)));
+    let percent = text(texts::percent(share))
+        .font(figures(13.0, 17.0, 400.0))
+        .color(color(look.soft()))
+        .align(rune::Align::End)
+        .min_w(27.0);
+    row().h(17.0).gap(7.0).items_center().child(bar).child(percent)
+}
+
+fn words(first: El, second: String, ink: u32) -> El {
+    let second = text(second).font(ui(13.0, 17.0, 400.0)).color(color(ink)).truncate();
+    col().grow(1.0).min_w(0.0).child(first).child(second)
+}
+
+fn times(count: usize, look: Look) -> Option<El> {
+    (count > 1).then(|| {
+        text(format!("{}×", texts::count(count)))
+            .font(figures(14.0, 18.0, 400.0))
+            .color(color(look.soft()))
+    })
+}
+
+fn single(finding: &Finding, look: Look) -> El {
+    let ink = if finding.dev { SECOND } else { INK };
+    let weight = if finding.dev { 500.0 } else { 650.0 };
+    let more = if finding.kind == Kind::Error {
+        let subject = text(finding.subject.clone()).font(BODY).color(color(look.soft()));
+        Some(subject.truncate().grow(1.0))
+    } else {
+        times(finding.count, look)
+    };
+    let title = row()
+        .gap(7.0)
+        .child(
+            text(finding.kind.label())
+                .font(ui(14.0, 18.0, weight))
+                .color(color(ink)),
+        )
+        .children(more);
+    let share = (finding.kind != Kind::Error).then(|| {
+        let bar = if finding.dev { DIM } else { ACCENT };
+        share(finding.share, bar, look)
+    });
+    let cost = row()
+        .justify_end()
+        .mr(if finding.alarm { -6.0 } else { 0.0 })
+        .child(cost(finding, finding.cost_ms));
+    let shape = row()
+        .h(46.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(12.0)
+        .items_center()
+        .radius(7.0)
+        .child(words(title, names::about(finding), look.soft()))
+        .child(col().w(88.0).min_h(35.0).child(cost).children(share));
+    pressable(shape, finding, look)
+}
+
+/// A finding of the template that stands above it: with what is in that template, so that the rows add up.
+fn child(finding: &Finding, look: Look) -> El {
+    let subject = text(finding.subject.clone()).font(BODY).color(color(look.soft()));
+    let shape = row()
+        .h(29.0)
+        .ml(14.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(7.0)
+        .items_center()
+        .corners([0.0, 7.0, 7.0, 0.0])
+        .child(text(finding.kind.label()).font(ui(14.0, 18.0, 550.0)).color(color(INK)))
+        .children(times(finding.count_in_place, look))
+        .child(subject.truncate().grow(1.0))
+        .child(
+            row()
+                .min_w(58.0)
+                .justify_end()
+                .mr(if finding.alarm { -6.0 } else { 0.0 })
+                .child(cost(finding, finding.cost_in_place_ms)),
+        )
+        .child(el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(1.0).fill(color(EDGE)));
+    pressable(shape, finding, look)
+}
+
+/// The template that its findings stand under, with what they cost together.
+fn head(analysis: &Analysis, group: &Group) -> El {
+    let look = Look {
+        on: false,
+        active: false,
+    };
+    let title = text(names::short(&group.template).to_owned())
+        .font(ui(14.0, 18.0, 650.0))
+        .color(color(INK))
+        .truncate();
+    let under = format!(
+        "{} renders, {} findings",
+        texts::count(group.renders),
+        group.findings.len()
+    );
+    let cost = text(texts::time(group.cost_ms))
+        .font(figures(14.0, 18.0, 700.0))
+        .color(color(INK));
+    let first = group.findings.first().map(|i| analysis.findings[*i].id.clone());
+    row()
+        .key(format!("group-{}", group.template))
+        .h(44.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(12.0)
+        .items_center()
+        .radius(7.0)
+        .hover_fill(color(ROW_HOVER))
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            if let Some(id) = &first {
+                state.select_finding(id);
+            }
+        })
+        .child(words(title, under, SOFT))
+        .child(
+            col()
+                .w(88.0)
+                .child(row().justify_end().child(cost))
+                .child(share(group.share, ACCENT, look)),
+        )
+}
+
+/// Whether it stands under the name of its template.
+pub fn in_group(analysis: &Analysis, finding: &Finding) -> bool {
+    let mut members = analysis.groups.iter().flat_map(|group| &group.findings);
+    members.any(|i| analysis.findings[*i].id == finding.id)
+}

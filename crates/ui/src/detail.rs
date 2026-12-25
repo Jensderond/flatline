@@ -1,0 +1,453 @@
+//! One finding: why it matters, the usual fix and the evidence.
+
+use std::sync::LazyLock;
+
+use flatline_core::{
+    Analysis, Evidence, FileEvidence, Finding, Kind, Place, Queries, TemplateEvidence, shorten, texts,
+};
+use regex::Regex;
+use rune::{El, ScrollSpec, Span, col, el, rich, row, spacer, text};
+
+use crate::controls::{Choice, Look, button, choices, icons, later, tile};
+use crate::findings::in_group;
+use crate::sql;
+use crate::state::State;
+use crate::theme::*;
+use crate::trace;
+
+pub fn view(state: &State, analysis: &Analysis, finding: &Finding, layout: &Layout) -> El {
+    // From here on the evidence stands beside the conclusion.
+    let wide = layout.right >= 900.0;
+    let (x, top, bottom) = layout.pick((20.0, 14.0, 20.0), (24.0, 18.0, 24.0));
+    let body = if wide {
+        row()
+            .gap(40.0)
+            .child(conclusion(analysis, finding, layout).w(420.0))
+            .child(evidence(state, finding).grow(1.0).min_w(0.0))
+    } else {
+        let above = layout.pick(16.0, 20.0);
+        col()
+            .child(conclusion(analysis, finding, layout))
+            .child(evidence(state, finding).mt(above))
+    };
+    // Another finding starts at its top; the same one stays where it was.
+    col()
+        .key(format!("detail-{}", finding.id))
+        .role("region")
+        .label("The selected finding")
+        .w(layout.right)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .child(body.px(x).pt(top).pb(bottom))
+}
+
+// ---------------------------------------------------------------- text with parts in another style
+
+#[derive(Default)]
+struct Words {
+    text: String,
+    spans: Vec<Span>,
+}
+
+impl Words {
+    fn plain(mut self, words: &str) -> Self {
+        self.text.push_str(words);
+        self
+    }
+
+    fn styled(mut self, words: &str, style: impl FnOnce(Span) -> Span) -> Self {
+        let start = self.text.len();
+        self.text.push_str(words);
+        self.spans.push(style(Span::new(start, self.text.len())));
+        self
+    }
+
+    fn strong(self, words: &str) -> Self {
+        self.styled(words, |span| span.weight(700.0).color(color(INK)))
+    }
+
+    fn show(self) -> El {
+        rich(self.text, self.spans).selectable(true)
+    }
+}
+
+/// Names of files, templates, functions and commands, which are shown as code.
+static CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x) [\w./@-]+\.(?:twig|php)(?::\d+)? | components\.[\w-]+ | \b(?:layouts|shop|auth|lab)\.[\w.-]*\w
+        | \.?with\(\[…\]\) | \b\w+\(\) | \{%\ \w+\ %\} | ddev\ apm\ [\w\ ]+$ | \bwithTransforms\b",
+    )
+    .expect("the pattern is right")
+});
+
+fn with_code(words: &str) -> Words {
+    let mut out = Words::default();
+    let mut at = 0;
+    for code in CODE.find_iter(words) {
+        out = out
+            .plain(&words[at..code.start()])
+            .styled(code.as_str(), |span| span.mono().size(12.5));
+        at = code.end();
+    }
+    out.plain(&words[at..])
+}
+
+// ---------------------------------------------------------------- the conclusion
+
+fn conclusion(analysis: &Analysis, finding: &Finding, layout: &Layout) -> El {
+    let error = finding.kind == Kind::Error;
+    let cost = (!error).then(|| {
+        let words = texts::time(finding.cost_ms);
+        if finding.alarm {
+            tile(&words, ui(14.0, 22.0, 700.0), 8.0)
+        } else {
+            text(words).font(figures(16.0, 18.0, 600.0)).color(color(INK))
+        }
+    });
+    let dev = finding
+        .dev
+        .then(|| text("only in development").font(BODY).color(color(SOFT)));
+    let title = row()
+        .gap(10.0)
+        .items_center()
+        .child(
+            text(finding.kind.label())
+                .role("heading")
+                .font(HEADING)
+                .color(color(INK))
+                .selectable(true),
+        )
+        .children(cost)
+        .children(dev);
+    let look = |words: Words| words.show().font(BODY).color(color(SOFT)).wrap_anywhere();
+    col()
+        .child(title)
+        .child(look(about(finding)).mt(3.0))
+        .children((!error).then(|| facts(analysis, finding).mt(1.0)))
+        .child(advice(finding).mt(layout.pick(10.0, 14.0)))
+        .child(
+            row()
+                .mt(layout.pick(12.0, 16.0))
+                .gap(8.0)
+                .child(later(
+                    "copy",
+                    Some(&icons::COPY),
+                    "Copy prompt for Claude Code",
+                    "Copying",
+                    Look::Normal,
+                ))
+                .child(trace::show_button()),
+        )
+}
+
+/// What it is about, and where.
+fn about(finding: &Finding) -> Words {
+    let code = |words: Words, name: &str| words.styled(name, |span| span.mono().size(12.0).color(color(SECOND)));
+    // The message of an error is in the evidence.
+    let subject = if finding.kind == Kind::Error {
+        ""
+    } else {
+        finding.subject.as_str()
+    };
+    let words = Words::default();
+    match &finding.place {
+        Place::Code { location } => code(words, location),
+        Place::Template { name, others, mostly } => {
+            let words = match (subject, mostly) {
+                ("", false) => words,
+                ("", true) => words.plain("mostly in "),
+                (subject, false) => words.plain(&format!("{subject} in ")),
+                (subject, true) => words.plain(&format!("{subject} mostly in ")),
+            };
+            let words = code(words, name);
+            match others {
+                0 => words,
+                others => words.plain(&format!(" and {others} more")),
+            }
+        }
+        place if subject.is_empty() => words.plain(&place.to_string()),
+        place => words.plain(&format!("{subject}, {place}")),
+    }
+}
+
+fn facts(analysis: &Analysis, finding: &Finding) -> El {
+    let fact = |value: String, what: &str| {
+        let words = Words::default().strong(&value).plain(what);
+        words.show().font(figures(14.0, 18.0, 400.0)).color(color(SOFT))
+    };
+    let mut facts = vec![fact(texts::percent(finding.share), " of the request")];
+    if finding.count > 1 && !matches!(finding.evidence, Evidence::Files(_)) {
+        let each = finding.cost_ms / finding.count as f64;
+        facts.push(fact(texts::count(finding.count), " times"));
+        facts.push(fact(texts::time(each), " each"));
+    }
+    // In the list it stands with the figures of its template only.
+    if finding.count_in_place < finding.count && in_group(analysis, finding) {
+        let here = format!(" in this template, {}", texts::time(finding.cost_in_place_ms));
+        facts.push(fact(texts::count(finding.count_in_place), &here));
+    }
+    row().gap(14.0).children(facts)
+}
+
+fn advice(finding: &Finding) -> El {
+    let label = |words: &str| text(words).font(ui(14.0, 18.0, 600.0)).color(color(SOFT));
+    let say = |words: Words| {
+        words
+            .show()
+            .font(ui(15.0, 20.0, 400.0))
+            .color(color(INK))
+            .wrap_anywhere()
+    };
+    let mut why = with_code(&finding.why);
+    if !finding.gain.is_empty() {
+        why = why.plain(" ").strong(&finding.gain);
+    }
+    let fix = match finding.fixes.as_slice() {
+        [one] => say(with_code(one)),
+        steps => col().gap(3.0).children(steps.iter().map(|step| {
+            let dash = el().absolute(1.0, 8.0).size(5.0, 1.5).fill(color(SOFT));
+            el().pl(14.0)
+                .child(dash)
+                .child(say(with_code(step)).grow(1.0).min_w(0.0))
+        })),
+    };
+    col()
+        .max_w(640.0)
+        .child(label("Why it matters"))
+        .child(say(why))
+        .child(label(if finding.dev { "What to do" } else { "Usual fix" }).mt(10.0))
+        .child(fix)
+}
+
+// ---------------------------------------------------------------- the evidence
+
+fn evidence(state: &State, finding: &Finding) -> El {
+    let whole = state.whole_sql;
+    let long = match &finding.evidence {
+        Evidence::Queries(queries) => queries.statements.iter().any(|row| shorten(&row.sql) != row.sql),
+        _ => false,
+    };
+    let whole_button = long.then(|| {
+        let (label, help) = if whole {
+            ("Shorten the SQL", "Leave out the list of columns")
+        } else {
+            ("Show the whole SQL", "Show every column")
+        };
+        button("whole", None, label, help, Look::Plain, |state, _| {
+            state.whole_sql = !state.whole_sql
+        })
+        .help_keys(["E"])
+    });
+    let choice = |name, on, press| Choice {
+        name,
+        count: None,
+        on,
+        press,
+    };
+    let evidence = choice("Evidence", true, Some((|_| {}) as fn(&mut State)));
+    let prompt = choice("Prompt", false, None);
+    let head = row()
+        .items_center()
+        .child(choices("evidence", [evidence, prompt]))
+        .child(spacer())
+        .children(whole_button);
+    let parts = match &finding.evidence {
+        Evidence::Queries(queries) => statements(finding, queries, whole),
+        Evidence::Template(template) => renders(finding, template),
+        Evidence::Files(files) => lookups(finding, files),
+        Evidence::Http(call) => {
+            let answer = match (&call.error, call.status) {
+                (Some(error), _) => upper(error),
+                (None, Some(status)) => format!("Status {status}"),
+                (None, None) => "No status".to_owned(),
+            };
+            vec![
+                note(Words::default().plain(&format!("{answer}, after {}", texts::time(finding.cost_ms)))),
+                code_box(&format!("{} {}", call.method, call.url)),
+            ]
+        }
+        Evidence::Error(error) => {
+            let mut parts = Vec::new();
+            if !error.exception.is_empty() {
+                parts.push(note(
+                    Words::default().styled(&error.exception, |span| span.mono().size(12.0)),
+                ));
+            }
+            let message = code_box(&error.message);
+            // Right under the choice of evidence, without a line that says what it is.
+            parts.push(if parts.is_empty() { message.mt(10.0) } else { message });
+            if let Some(statement) = &error.sql {
+                parts.push(note(Words::default().plain("The query that failed:")));
+                parts.push(sql_box(statement, true));
+            }
+            if !error.stack.is_empty() {
+                parts.push(note(Words::default().plain("Called from:")));
+                parts.push(code_box(&error.stack.join("\n")));
+            }
+            parts
+        }
+        Evidence::Gap { before, after } => {
+            let range = finding.ranges.first();
+            let (from, to) = range.map_or((0.0, 0.0), |range| (range.start_ms, range.end_ms));
+            let words = format!(
+                "From {} to {} nothing was measured. Before and after it:",
+                texts::time(from),
+                texts::time(to)
+            );
+            vec![
+                note(Words::default().plain(&words)),
+                code_box(&format!("{before}\n{after}")),
+            ]
+        }
+    };
+    col().child(head).children(parts)
+}
+
+fn upper(words: &str) -> String {
+    let mut chars = words.chars();
+    let first = chars.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(chars).collect()
+}
+
+fn note(words: Words) -> El {
+    words.show().font(BODY).color(color(SOFT)).mt(10.0).mb(6.0)
+}
+
+fn boxed(content: El) -> El {
+    el().px(14.0)
+        .py(10.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .child(content.grow(1.0).min_w(0.0))
+}
+
+const CODE_TEXT: rune::TextStyle = mono(12.0, 18.0, 400.0);
+
+fn code_box(code: &str) -> El {
+    let code = text(code.to_owned()).font(CODE_TEXT).color(color(INK));
+    boxed(code.wrap_anywhere().selectable(true))
+}
+
+fn sql_box(statement: &str, whole: bool) -> El {
+    let statement = if whole {
+        statement.to_owned()
+    } else {
+        shorten(statement)
+    };
+    let (words, spans) = sql::layout(&statement);
+    let code = rich(words, spans).font(CODE_TEXT).color(color(INK));
+    boxed(code.wrap_anywhere().selectable(true))
+}
+
+/// Above a statement: how often it ran, what it is about and what that took.
+fn caption(times: String, words: String, right: String) -> El {
+    let style = figures(14.0, 18.0, 400.0);
+    let left = |words: String, weight| {
+        text(words)
+            .font(figures(14.0, 18.0, weight))
+            .color(color(INK))
+            .selectable(true)
+    };
+    row()
+        .mt(12.0)
+        .mb(5.0)
+        .gap(8.0)
+        .children((!times.is_empty()).then(|| left(times, 700.0)))
+        .child(left(words, 400.0))
+        .child(spacer())
+        .child(text(right).font(style).color(color(SOFT)).selectable(true))
+}
+
+fn statements(finding: &Finding, queries: &Queries, whole: bool) -> Vec<El> {
+    let mut parts = Vec::new();
+    if finding.kind == Kind::SchemaLookups {
+        let each = texts::time(finding.cost_ms / finding.count.max(1) as f64);
+        let words = if queries.statements.len() == finding.count {
+            format!("One for each table, {each} each")
+        } else {
+            format!("{} like this one, {each} each", texts::count(finding.count))
+        };
+        parts.push(caption(String::new(), words, String::new()));
+        parts.extend(queries.statements.first().map(|row| sql_box(&row.sql, whole)));
+        return parts;
+    }
+    for row in &queries.statements {
+        let per_round = (row.count as f64 / queries.rounds.max(1) as f64).round() as usize;
+        let table = row.table.as_deref().unwrap_or("database");
+        let each_time = if finding.kind == Kind::NPlusOne && per_round > 1 {
+            format!(", {per_round} each time")
+        } else {
+            String::new()
+        };
+        let times = format!("{}×", texts::count(row.count));
+        let total = texts::time(row.total_ms);
+        let right = if row.count > 1 {
+            let each = texts::time(row.total_ms / row.count as f64);
+            format!("{each} each, {total} together")
+        } else {
+            total
+        };
+        parts.push(caption(times, format!("{table}{each_time}"), right));
+        parts.push(sql_box(&row.sql, whole));
+    }
+    parts
+}
+
+fn renders(finding: &Finding, template: &TemplateEvidence) -> Vec<El> {
+    let words = Words::default()
+        .strong(&texts::time(finding.cost_ms))
+        .plain(" by itself");
+    let words = if template.query_ms > 0.0 {
+        let queries = texts::time(template.query_ms);
+        words.plain(", ").strong(&queries).plain(" in its own queries.")
+    } else {
+        words.plain(", without queries of its own.")
+    };
+    let mut parts = vec![note(words).mb(0.0)];
+    for (what, names) in [("Rendered by", &template.rendered_by), ("Includes", &template.renders)] {
+        if !names.is_empty() {
+            parts.push(note(Words::default().plain(what)));
+            parts.push(code_box(&names.join("\n")));
+        }
+    }
+    parts
+}
+
+/// At most this many paths and templates.
+const MOST_PATHS: usize = 6;
+const MOST_TEMPLATES: usize = 4;
+
+fn lookups(finding: &Finding, files: &FileEvidence) -> Vec<El> {
+    let column = |words: String, width: f32, gap: f32, ink: u32| {
+        let words = text(words).font(CODE_TEXT).color(color(ink));
+        words.align(rune::Align::End).w(width).mr(gap)
+    };
+    let name = |name: &str| {
+        let name = text(name.to_owned()).font(CODE_TEXT).color(color(INK));
+        name.wrap_anywhere().selectable(true).grow(1.0).min_w(0.0)
+    };
+    let times = |count: usize| column(format!("{}×", texts::count(count)), 52.0, 12.0, INK);
+    let title = if files.top_paths.len() == 1 {
+        "Most used path:"
+    } else {
+        "Most used paths:"
+    };
+    let paths = files.top_paths.iter().take(MOST_PATHS);
+    let paths = paths.map(|path| row().child(times(path.count)).child(name(&path.path)));
+    let templates = files.by_template.iter().take(MOST_TEMPLATES).map(|row_| {
+        row()
+            .child(times(row_.count))
+            .child(column(texts::time(row_.ms), 60.0, 14.0, SOFT))
+            .child(name(row_.template.as_deref().unwrap_or("outside templates")))
+    });
+    let all = Words::default()
+        .plain("All ")
+        .strong(&texts::count(finding.count))
+        .plain(" lookups on this page, by template:");
+    vec![
+        note(Words::default().plain(title)),
+        boxed(col().children(paths)),
+        note(all),
+        boxed(col().children(templates)),
+    ]
+}

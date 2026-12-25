@@ -1,0 +1,228 @@
+//! Projects and requests that a made-up Mac has.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use flatline_core::{Framework, JaegerAddress, Site, Trace};
+use serde_json::json;
+
+use super::*;
+
+#[derive(Default)]
+struct Mac {
+    projects: Vec<Project>,
+    docker_off: bool,
+    /// What Jaeger of a project has that wasn't asked for yet.
+    jaeger: HashMap<String, Vec<Analysis>>,
+    newest: HashMap<String, u64>,
+    /// Which projects were asked for their newest request.
+    asked: Vec<String>,
+}
+
+impl Projects for Rc<RefCell<Mac>> {
+    fn running(&mut self) -> Result<Vec<Project>, DockerError> {
+        let mac = self.borrow();
+        if mac.docker_off {
+            Err(DockerError::Off)
+        } else {
+            Ok(mac.projects.clone())
+        }
+    }
+
+    fn arrivals(&mut self, project: &Project) -> Vec<Analysis> {
+        self.borrow_mut().jaeger.remove(&project.name).unwrap_or_default()
+    }
+
+    fn newest(&mut self, project: &Project, known: Option<u64>) -> Option<u64> {
+        let mut mac = self.borrow_mut();
+        mac.asked.push(project.name.clone());
+        mac.newest
+            .get(&project.name)
+            .copied()
+            .filter(|newest| Some(*newest) > known)
+    }
+}
+
+fn project(name: &str) -> Project {
+    Project {
+        name: name.into(),
+        root: "/".into(),
+        project_type: "laravel".into(),
+        php: "8.4".into(),
+        url: None,
+        service: name.into(),
+        jaeger: Some(JaegerAddress {
+            host: name.into(),
+            http_port: 1,
+            https_port: None,
+        }),
+        addon: true,
+        tracing: true,
+        insights: true,
+    }
+}
+
+/// A request that started at this second.
+fn request(id: &str, second: u64) -> Analysis {
+    let trace = json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": [{
+        "traceId": id, "spanId": "1", "flags": 0x100, "name": "GET", "kind": 2,
+        "startTimeUnixNano": second * 1_000_000_000, "endTimeUnixNano": second * 1_000_000_000 + 1_000_000,
+    }] }] }] } });
+    let site = Site {
+        name: "shop".into(),
+        framework: Framework::Laravel,
+    };
+    Analysis::new(&Trace::from_json(trace.to_string().as_bytes()).unwrap(), &site)
+}
+
+/// With two projects, of which `shop` had the newest request.
+fn start() -> (Rc<RefCell<Mac>>, Following<Rc<RefCell<Mac>>>) {
+    let mac = Rc::new(RefCell::new(Mac {
+        projects: vec![project("blog"), project("shop"), project("wiki")],
+        newest: HashMap::from([("blog".into(), 10_000), ("shop".into(), 20_000)]),
+        jaeger: HashMap::from([
+            ("blog".into(), vec![request("b1", 10)]),
+            ("shop".into(), vec![request("s1", 15), request("s2", 20)]),
+        ]),
+        ..Default::default()
+    }));
+    (mac.clone(), Following::new(mac))
+}
+
+fn ids(snapshot: &Snapshot) -> Vec<&str> {
+    let requests = snapshot.requests.iter();
+    requests.map(|analysis| analysis.request.trace_id.as_str()).collect()
+}
+
+#[test]
+fn opens_the_project_with_the_newest_request() {
+    let (_, mut following) = start();
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!((snapshot.open.as_deref(), snapshot.problem), (Some("shop"), None));
+    assert_eq!(ids(&snapshot), ["s2", "s1"], "newest first");
+    let newest: Vec<_> = snapshot.projects.iter().map(|listed| listed.newest_ms).collect();
+    assert_eq!(newest, [Some(10_000), Some(20_000), None]);
+    assert!(!following.look(), "nothing new");
+}
+
+#[test]
+fn without_requests_a_project_that_can_be_measured_goes_first() {
+    let (mac, mut following) = start();
+    mac.borrow_mut().newest.clear();
+    mac.borrow_mut().projects[2].tracing = false;
+    mac.borrow_mut().jaeger.clear();
+    following.look();
+    assert_eq!(following.snapshot().open.as_deref(), Some("shop"));
+    assert_eq!(following.snapshot().problem, Some(Problem::NoRequests));
+}
+
+#[test]
+fn new_requests_come_first_and_a_grown_one_replaces_itself() {
+    let (mac, mut following) = start();
+    following.look();
+    let mut grown = request("s2", 20);
+    grown.totals.spans = 7;
+    let news = vec![request("s3", 30), grown, request("late", 18)];
+    mac.borrow_mut().jaeger.insert("shop".into(), news);
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!(ids(&snapshot), ["s3", "s2", "late", "s1"]);
+    assert_eq!(snapshot.requests[1].totals.spans, 7);
+    assert_eq!(snapshot.projects[1].newest_ms, Some(30_000));
+
+    let many = (0..150).map(|i| request(&format!("m{i}"), 100 + i)).collect();
+    mac.borrow_mut().jaeger.insert("shop".into(), many);
+    following.look();
+    assert_eq!(following.snapshot().requests.len(), MOST_REQUESTS);
+    assert_eq!(ids(&following.snapshot())[0], "m149");
+}
+
+#[test]
+fn a_project_keeps_its_requests_while_another_is_open() {
+    let (mac, mut following) = start();
+    following.look();
+    following.open("blog".into());
+    assert!(following.look());
+    assert_eq!(ids(&following.snapshot()), ["b1"]);
+    // Jaeger has lost the old ones by now.
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![request("s3", 30)]);
+    following.open("shop".into());
+    assert_eq!(ids(&following.snapshot()), ["s2", "s1"], "before Jaeger answers");
+    following.look();
+    assert_eq!(ids(&following.snapshot()), ["s3", "s2", "s1"]);
+}
+
+#[test]
+fn an_opened_project_is_told_about_even_without_requests() {
+    let (mac, mut following) = start();
+    mac.borrow_mut().jaeger.clear();
+    following.look();
+    following.open("wiki".into());
+    assert!(following.look());
+    assert_eq!(following.snapshot().open.as_deref(), Some("wiki"));
+    assert_eq!(following.snapshot().problem, Some(Problem::NoRequests));
+}
+
+#[test]
+fn says_what_is_in_the_way() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().docker_off = true;
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!((snapshot.open, snapshot.problem), (None, Some(Problem::DockerOff)));
+    assert!(snapshot.projects.is_empty() && snapshot.requests.is_empty());
+    mac.borrow_mut().docker_off = false;
+    mac.borrow_mut().projects.clear();
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, Some(Problem::NoProjects));
+    let mut old = project("old");
+    old.php = "7.4".into();
+    mac.borrow_mut().projects.push(old);
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, Some(Problem::PhpTooOld));
+}
+
+#[test]
+fn moves_on_when_the_open_project_stops() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().projects.remove(1);
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!((snapshot.open.as_deref(), ids(&snapshot)), (Some("blog"), vec!["b1"]));
+}
+
+#[test]
+fn asks_the_other_projects_now_and_then() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().asked.clear();
+    mac.borrow_mut().newest.insert("blog".into(), 40_000);
+    assert!(!following.look());
+    assert!(mac.borrow().asked.is_empty());
+    for known in &mut following.projects {
+        known.asked = known.asked.and_then(|asked| asked.checked_sub(PAUSE_OTHERS));
+    }
+    assert!(following.look());
+    assert_eq!(mac.borrow().asked, ["blog", "wiki"], "not the open one");
+    assert_eq!(following.snapshot().projects[0].newest_ms, Some(40_000));
+    assert_eq!(following.snapshot().open.as_deref(), Some("shop"), "it stays open");
+}
+
+#[test]
+fn of_several_projects_asked_for_the_last_one_opens() {
+    let (_, following) = start();
+    let (open, asked) = channel();
+    for name in ["blog", "wiki", "blog"] {
+        open.send(name.to_owned()).unwrap();
+    }
+    drop(open);
+    let told = RefCell::new(Vec::new());
+    follow(following, &asked, |snapshot| {
+        told.borrow_mut().push(snapshot.open.unwrap())
+    });
+    assert_eq!(told.into_inner(), ["shop", "blog"]);
+}

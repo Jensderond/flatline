@@ -54,6 +54,10 @@ impl<S: Socket> Read for Until<S> {
     }
 }
 
+/// Jaeger records the questions it gets as traces, in the store with those of the site, and so pushes these out. This
+/// header says that the question belongs to a trace that isn't recorded (the last two digits), so it isn't either.
+const NOT_RECORDED: &str = "traceparent: 00-00000000000000000000000000000001-0000000000000001-00";
+
 /// `time` is for the whole answer.
 pub(crate) fn get(mut socket: impl Socket, host: &str, path: &str, time: Duration) -> Result<Response> {
     if host
@@ -63,8 +67,9 @@ pub(crate) fn get(mut socket: impl Socket, host: &str, path: &str, time: Duratio
     {
         return Err(Error::new(ErrorKind::InvalidInput, "not a host and path"));
     }
-    let request =
-        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\n{NOT_RECORDED}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
     let end = Instant::now() + time;
     socket.limit(time)?;
     socket.write_all(request.as_bytes())?;
@@ -193,6 +198,26 @@ mod tests {
         });
         let answer = get(socket, "host", "/", Duration::from_secs(5)).unwrap();
         assert_eq!(answer.body.len(), 300_000);
+    }
+
+    #[test]
+    fn asks_without_being_recorded() {
+        let (socket, mut other) = UnixStream::pair().unwrap();
+        write!(other, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+        get(socket, "host", "/path", Duration::from_secs(5)).unwrap();
+        let mut request = String::new();
+        other.read_to_string(&mut request).unwrap();
+        let header = request
+            .lines()
+            .find_map(|line| line.strip_prefix("traceparent: "))
+            .unwrap();
+        let [version, trace, span, flags] = header.split('-').collect::<Vec<_>>()[..] else {
+            panic!("{header}")
+        };
+        assert_eq!((version, trace.len(), span.len(), flags), ("00", 32, 16, "00"));
+        // An ID of only zeros is invalid, and then the header is ignored.
+        assert!(trace.contains('1') && span.contains('1'));
+        assert!(request.ends_with("\r\n\r\n"));
     }
 
     #[test]

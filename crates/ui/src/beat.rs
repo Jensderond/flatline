@@ -1,0 +1,688 @@
+//! The heartbeat: how much starts at every moment of the request, drawn as an ECG.
+
+use std::sync::Arc;
+
+use flatline_core::{Analysis, Finding, Heartbeat, Kind, Layer, ListItem, Place, Range, texts};
+use rune::{El, Shape, TextStyle, Tx, col, el, text};
+
+use crate::names;
+use crate::state::State;
+use crate::tabs;
+use crate::theme::*;
+
+/// Room under the line for the time, and above it for the causes.
+const AXIS: f32 = 24.0;
+const HEAD: f32 = 44.0;
+const LINE: f32 = 1.7;
+
+// ---------------------------------------------------------------- from starts to a line
+
+/// Points on each side of a start that it adds to, and in which others count as a repeat of it.
+const REACH: f32 = 4.0;
+const NEAR: f32 = 26.0;
+
+/// The height of the line at every point of its width, from the bottom, and the height at rest.
+///
+/// One start is a small wave and a burst is a spike, on the scale of the busiest moment of the request. What repeats
+/// close by counts extra, so that an even loop beats as well. Work that only happens in development stays a ripple.
+/// After a spike the line dips, as on an ECG.
+fn pulse(beat: &Heartbeat, calm: bool, width: f32, height: f32) -> (Vec<f32>, f32) {
+    let points = width as usize;
+    let pieces = beat.starts.len().max(1) as f32;
+    let spread = |starts: &[u32], reach: f32| {
+        let mut sums = vec![0.0_f32; points];
+        for (i, starts) in starts.iter().enumerate().filter(|(_, starts)| **starts > 0) {
+            let at = (i as f32 + 0.5) / pieces * width;
+            let first = (at - reach).ceil().max(0.0) as usize;
+            let last = ((at + reach) as usize + 1).min(points);
+            for (x, sum) in sums.iter_mut().enumerate().take(last).skip(first) {
+                *sum += *starts as f32 * (1.0 - (x as f32 - at).abs() / reach).max(0.0);
+            }
+        }
+        sums
+    };
+    let near = spread(&beat.starts, NEAR);
+    let dev = spread(&beat.dev_starts, REACH);
+    let busy: Vec<f32> = spread(&beat.starts, REACH)
+        .iter()
+        .zip(near)
+        .map(|(starts, near)| starts * (1.0 + 0.4 * (near - 1.4).max(0.0)))
+        .collect();
+    let peak = busy.iter().copied().fold(2.2, f32::max);
+
+    let rest = (height * 0.13).max(13.0);
+    let top = height - rest - 4.0;
+    let wave = if calm { 2.0 } else { (height - rest) * 0.1 };
+    let line: Vec<f32> = busy
+        .iter()
+        .zip(dev)
+        .map(|(busy, dev)| match *busy {
+            busy if busy <= 1.05 => rest + (busy * wave).max(dev.min(1.0) * 2.0),
+            _ if calm => rest + 3.0,
+            busy => rest + wave + (top - wave) * ((busy - 1.05) / (peak - 1.05)).powf(0.62),
+        })
+        .collect();
+    let mut dipped = line.clone();
+    let low = rest + 5.0;
+    for x in (1..points).filter(|_| !calm) {
+        let spike = line[x.saturating_sub(9)..x].iter().any(|y| *y > rest + top * 0.25);
+        if line[x] <= low && line[x - 1] > low && spike {
+            for k in (0..5).take_while(|k| x + k < points && line[x + k] <= low) {
+                dipped[x + k] = rest - rest * 0.42 * (1.0 - (k as f32 - 1.5).abs() / 4.0);
+            }
+        }
+    }
+    (dipped, rest)
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// From where to where, in points.
+type Stretch = [f32; 2];
+
+/// Draws what is left of `until`.
+struct Pen {
+    shape: Shape,
+    until: f32,
+}
+
+impl Pen {
+    fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, ink: u32) {
+        let width = width.min(self.until - x);
+        if width > 0.0 {
+            self.shape = std::mem::take(&mut self.shape).rect([x, y, width, height], color(ink));
+        }
+    }
+
+    fn line(&mut self, points: &[[f32; 2]], stretch: Stretch, ink: u32) {
+        let points = part_of(points, [stretch[0], stretch[1].min(self.until)]);
+        if points.len() > 1 {
+            self.shape = std::mem::take(&mut self.shape).stroke(points, LINE, color(ink));
+        }
+    }
+
+    fn area(&mut self, points: &[[f32; 2]], stretch: Stretch, bottom: f32, ink: u32) {
+        let mut points = part_of(points, [stretch[0], stretch[1].min(self.until)]);
+        if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
+            && last[0] > first[0]
+        {
+            points.push([last[0], bottom]);
+            points.push([first[0], bottom]);
+            self.shape = std::mem::take(&mut self.shape).fill_crisp(points, color(ink));
+        }
+    }
+
+    fn dots(&mut self, [from, to]: Stretch, y: f32, ink: u32) {
+        let mut x = from + 3.0;
+        while x < to.min(self.until) {
+            let dot = [x - 1.35, y - 1.35, 2.7, 2.7];
+            self.shape = std::mem::take(&mut self.shape).rounded_rect(dot, 1.35, color(ink));
+            x += 6.0;
+        }
+    }
+
+    fn dashes(&mut self, [from, to]: Stretch, y: f32, ink: u32) {
+        let mut x = from + 4.0;
+        while x < to - 2.0 {
+            self.rect(x, y - LINE / 2.0, (to - 2.0 - x).min(9.0), LINE, ink);
+            x += 14.0;
+        }
+    }
+}
+
+/// The part of a line from left to right, cut exactly at both ends.
+fn part_of(points: &[[f32; 2]], [from, to]: Stretch) -> Vec<[f32; 2]> {
+    let mut part = Vec::new();
+    for pair in points.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if b[0] <= from || a[0] >= to {
+            continue;
+        }
+        let at = |x: f32| [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])];
+        if part.is_empty() {
+            part.push(at(a[0].max(from)));
+        }
+        part.push(at(b[0].min(to)));
+    }
+    part
+}
+
+/// Places in the chart for moments of the request.
+#[derive(Clone, Copy)]
+struct Scale {
+    total_ms: f64,
+    width: f32,
+}
+
+impl Scale {
+    fn x(&self, ms: f64) -> f32 {
+        (ms / self.total_ms) as f32 * self.width
+    }
+
+    /// Ranges with almost no room between them become one.
+    fn joined(&self, ranges: &[Range]) -> Vec<Stretch> {
+        let mut out: Vec<Stretch> = Vec::new();
+        for range in ranges {
+            let (from, to) = (self.x(range.start_ms), self.x(range.end_ms));
+            match out.last_mut() {
+                Some(last) if from - last[1] <= 7.0 => last[1] = last[1].max(to),
+                _ => out.push([from, to]),
+            }
+        }
+        out
+    }
+
+    /// Between two lines of the grid.
+    fn step(&self) -> f64 {
+        const STEPS: [f64; 23] = [
+            0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0,
+            10_000.0, 20_000.0, 50_000.0, 100_000.0, 200_000.0, 500_000.0,
+        ];
+        let wide = STEPS.into_iter().find(|step| self.x(*step) >= 76.0);
+        wide.unwrap_or(self.total_ms)
+    }
+
+    fn ticks(&self) -> impl Iterator<Item = f64> {
+        let (step, total) = (self.step(), self.total_ms);
+        (0..)
+            .map(move |i| f64::from(i) * step)
+            .take_while(move |ms| *ms < total)
+    }
+}
+
+/// Everything in the chart that isn't text.
+struct Picture {
+    analysis: Arc<Analysis>,
+    scale: Scale,
+    /// The selected finding, and the one under the pointer.
+    ranges: Vec<Range>,
+    peek: Vec<Range>,
+    brackets: Vec<Stretch>,
+    error: Option<f32>,
+}
+
+impl Picture {
+    /// `drawn` is the part of the line that is there, from 0 to 1.
+    fn draw(&self, height: f32, drawn: f32) -> Shape {
+        let (scale, beat) = (self.scale, &self.analysis.heartbeat);
+        let (width, base) = (scale.width, height - AXIS);
+        let mut pen = Pen {
+            shape: Shape::new(),
+            until: width * drawn,
+        };
+        for range in &self.ranges {
+            let [x, w] = marked(scale, range);
+            pen.rect(x, HEAD - 5.0, w, base - HEAD + 5.0, WASH);
+        }
+        let until = std::mem::replace(&mut pen.until, width);
+        for ms in scale.ticks().skip(1) {
+            pen.rect(scale.x(ms).round(), HEAD, 1.0, base - HEAD, HAIR);
+        }
+        pen.rect(0.0, base, width, 1.0, HAIR);
+        pen.until = until;
+
+        let partial = self.analysis.request.partial;
+        let calm = !self.analysis.findings.iter().any(|finding| !finding.dev);
+        let (line, rest) = pulse(beat, calm, width, base - HEAD);
+        let mut line: Vec<[f32; 2]> = (0..).zip(line).map(|(x, y)| [x as f32, base - y]).collect();
+        line.extend(line.last().map(|last| [width, last[1]]));
+        let stretches = |ranges: &[Range]| -> Vec<Stretch> {
+            let points = ranges
+                .iter()
+                .map(|range| [scale.x(range.start_ms), scale.x(range.end_ms)]);
+            points.collect()
+        };
+        let gaps = stretches(&beat.gaps);
+        let waits: Vec<Stretch> = stretches(&beat.waits)
+            .into_iter()
+            .filter(|[from, to]| to - from > 14.0)
+            .map(|[from, to]| [from + 6.0, to])
+            .collect();
+        let solid = without(width, gaps.iter().chain(&waits).copied().collect());
+        let trace = |pen: &mut Pen, [from, to]: Stretch, ink: u32| {
+            for [start, end] in &solid {
+                pen.line(&line, [start.max(from), end.min(to)], ink);
+            }
+            let clip = |stretches: &[Stretch]| -> Vec<Stretch> {
+                let within = stretches.iter().filter(|[start, end]| *start < to && *end > from);
+                within.copied().collect()
+            };
+            for gap in clip(&gaps) {
+                pen.dots([gap[0].max(from), gap[1].min(to)], base - rest, ink);
+            }
+            for wait in clip(&waits) {
+                pen.dashes([wait[0], wait[1].min(to)], base - rest, ink);
+            }
+        };
+
+        let (ink, dim) = if partial { (SECOND, SECOND_DIM) } else { (ACCENT, DIM) };
+        let whole = [0.0, width];
+        pen.area(&line, whole, base, PANEL);
+        trace(&mut pen, whole, if self.ranges.is_empty() { ink } else { dim });
+        for range in &self.ranges {
+            let [x, w] = marked(scale, range);
+            pen.area(&line, [x, x + w], base, UNDER);
+            trace(&mut pen, [x, x + w], ink);
+        }
+
+        for [from, to] in &self.brackets {
+            let (x, w) = (from.round(), ((to - from).round() - 2.0).max(6.0));
+            pen.rect(x, HEAD - 6.0, w, 1.0, SECOND);
+            pen.rect(x, HEAD - 6.0, 1.0, 5.0, SECOND);
+            pen.rect(x + w - 1.0, HEAD - 6.0, 1.0, 5.0, SECOND);
+        }
+        for (ranges, ink) in [(&self.ranges, ACCENT), (&self.peek, SECOND)] {
+            for [from, to] in scale.joined(ranges) {
+                pen.rect(from - 1.0, HEAD - 6.0, (to - from - 1.0).max(4.0), 2.0, ink);
+            }
+        }
+        if let Some(x) = self.error {
+            pen.rect(x, HEAD - 6.0, 2.0, base - HEAD + 6.0, ACCENT);
+        }
+        if drawn < 1.0 {
+            let x = pen.until;
+            pen.until = width;
+            pen.rect(x, HEAD - 6.0, 1.0, base - HEAD + 6.0, ACCENT);
+        }
+        pen.shape
+    }
+}
+
+/// The left edge and width of a selected range, wide enough to see.
+fn marked(scale: Scale, range: &Range) -> [f32; 2] {
+    let (from, to) = (scale.x(range.start_ms), scale.x(range.end_ms));
+    [from - 1.5, (to - from + 3.0).max(5.0)]
+}
+
+/// What is left of the width without these stretches.
+fn without(width: f32, mut holes: Vec<Stretch>) -> Vec<Stretch> {
+    holes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut left = Vec::new();
+    let mut at = 0.0_f32;
+    for [from, to] in holes {
+        if from > at {
+            left.push([at, from]);
+        }
+        at = at.max(to);
+    }
+    left.push([at, width]);
+    left
+}
+
+// ---------------------------------------------------------------- the causes above the line
+
+struct Cause {
+    selected: bool,
+    cost_ms: f64,
+    value: String,
+    name: String,
+    places: Vec<Stretch>,
+    /// Where its text stands and how wide it is. Without room only the bracket is left.
+    text: Option<[f32; 2]>,
+}
+
+impl Cause {
+    fn from(&self) -> f32 {
+        self.places[0][0]
+    }
+
+    fn to(&self) -> f32 {
+        self.places[self.places.len() - 1][1]
+    }
+}
+
+/// At most this many causes, from this share of the request on, that happen in at most this many places.
+const CAUSES: usize = 5;
+const CAUSE_SHARE: f64 = 0.05;
+const CAUSE_PLACES: usize = 3;
+
+const LABEL: TextStyle = figures(12.5, 15.0, 400.0);
+const LABEL_ON: TextStyle = figures(12.5, 15.0, 500.0);
+const LABEL_COST: TextStyle = figures(12.5, 15.0, 700.0);
+
+fn width_of(words: &str, style: TextStyle) -> f32 {
+    rune::text::measure(words, &[], style, None).0
+}
+
+/// The few causes that cost most, and always the selected finding.
+fn causes(analysis: &Analysis, selected: Option<&Finding>, scale: Scale, taken: Option<Stretch>) -> Vec<Cause> {
+    let mut all = Vec::new();
+    let mut groups = Vec::new();
+    for finding in &analysis.findings {
+        let on = selected.is_some_and(|selected| selected.id == finding.id);
+        let index = analysis.findings.iter().position(|other| std::ptr::eq(other, finding));
+        let group = analysis
+            .groups
+            .iter()
+            .find(|group| index.is_some_and(|index| group.findings.contains(&index)));
+        if finding.kind == Kind::Error || (finding.dev && !on) {
+            continue;
+        }
+        let (cost_ms, share, ranges, on) = match group {
+            Some(group) if groups.contains(&&group.template) => continue,
+            Some(group) => {
+                groups.push(&group.template);
+                let on = selected.is_some_and(|selected| {
+                    let mut members = group.findings.iter().map(|i| &analysis.findings[*i].id);
+                    members.any(|id| *id == selected.id)
+                });
+                (group.cost_ms, group.share, &group.ranges, on)
+            }
+            None => (finding.cost_ms, finding.share, &finding.ranges, on),
+        };
+        let places = scale.joined(ranges);
+        if places.is_empty() || (!on && (share < CAUSE_SHARE || places.len() > CAUSE_PLACES)) {
+            continue;
+        }
+        let (value, name) = match group {
+            Some(group) => (texts::time(cost_ms), names::shorter(&group.template).to_owned()),
+            None => label_of(analysis, finding),
+        };
+        all.push(Cause {
+            selected: on,
+            cost_ms,
+            value,
+            name,
+            places,
+            text: None,
+        });
+    }
+    all.sort_by(|a, b| b.selected.cmp(&a.selected).then(b.cost_ms.total_cmp(&a.cost_ms)));
+    all.truncate(CAUSES);
+    place(all, scale.width, taken)
+}
+
+/// Its cost and what to call it.
+fn label_of(analysis: &Analysis, finding: &Finding) -> (String, String) {
+    let cost = texts::time(finding.cost_ms);
+    let name = match (finding.kind, &finding.place) {
+        (Kind::SlowTemplate, Place::Template { name, .. }) => {
+            // Much of the stretch can be the work of others.
+            let spans = finding.spans.iter().map(|i| analysis.tree.spans[*i as usize].ms);
+            let stretch: f64 = spans.sum();
+            if stretch > finding.cost_ms * 1.5 {
+                let name = format!("{}, in {}", names::shorter(name), texts::time(stretch));
+                return (format!("{cost} of its own"), name);
+            }
+            names::shorter(name)
+        }
+        (Kind::TemplateRenderedOften | Kind::ManyFileLookups, Place::Template { name, .. }) => names::shorter(name),
+        (Kind::SlowHttpCall | Kind::FailedHttpCall, _) if !finding.dev => &finding.subject,
+        (Kind::UnexplainedPhpTime, _) => "not measured",
+        (kind, _) => kind.label(),
+    };
+    (cost, name.to_owned())
+}
+
+/// Finds room for the texts. The selected one goes first, then by cost.
+fn place(all: Vec<Cause>, width: f32, taken: Option<Stretch>) -> Vec<Cause> {
+    let starts: Vec<f32> = all.iter().map(Cause::from).collect();
+    let mut taken: Vec<Stretch> = taken.into_iter().collect();
+    let mut placed: Vec<Cause> = Vec::new();
+    for (i, mut cause) in all.into_iter().enumerate() {
+        let (from, to) = (cause.from(), cause.to());
+        let covered = placed
+            .iter()
+            .any(|other| from < other.to() - 2.0 && to > other.from() + 2.0);
+        if covered && !cause.selected {
+            continue;
+        }
+        let value = width_of(&cause.value, LABEL_COST) + 3.0;
+        let full = value.max(width_of(&cause.name, LABEL_ON)) + 4.0;
+        let next_text = taken
+            .iter()
+            .filter(|text| text[0] >= from - 1.0)
+            .map(|text| text[0] - 8.0);
+        let next_cause = starts
+            .iter()
+            .enumerate()
+            .filter(|(j, start)| !cause.selected && *j != i && **start > from + 4.0)
+            .map(|(_, start)| start - 5.0);
+        let right = next_text.chain(next_cause).fold(width - 4.0, f32::min);
+        let mut x = from.max(6.0);
+        if !cause.selected && right - x < full * 0.75 {
+            cause.name.clear();
+        }
+        if cause.selected && right - x < full {
+            let wanted = x.min(right - full);
+            let before = taken.iter().map(|text| text[1] + 8.0).filter(|end| *end <= x);
+            x = before.fold(wanted, f32::max).max(6.0);
+        }
+        let room = right - x;
+        let needed = if cause.name.is_empty() { value + 4.0 } else { full };
+        let hit = taken.iter().any(|text| x < text[1] && x + full.min(room) > text[0]);
+        if room >= value.max(34.0) && !hit {
+            let width = needed.min(room);
+            taken.push([x, x + width]);
+            cause.text = Some([x, width]);
+        }
+        placed.push(cause);
+    }
+    placed
+}
+
+// ---------------------------------------------------------------- the pointer
+
+/// The findings at this moment, in the order of the list.
+pub(crate) fn findings_at(analysis: &Analysis, ms: f64, slack: f64) -> Vec<&Finding> {
+    let covers = |finding: &Finding| {
+        let mut ranges = finding.ranges.iter();
+        ranges.any(|range| ms >= range.start_ms - slack && ms <= range.end_ms + slack)
+    };
+    let findings = analysis.list().into_iter().filter_map(|item| match item {
+        ListItem::Finding(finding) if covers(finding) => Some(finding),
+        _ => None,
+    });
+    findings.collect()
+}
+
+/// What ran at this moment: the innermost work, and the template it is in.
+fn running(analysis: &Analysis, ms: f64) -> (Option<&str>, Option<&str>) {
+    let tree = &analysis.tree;
+    let (mut inner, mut template) = (None, None);
+    let mut candidates = 0..tree.tops().len() as u32;
+    while let Some(i) = candidates.clone().find(|i| {
+        let span = &tree.spans[*i as usize];
+        span.start_ms <= ms && ms <= span.start_ms + span.ms
+    }) {
+        if let Some(work) = inner.take()
+            && is_template(analysis, work)
+        {
+            template = Some(work);
+        }
+        let span = &tree.spans[i as usize];
+        inner = Some(span.work as usize);
+        candidates = span.first_child..span.first_child + span.children;
+    }
+    let work = |i: usize| &tree.works[i];
+    (
+        inner.map(|i| match work(i).layer {
+            Layer::Templates => names::short(&work(i).detail),
+            _ => work(i).label.as_str(),
+        }),
+        template.map(|i| work(i).detail.as_str()),
+    )
+}
+
+fn is_template(analysis: &Analysis, work: usize) -> bool {
+    analysis.tree.works[work].layer == Layer::Templates
+}
+
+/// Three points around the pointer count too.
+fn slack(scale: Scale) -> f64 {
+    scale.total_ms / f64::from(scale.width) * 3.0
+}
+
+/// The line under the pointer and what happened there, over everything else in the window.
+pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
+    let [x, y] = state.pointer.filter(|_| state.follow.drawn() == 1.0)?;
+    let analysis = state.analysis()?;
+    let scale = Scale {
+        total_ms: analysis.totals.duration_ms,
+        width: layout.right,
+    };
+    let ms = f64::from(x / scale.width) * scale.total_ms;
+    let left = layout.side + layout.left;
+    let hair = el()
+        .key("beat-hair")
+        .absolute(left + x, BAR)
+        .size(1.0, layout.band - 1.0 - AXIS)
+        .fill(color(SECOND).alpha(0.75));
+
+    let plain = |words: String| (words, ui(13.5, 17.0, 400.0), INK);
+    let mut lines = vec![(texts::time(ms), figures(13.5, 17.0, 700.0), INK)];
+    let unmeasured = analysis.heartbeat.gaps.iter();
+    let (inner, template) = running(analysis, ms);
+    if unmeasured.into_iter().any(|gap| gap.start_ms <= ms && ms <= gap.end_ms) {
+        lines.push(plain("nothing measured".to_owned()));
+    } else if let Some(inner) = inner {
+        lines.push((inner.to_owned(), mono(11.5, 17.0, 400.0), INK));
+    } else {
+        lines.push(plain("PHP, outside templates".to_owned()));
+    }
+    lines.extend(template.map(|name| (format!("in {name}"), mono(11.5, 17.0, 400.0), SOFT_ON)));
+    for finding in findings_at(analysis, ms, slack(scale)).into_iter().take(3) {
+        lines.push(plain(match finding.kind {
+            Kind::Error => finding.kind.label().to_owned(),
+            kind => format!("{}, {}", kind.label(), texts::time(finding.cost_ms)),
+        }));
+    }
+
+    let widest = lines.iter().map(|(words, style, _)| width_of(words, *style));
+    let width = (widest.fold(0.0, f32::max).ceil() + 20.0).min(380.0);
+    let height = lines.len() as f32 * 17.0 + 14.0;
+    let beside = left + x + 16.0;
+    let tip_x = if beside + width > layout.width - 6.0 {
+        left + x - 16.0 - width
+    } else {
+        beside
+    };
+    let tip_y = (BAR + y - 10.0).clamp(6.0, layout.height - height - 6.0);
+    let lines = lines
+        .into_iter()
+        .map(|(words, style, ink)| text(words).font(style).color(color(ink)).truncate());
+    let tip = col()
+        .key("beat-tip")
+        .absolute(tip_x, tip_y)
+        .size(width, height)
+        .px(10.0)
+        .py(7.0)
+        .radius(7.0)
+        .fill(color(TIP))
+        .border(1.0, color(EDGE))
+        .children(lines);
+    Some([hair, tip])
+}
+
+// ---------------------------------------------------------------- the chart
+
+/// `0`, `0.2 ms`, `250 ms`, `1.25 s`.
+fn tick(ms: f64) -> String {
+    let rounded = |value: f64| (value * 100.0).round() / 100.0;
+    match ms {
+        0.0 => "0".to_owned(),
+        ms if ms >= 999.5 => format!("{} s", rounded(ms / 1000.0)),
+        ms => format!("{} ms", rounded(ms)),
+    }
+}
+
+const WHAT_IT_IS: &str = "The higher the line, the more queries, templates and calls start around that moment. \
+Dashes: PHP waits for one query or call. Dots: nothing was measured.";
+
+pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
+    let (width, height) = (layout.right, layout.band - 1.0);
+    let scale = Scale {
+        total_ms: analysis.totals.duration_ms,
+        width,
+    };
+    let drawn = state.follow.drawn();
+    let selected = state.finding();
+    let wrong = analysis.findings.iter().find(|finding| finding.kind == Kind::Error);
+    let error = wrong.and_then(|finding| Some(scale.x(finding.ranges.first()?.end_ms)));
+    let tile = error.map(|x| (x - 21.0).clamp(4.0, width - 46.0));
+    let causes = causes(analysis, selected, scale, tile.map(|x| [x - 6.0, x + 48.0]));
+    let peek = state.peek.as_ref().filter(|id| selected.is_none_or(|on| on.id != **id));
+    let peek = peek.and_then(|id| analysis.findings.iter().find(|finding| finding.id == *id));
+    let picture = Picture {
+        analysis: analysis.clone(),
+        scale,
+        ranges: tabs::marked(state, analysis),
+        peek: peek.map(|finding| finding.ranges.clone()).unwrap_or_default(),
+        brackets: causes
+            .iter()
+            .filter(|cause| !cause.selected)
+            .flat_map(|cause| cause.places.clone())
+            .collect(),
+        error: error.map(|x| (x - 1.0).min(width - 3.0)),
+    };
+
+    let mut chart = el()
+        .key("beat")
+        .role("image")
+        .label("Heartbeat")
+        .size(width, height)
+        .shape(picture.draw(height, drawn))
+        .on_pointer_move_local(|state: &mut State, at, tx: &mut Tx| {
+            state.pointer = Some([at.x, at.y]);
+            tx.instant();
+        })
+        .on_hover_change(|state: &mut State, inside, tx: &mut Tx| {
+            if !inside {
+                state.pointer = None;
+                tx.instant();
+            }
+        })
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            if let Some([x, _]) = state.pointer {
+                state.select_finding_at(f64::from(x / scale.width) * scale.total_ms, slack(scale));
+                if let Some(id) = state.finding().map(|finding| finding.id.clone()) {
+                    tx.scroll_into_view_in("findings", id);
+                }
+            }
+            tx.instant();
+        });
+    let small = |words: String, ink: u32| text(words).font(figures(12.5, 16.0, 400.0)).color(color(ink));
+    for ms in scale.ticks() {
+        let words = tick(ms);
+        let x = scale.x(ms).round() + 6.0;
+        if x + width_of(&words, LABEL_ON) < width {
+            chart = chart.child(small(words, SOFT).absolute(x, layout.band - 21.0));
+        }
+    }
+    if drawn < 1.0 {
+        return chart;
+    }
+
+    let first = causes.iter().filter_map(|cause| cause.text).map(|text| text[0]);
+    if first.chain(tile).all(|x| x >= 74.0) {
+        chart = chart.child(small("Heartbeat".to_owned(), SOFT).absolute(8.0, 6.0).help(WHAT_IT_IS));
+    }
+    if let Some(x) = tile {
+        chart = chart.child(crate::controls::tile("Error", ui(11.0, 16.0, 700.0), 6.0).absolute(x.round(), 5.0));
+    }
+    for cause in &causes {
+        let Some([x, width]) = cause.text else { continue };
+        let (ink, style) = if cause.selected {
+            (INK, LABEL_ON)
+        } else {
+            (SECOND, LABEL)
+        };
+        let line = |words: &str, style| text(words).font(style).color(color(ink)).w_full().truncate();
+        let label = col()
+            .absolute(x.round(), 4.0)
+            .w(width.ceil())
+            .child(line(&cause.value, LABEL_COST))
+            .child(line(&cause.name, style));
+        chart = chart.child(label);
+    }
+    let rest = ((height - AXIS - HEAD) * 0.13).max(13.0);
+    for wait in &analysis.heartbeat.waits {
+        let (from, to) = (scale.x(wait.start_ms) + 6.0, scale.x(wait.end_ms));
+        if to - from > 62.0 {
+            let words = text("waiting").font(figures(12.0, 16.0, 400.0)).color(color(SECOND));
+            let x = (from + (to - from) / 2.0 - 21.0).round();
+            chart = chart.child(words.absolute(x, layout.band - AXIS - rest - 21.0));
+        }
+    }
+    chart
+}

@@ -1,0 +1,64 @@
+//! Along the top of the window: the request on screen and what can be done with it.
+
+use rune::{Cx, El, el, row, spacer, text};
+
+use crate::controls::{Look, edge_below, icons, later, tile};
+use crate::state::State;
+use crate::theme::*;
+use crate::{compare, follow, names, side, trace};
+
+pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
+    let gap = layout.pick(6.0, 8.0);
+    let mut bar = row()
+        .key("toolbar")
+        .window_drag()
+        .h(BAR)
+        .pb(1.0)
+        .gap(gap)
+        .items_center()
+        .pr(layout.pick(10.0, 12.0));
+    if layout.docked() {
+        bar = bar.pl(20.0);
+    } else {
+        // Without the window's own buttons, as in full screen, there is nothing to stay clear of.
+        let lights = cx.titlebar_inset();
+        let beside_lights = if lights > 0.0 { lights + 4.0 } else { 14.0 };
+        bar = bar
+            .pl(beside_lights)
+            .child(side::side_button("Show the requests"))
+            .child(side::project_button(state, layout, true))
+            .child(el().w(4.0));
+    }
+    let Some(analysis) = state.analysis() else {
+        return bar.child(spacer()).child(follow::status(state)).child(edge_below(HAIR));
+    };
+    let request = &analysis.request;
+    let soft = |words: String| text(words).font(BODY).color(color(SOFT));
+    let status = match request.status {
+        Some(status) if status >= 400 => Some(tile(&status.to_string(), ui(14.0, 18.0, 700.0), 6.0)),
+        Some(status) => Some(soft(status.to_string())),
+        None => None,
+    };
+    let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
+    cx.wake_at_unix(next);
+    let path = text(request.path.clone())
+        .font(mono(14.0, 18.0, 600.0))
+        .color(color(INK))
+        .truncate_middle()
+        .help_when_truncated(&request.path);
+    let title = row()
+        .gap(9.0)
+        .items_center()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(soft(request.method.clone()))
+        .child(path)
+        .children(status.filter(|_| !request.partial))
+        .child(soft(age));
+    bar.child(title)
+        .child(follow::status(state))
+        .child(compare::pin_button(state, layout))
+        .child(trace::jaeger_button(state, layout))
+        .child(later("keys", Some(&icons::HELP), "", "Keyboard shortcuts", Look::Plain))
+        .child(edge_below(HAIR))
+}

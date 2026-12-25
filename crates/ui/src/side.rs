@@ -1,0 +1,310 @@
+//! The requests of a project, with the project itself above them.
+
+use flatline_core::{Analysis, Problem, Project, texts};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, row, spacer, text, text_input};
+
+use crate::controls::{Look, button, edge_right, icons, keycap, tile};
+use crate::names;
+use crate::state::{Pane, State};
+use crate::theme::*;
+
+pub fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
+    let width = if layout.docked() { layout.side } else { DRAWER };
+    let line = if layout.docked() { HAIR } else { GRID };
+    let mut side = col()
+        .key("side")
+        .role("complementary")
+        .label("Requests")
+        .w(width)
+        .h_full()
+        .fill(color(SIDE))
+        .pr(1.0)
+        .child(
+            row()
+                .window_drag()
+                .h(BAR)
+                .items_center()
+                .pr(10.0)
+                .child(spacer())
+                .child(side_button("Hide the requests")),
+        )
+        .child(row().px(10.0).child(project_button(state, layout, false)));
+    if !state.snapshot.requests.is_empty() {
+        side = side.child(filter(state)).child(requests(state, layout, width, cx));
+    } else if state.snapshot.project().is_some() {
+        let words = text("No requests").font(BODY).color(color(SOFT));
+        side = side.child(words.px(12.0).py(10.0));
+    }
+    side.child(edge_right(line))
+}
+
+pub fn side_button(help: &'static str) -> El {
+    button("side-button", Some(&icons::SIDE), "", help, Look::Plain, |state, _| {
+        state.toggle_side();
+    })
+    .help_keys(["B"])
+}
+
+/// `small`: in the toolbar, when the requests aren't beside it.
+pub fn project_button(state: &State, layout: &Layout, small: bool) -> El {
+    let shape = row().items_center().gap(8.0);
+    let shape = if small {
+        shape.h(28.0).pl(10.0).pr(8.0).radius(6.0).max_w(170.0).shrink()
+    } else {
+        shape.h(40.0).px(10.0).radius(8.0).grow(1.0)
+    };
+    let shape = shape.fill(color(CONTROL)).key("project");
+    let Some(project) = state.snapshot.project() else {
+        return shape.child(text("No project").font(ui(13.0, 18.0, 400.0)).color(color(SOFT)));
+    };
+    let name = if small { BOLD } else { ui(15.0, 18.0, 700.0) };
+    let kind = kind_of(project);
+    let width = |words: &str, style| rune::text::measure(words, &[], style, None).0;
+    let room = if layout.docked() { layout.side } else { DRAWER } - 74.0;
+    let kind_style = ui(13.0, 18.0, 400.0);
+    let fits = !small && width(&project.name, name) + width(&kind, kind_style) < room;
+    shape
+        .role("button")
+        .label("Switch project")
+        .help("Switch project")
+        .help_keys(["S"])
+        .focusable(true)
+        .border(1.0, color(GRID))
+        .hover_fill(color(CONTROL_HOVER))
+        .press_fill(color(SELECTED))
+        .on_press(|state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            state.toggle_menu();
+        })
+        .child(text(project.name.clone()).font(name).color(color(INK)).truncate())
+        .children(fits.then(|| text(kind).font(kind_style).color(color(SOFT))))
+        .children((!small).then(spacer))
+        .child(rune::icon(&icons::DOWN, 16.0).color(color(INK)))
+}
+
+fn kind_of(project: &Project) -> String {
+    project.site().framework.name().to_owned()
+}
+
+/// The running projects, under the button that shows the open one.
+pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
+    let marked = state.menu.as_ref()?;
+    let now = cx.unix_ms();
+    let items = state.snapshot.projects.iter().map(|listed| {
+        let project = &listed.project;
+        let on = *marked == project.name;
+        let (hovered, pressed) = (project.name.clone(), project.name.clone());
+        let soft = color(if on { SOFT_ON } else { SOFT });
+        let news = match (project.problem(), listed.newest_ms) {
+            (Some(Problem::NoAddon), _) => "no add-on".to_owned(),
+            (Some(Problem::PhpTooOld), _) => format!("PHP {}", project.php),
+            (Some(Problem::JaegerOff), _) => "Jaeger is off".to_owned(),
+            (Some(Problem::TracingOff), _) => "tracing is off".to_owned(),
+            (_, None) => "no requests yet".to_owned(),
+            (_, Some(newest)) => {
+                let (age, next) = names::age(newest, now);
+                cx.wake_at_unix(next);
+                format!("newest {age}")
+            }
+        };
+        let item = row()
+            .key(format!("project-{}", project.name))
+            .role("menuitem")
+            .label(&project.name)
+            .h(34.0)
+            .px(9.0)
+            .gap(10.0)
+            .items_center()
+            .radius(5.0)
+            .on_hover(move |state: &mut State| state.menu = Some(hovered.clone()))
+            .on_press(move |state: &mut State, tx: &mut Tx| {
+                tx.instant();
+                state.open_project(&pressed);
+            })
+            .child(text(project.name.clone()).font(BOLD).color(color(INK)).truncate())
+            .child(text(kind_of(project)).font(BODY).color(soft))
+            .child(spacer())
+            .child(text(news).font(BODY).color(soft).pl(16.0));
+        if on { item.fill(color(SELECTED)) } else { item }
+    });
+    let menu = col()
+        .key("menu")
+        .role("menu")
+        .label("Projects")
+        .anchored_fit("project", rune::Side::Bottom, rune::Align::Start, 5.0)
+        .anchored_margin(6.0)
+        .min_w(380.0)
+        .padding(6.0)
+        .radius(9.0)
+        .fill(color(CONTROL))
+        .border(1.0, color(EDGE))
+        .children(items);
+    Some(menu)
+}
+
+fn filter(state: &State) -> El {
+    let style = BODY;
+    let input = text_input(&state.filter, style)
+        .key("filter")
+        .label("Filter by path")
+        .placeholder("Filter by path", color(SOFT))
+        .color(color(INK))
+        .caret_color(color(ACCENT))
+        .selection_color(color(GRID))
+        .single_line()
+        .no_focus_ring()
+        .grow(1.0)
+        .min_w(0.0)
+        .on_edit(|state: &mut State| &mut state.filter)
+        .on_focus_change(|state: &mut State, focused, _: &mut Tx| {
+            if focused {
+                state.pane = Pane::Requests;
+            }
+        })
+        .on_input_key(|state: &mut State, event, tx: &mut Tx| state.key_in_filter(&event.key, tx));
+    let end = if state.filter.text.is_empty() {
+        keycap("/")
+    } else {
+        let clear = |state: &mut State, tx: &mut Tx| {
+            state.filter = rune::TextEdit::new("");
+            tx.focus("filter", false);
+        };
+        button("clear", Some(&icons::CLOSE), "", "Clear the filter", Look::Plain, clear)
+            .size(20.0, 20.0)
+            .help_keys(["Esc"])
+    };
+    row()
+        .key("field")
+        .h(28.0)
+        .mx(10.0)
+        .mt(10.0)
+        .mb(8.0)
+        .pl(8.0)
+        .pr(5.0)
+        .gap(7.0)
+        .items_center()
+        .radius(6.0)
+        .fill(color(GROUND))
+        .border(1.0, color(HAIR))
+        .focus_within_ring(1.5, -1.5, color(SECOND))
+        .child(rune::icon(&icons::FIND, 16.0).color(color(SOFT)))
+        .child(input)
+        .child(end)
+}
+
+fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
+    let durations = state.snapshot.requests.iter().map(|a| a.totals.duration_ms);
+    let slowest = durations.fold(1.0, f64::max);
+    let rows: Vec<El> = state
+        .listed()
+        .map(|analysis| request(state, analysis, slowest, layout, width, cx))
+        .collect();
+    let list = col()
+        .key("requests")
+        .role("listbox")
+        .label("Requests, newest first")
+        .grow(1.0)
+        .min_h(0.0)
+        .px(8.0)
+        .pb(8.0)
+        .gap(1.0)
+        .scroll(ScrollSpec::default())
+        .scroll_margin(8.0);
+    if rows.is_empty() {
+        let words = format!("No request has “{}” in its path.", state.filter.text.trim());
+        return list.child(text(words).font(BODY).color(color(SOFT)).wrap().px(4.0).py(10.0));
+    }
+    list.children(rows)
+}
+
+fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
+    let (request, totals) = (&analysis.request, &analysis.totals);
+    let on = state
+        .analysis()
+        .is_some_and(|open| open.request.trace_id == request.trace_id);
+    let active = on && state.pane == Pane::Requests;
+    let soft = color(if active { SOFT_ON } else { SOFT });
+    let roomy = !layout.docked() || layout.size >= Size::Large;
+    let meta = figures(if roomy { 12.0 } else { 11.5 }, 18.0, 400.0);
+    let small = |words: String| text(words).font(meta).color(soft);
+
+    let time = texts::time(totals.duration_ms);
+    let time_style = figures(14.0, 18.0, 700.0);
+    let path_style = mono(12.5, 18.0, 400.0);
+    let room = width - 55.0 - rune::text::measure(&time, &[], ui(14.0, 18.0, 700.0), None).0;
+    let path = names::middle(&request.path, |path| {
+        rune::text::measure(path, &[], path_style, None).0 <= room
+    });
+    let cut = path != request.path;
+    let path = text(path).font(path_style).color(color(INK));
+    let path = if cut { path.help(&request.path) } else { path };
+    let status = match request.status {
+        _ if request.partial => small("…".to_owned()),
+        Some(status) if status >= 400 => tile(&status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
+        Some(status) => small(status.to_string()),
+        None => el(),
+    };
+    let queries = match totals.queries {
+        1 => "1 query".to_owned(),
+        n => format!("{} queries", texts::count(n)),
+    };
+    let findings = match analysis.findings.iter().filter(|finding| !finding.dev).count() {
+        _ if request.partial => "coming in".to_owned(),
+        0 => "no findings".to_owned(),
+        1 => "1 finding".to_owned(),
+        n => format!("{n} findings"),
+    };
+    let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
+    cx.wake_at_unix(next);
+    let age = age.trim_end_matches(" ago").trim_start_matches("just ").to_owned();
+
+    let id = request.trace_id.clone();
+    let part = (totals.duration_ms / slowest) as f32;
+    let row_ = col()
+        .key(id.clone())
+        .role("option")
+        .label(format!("{} {}", request.method, request.path))
+        .a11y_selected(on)
+        .h(52.0)
+        .px(10.0)
+        .pt(7.0)
+        .radius(7.0)
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            state.select_request(&id, tx);
+            if state.window.small.get() {
+                state.go_to_main();
+            }
+        })
+        .child(
+            row().h(18.0).gap(8.0).items_center().child(path).child(spacer()).child(
+                text(time)
+                    .font(time_style)
+                    .color(color(if request.partial { SECOND } else { INK })),
+            ),
+        )
+        .child(
+            row()
+                .h(18.0)
+                .mt(1.0)
+                .gap(if roomy { 8.0 } else { 6.0 })
+                .items_center()
+                .child(small(request.method.clone()))
+                .child(status)
+                .child(small(queries))
+                .child(small(findings))
+                .child(spacer())
+                .child(small(age)),
+        )
+        .child(
+            el().absolute(10.0, 45.0)
+                .size(((width - 37.0) * part).max(2.0), 2.0)
+                .radius(1.0)
+                .fill(color(if on { ACCENT } else { DIM })),
+        );
+    match (on, active) {
+        (_, true) => row_.fill(color(SELECTED)),
+        (true, _) => row_.fill(color(QUIET)),
+        _ => row_.hover_fill(color(SIDE_ROW_HOVER)),
+    }
+}
