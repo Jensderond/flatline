@@ -345,7 +345,7 @@ fn label(on: bool, words: &str) -> El {
         .gap(7.0)
         .items_center()
         .child(dot)
-        .child(text(words).font(BODY).color(color(SOFT)).a11y_hidden())
+        .child(text(words).font(BODY).color(color(SOFT)))
 }
 
 #[cfg(test)]

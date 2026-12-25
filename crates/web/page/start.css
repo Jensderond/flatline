@@ -1,7 +1,7 @@
 /* Only for before Flatline draws, and for when it can't. The rest is drawn by Rust. */
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; background: #0f0506 }
 #start { padding: 40px; max-width: 640px; color: #ad7f7c; font: 16px/22px system-ui, sans-serif }
-#start:empty { display: none }
+#start:empty { padding: 0; outline: 0 }
 #start h1 { margin: 0 0 6px; color: #f0d9d4; font-size: 30px; line-height: 32px }
 #start p { margin: 0 0 10px }
 #start code { color: #f0d9d4; font-family: ui-monospace, monospace; font-size: 13px }

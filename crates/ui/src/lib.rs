@@ -43,7 +43,10 @@ pub fn app(source: impl Source + 'static) -> App<State> {
 /// The same in a browser, on a page with this address.
 pub fn app_at(url: &str, source: impl Source + 'static) -> App<State> {
     let url = url.to_owned();
-    with(move || State::at(&url, source)).on_url_change(address::go)
+    // Past the last control, Tab goes on to the browser. `start.js` keeps the keys with the page until then.
+    with(move || State::at(&url, source))
+        .on_url_change(address::go)
+        .preserve_host_focus(true)
 }
 
 fn with(state: impl FnOnce() -> State + 'static) -> App<State> {

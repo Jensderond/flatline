@@ -28,9 +28,25 @@ addEventListener('runepanic', event => {
 
 // Without WebGPU Rune draws without the graphics card. This is for when it can't draw at all.
 new MutationObserver(() => {
+    keepKeys();
     const error = document.querySelector('[data-rune-error]');
     if (error) cannotDraw(error.textContent);
 }).observe(document.body, { childList: true });
+
+// Rune gives the focus back to the page when nothing in it has it. Here the keys still belong to Flatline then, unless
+// Tab just took the focus to the browser.
+let leaving = false;
+addEventListener('keydown', event => { leaving = event.key === 'Tab' && !event.defaultPrevented; });
+addEventListener('pointerdown', () => { leaving = false; }, true);
+
+function keepKeys() {
+    const canvas = document.querySelector('canvas');
+    if (!canvas || leaving || !document.hasFocus() || ![document.body, start].includes(document.activeElement)) return;
+    // By way of another element, or Rune takes this for a Tab into the page and selects its first button.
+    start.focus({ preventScroll: true });
+    canvas.focus({ preventScroll: true });
+}
+for (const event of ['focusout', 'pointerup']) addEventListener(event, () => setTimeout(keepKeys));
 
 const slow = setTimeout(() => say('Flatline is still starting', 'If this stays, load the page again.'), 8000);
 
