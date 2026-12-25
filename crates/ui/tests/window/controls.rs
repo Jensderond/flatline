@@ -686,3 +686,395 @@ fn without_projects_there_is_no_menu() {
     window.types("r");
     assert!(window.has("side"));
 }
+
+// ---------------------------------------------------------------- what the check of these controls found
+
+impl Window {
+    fn holds(&mut self, key: Key) {
+        self.press(key.clone());
+        for _ in 0..4 {
+            let mods = Mods::default();
+            self.app.repeat_key(KeyEvent { key: key.clone(), mods });
+            self.app.frame(0.02);
+        }
+    }
+
+    fn tab_to(&mut self, key: &str) {
+        for _ in 0..30 {
+            if self.focused() == key {
+                return;
+            }
+            self.press(Key::Tab);
+        }
+        panic!("{key} isn't reached");
+    }
+
+    /// What appears when the pointer rests on this element, with the keys that do the same at its end.
+    fn tooltip(&mut self, key: &str) -> String {
+        let (x, y) = self.app.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        self.app.pointer_move(x, y);
+        self.wait(1.6);
+        let tooltip = self.app.help_tooltip();
+        tooltip.map(|(words, _)| words.to_owned()).unwrap_or_default()
+    }
+
+    /// The keys that the menu shows beside its items.
+    fn keys_in_menu(&self) -> Vec<(String, String)> {
+        let names = self.menu().into_iter().map(|(name, _)| name);
+        let elements = self.app.elements();
+        let key = |name: &String| {
+            let item = format!("/item-{name}/");
+            let inside = elements.iter().filter(|element| element.path.contains(&item));
+            let mut words = inside.filter_map(|element| element.text.clone());
+            words.find(|word| word != name && !word.is_empty())
+        };
+        names.filter_map(|name| Some((name.clone(), key(&name)?))).collect()
+    }
+
+    /// `C` or `Shift C`.
+    fn press_as_written(&mut self, keys: &str) {
+        let key = |name: &str| match name {
+            "Enter" => Key::Enter,
+            letter => Key::Text(letter.to_lowercase()),
+        };
+        match keys.strip_prefix("Shift ") {
+            Some(letter) => self.press_with_shift(Key::Text(letter.to_owned())),
+            None => self.press(key(keys)),
+        }
+    }
+}
+
+#[test]
+fn what_a_key_shows_under_the_tabs_is_never_behind_the_drawer() {
+    for key in ["v", "n", "t", "d", "f"] {
+        let mut window = Window::open(SMALL);
+        window.types("rj");
+        assert!(window.has("side"));
+        window.types(key);
+        assert!(!window.has("side"), "{key}");
+        let before = window.app.state.finding().map(|finding| finding.id.clone());
+        if key == "v" {
+            window.press(Key::Escape);
+            assert!(!window.has("prompt"));
+            window.press(Key::Down);
+            assert_ne!(window.app.state.finding().map(|finding| finding.id.clone()), before);
+        }
+    }
+}
+
+#[test]
+fn a_key_that_is_held_opens_and_does_nothing_more() {
+    for caps_lock in [false, true] {
+        let letter = |letter: &str| {
+            Key::Text(if caps_lock {
+                letter.to_uppercase()
+            } else {
+                letter.to_owned()
+            })
+        };
+        for (key, opens) in [("?", "overview"), ("s", "menu")] {
+            let mut window = Window::open(LARGE);
+            window.holds(letter(key));
+            assert!(window.has(opens), "{key}");
+            window.press(letter(key));
+            assert!(!window.has(opens), "{key} once more closes it, caps lock {caps_lock}");
+        }
+    }
+    // Enter on the button that opens the menu doesn't choose in it as well.
+    let mut window = Window::open(LARGE);
+    window.tab_to("project");
+    window.holds(Key::Enter);
+    assert!(window.has("menu") && window.wire.borrow().opened.is_empty());
+}
+
+#[test]
+fn a_menu_is_only_open_when_it_is_on_screen() {
+    // The filter hides the selected request.
+    let mut window = Window::open(LARGE);
+    window.types("/about");
+    window.press_with_shift(Key::Function(10));
+    window.press(Key::ContextMenu);
+    assert!(!window.has("menu"));
+    window.arrives(data::about(3, NOW + 1000));
+    assert_eq!(window.path(), "/about", "nothing holds new requests up");
+
+    // The selected row was scrolled away.
+    for (keys, list) in [("", "findings"), ("t", "trace"), ("r", "requests")] {
+        let mut window = Window::open(SMALL);
+        window.types(keys);
+        let [x, y, ..] = window.rect(list);
+        for _ in 0..20 {
+            window.app.wheel(x + 40.0, y + 60.0, -400.0);
+            window.app.frame(0.02);
+        }
+        window.wait(0.5);
+        window.press(Key::ContextMenu);
+        window.wait(0.2);
+        let [_, top, _, height] = window.rect("menu");
+        assert!(top >= 0.0 && top + height <= SMALL.1, "{list}");
+    }
+}
+
+#[test]
+fn a_menu_stays_inside_the_window() {
+    for size in [SMALL, LARGE] {
+        let mut window = Window::open(size);
+        // Its rows go on to the right edge.
+        window.types("t");
+        let (mut menus, right, bottom) = (0, size.0 - 3.0, size.1 - 3.0);
+        let along = |edge: f32| (0..12).map(move |i| (i as f32 + 0.5) * edge / 12.0);
+        let edges = along(size.0)
+            .map(|x| (x, bottom))
+            .chain(along(size.1).map(|y| (right, y)));
+        let middle = along(size.1).map(|y| (size.0 * 0.4, y));
+        for (x, y) in edges.chain(middle) {
+            window.app.pointer_move(x, y);
+            window.app.secondary_down(x, y);
+            window.app.secondary_up(x, y);
+            window.app.frame(0.02);
+            window.app.frame(0.02);
+            if window.has("menu") {
+                let [left, top, width, height] = window.rect("menu");
+                let inside = left >= 0.0 && top >= 0.0 && left + width <= size.0 && top + height <= size.1;
+                assert!(inside, "{size:?} at {x}, {y}: {left} {top} {width} {height}");
+                menus += 1;
+                window.press(Key::Escape);
+            }
+        }
+        assert!(menus > 0, "{size:?}");
+    }
+}
+
+#[test]
+fn the_focus_never_jumps_to_the_button_beside_what_went_away() {
+    let mut window = Window::open(LARGE);
+    for side in [false, true] {
+        window.tab_to("side-button");
+        window.press(Key::Enter);
+        assert_eq!((window.has("side"), window.focused().as_str()), (side, "side-button"));
+    }
+    for (button, key, list) in [
+        ("copy", "t", "trace"),
+        ("whole", "t", "trace"),
+        ("to-trace", "d", "main"),
+    ] {
+        let mut window = Window::open(LARGE);
+        window.tab_to(button);
+        window.types(key);
+        let focused = window.focused();
+        assert!(
+            focused == list || list == "main" && focused.is_empty(),
+            "{button} {key}: {focused}"
+        );
+    }
+    let mut window = Window::open(LARGE);
+    window.tab_to("copy");
+    window.types("t");
+    let row = window.words_in("inspector").join(" ");
+    window.press(Key::Enter);
+    assert!(!window.has("overview") && window.wire.borrow().pins.is_empty());
+    assert_ne!(window.words_in("inspector").join(" "), row, "Enter is for the row");
+    // On something that stays, the focus stays too.
+    let mut window = Window::open(LARGE);
+    window.tab_to("pin");
+    window.types("t");
+    assert_eq!(window.focused(), "pin");
+}
+
+#[test]
+fn letters_work_on_a_keyboard_without_latin_ones() {
+    use rune::PhysicalKeyCode::{KeyC, KeyF, KeyS, KeyT};
+    let mut window = Window::open(LARGE);
+    let types = |window: &mut Window, letter: &str, code, shift| {
+        let mods = Mods {
+            shift,
+            ..Mods::default()
+        };
+        let key = Key::Text(letter.to_owned());
+        let base = letter.to_lowercase().chars().next();
+        window.app.key_with(KeyEvent { key, mods }, code, base);
+        window.app.frame(0.02);
+        window.app.frame(0.02);
+    };
+    types(&mut window, "е", KeyT, false);
+    assert!(window.has("trace"));
+    types(&mut window, "С", KeyC, true);
+    assert!(window.copied().unwrap().starts_with("Fix a performance problem"));
+    types(&mut window, "а", KeyF, false);
+    assert!(window.has("findings"));
+    types(&mut window, "ы", KeyS, false);
+    assert!(window.has("menu"));
+    types(&mut window, "Ы", KeyS, false);
+    assert!(!window.has("menu"));
+    // A Latin letter counts for what it is, wherever its key is.
+    types(&mut window, "t", KeyF, false);
+    assert!(window.has("trace"));
+}
+
+#[test]
+fn the_overview_says_what_each_key_does() {
+    let mut window = Window::open(LARGE);
+    window.types("?");
+    let beside = |name: &str| -> String {
+        let mut elements = window.app.elements();
+        elements.retain(|element| element.path.contains("overview"));
+        let of = |text: &str| elements.iter().find(|element| element.text.as_deref() == Some(text));
+        let [x, y, ..] = of(name).unwrap_or_else(|| panic!("{name} is in it")).rect;
+        let same_line = elements.iter().filter(|element| (element.rect[1] - y).abs() < 8.0);
+        let mut keys: Vec<(f32, String)> = same_line
+            .filter(|element| element.rect[0] > x + 1.0 && element.rect[0] < x + 290.0)
+            .filter_map(|element| Some((element.rect[0], element.text.clone()?)))
+            .collect();
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        keys.into_iter().map(|(_, key)| key).collect::<Vec<_>>().join(" ")
+    };
+    type Seen = fn(&mut Window) -> bool;
+    let lines: [(&str, Seen); 12] = [
+        ("Findings", |window| window.has("findings")),
+        ("Trace", |window| window.has("trace")),
+        ("Compare", |window| window.has("blank")),
+        ("Requests", |window| {
+            let before = window.on_screen();
+            window.press(Key::Down);
+            window.on_screen() != before
+        }),
+        ("Filter requests", |window| window.focused() == "filter"),
+        ("Switch project", |window| window.has("menu")),
+        ("Copy the prompt, from every tab", |window| {
+            window.copied().is_some_and(|copied| copied.starts_with("Fix"))
+        }),
+        ("Evidence or prompt", |window| window.has("prompt")),
+        ("Whole or shortened SQL", |window| {
+            window.words_in("whole") == ["Shorten the SQL"]
+        }),
+        ("Pin or unpin this request", |window| {
+            !window.wire.borrow().pins.is_empty()
+        }),
+        ("Open in Jaeger", |window| !window.app.take_url_requests().is_empty()),
+        ("Show or hide requests", |window| !window.has("side")),
+    ];
+    for (name, happened) in lines {
+        let keys = beside(name);
+        let mut window = Window::open(LARGE);
+        if name == "Findings" {
+            window.types("t");
+        }
+        if name != "Findings" {
+            assert!(!happened(&mut window), "{name}");
+        }
+        window.press_as_written(&keys);
+        assert!(happened(&mut window), "{name}: {keys}");
+    }
+}
+
+#[test]
+fn a_menu_and_a_tooltip_name_the_key_that_does_the_same() {
+    let mut window = Window::open(LARGE);
+    window.types("t");
+    window.press(Key::ContextMenu);
+    let shown = window.keys_in_menu();
+    assert!(shown.len() >= 4, "{shown:?}");
+    window.press(Key::Escape);
+    for (name, keys) in shown.iter().filter(|(name, _)| name.starts_with("Copy")) {
+        window.press(Key::ContextMenu);
+        window.click(&format!("item-{name}"));
+        let chosen = window.copied();
+        window.press_as_written(keys);
+        assert!(chosen.is_some() && window.copied() == chosen, "{name}: {keys}");
+    }
+    for (keys, button, help) in [
+        ("t", "copy-prompt", "Copy prompt for Claude Code"),
+        ("", "copy", "Copy this finding as a prompt"),
+    ] {
+        let mut window = Window::open(LARGE);
+        window.types(keys);
+        let tooltip = window.tooltip(button);
+        let written = tooltip.strip_prefix(help).expect(&tooltip).trim().to_owned();
+        window.click(button);
+        let clicked = window.copied();
+        window.press_as_written(&written);
+        assert!(clicked.is_some() && window.copied() == clicked, "{button}: {tooltip}");
+    }
+}
+
+#[test]
+fn every_button_says_what_it_does_under_the_pointer() {
+    let mut window = Window::open(LARGE);
+    for (key, words) in [
+        ("pin", "Keep this request to compare with"),
+        ("jaeger", "Open this trace in Jaeger"),
+        ("keys", "Keyboard shortcuts"),
+        ("copy", "Copy this finding as a prompt"),
+        ("to-trace", "Mark this finding in the trace"),
+    ] {
+        let tooltip = window.tooltip(key);
+        assert!(tooltip.starts_with(words), "{key}: {tooltip}");
+        window.app.pointer_move(700.0, 898.0);
+        window.wait(0.5);
+    }
+}
+
+#[test]
+fn the_row_that_the_keys_are_at_has_a_ring() {
+    for (keys, list) in [("", "requests"), ("", "findings"), ("t", "trace")] {
+        let mut window = Window::open(LARGE);
+        window.types(keys);
+        let ring = |window: &mut Window| {
+            let row = match list {
+                "requests" => window.on_screen(),
+                "findings" => window.selected().id.clone(),
+                _ => {
+                    let keys = window.app.elements().into_iter().filter_map(|element| element.key);
+                    let mut rows = keys.filter(|key| key.starts_with("row-"));
+                    let selected = rows.find(|row| !window.boxes_in(row, 0x4d0e17).is_empty());
+                    selected.expect("a row is selected")
+                }
+            };
+            let pixels = window.app.capture_subtree_pixels(&row).expect("it can be painted");
+            let (width, rgba) = (pixels.size().0 as usize, pixels.rgba());
+            // Along its upper edge.
+            let line = &rgba[2 * width * 4..][..width * 4];
+            let bone = |p: &[u8]| near(u32::from_be_bytes([0, p[0], p[1], p[2]]), SECOND);
+            line.chunks(4).filter(|p| bone(p)).count() * 2 > width
+        };
+        assert!(!ring(&mut window), "{list} without the focus");
+        window.tab_to(list);
+        assert!(ring(&mut window), "{list}");
+    }
+}
+
+#[test]
+fn sql_that_is_not_there_cannot_be_copied_and_jaeger_that_is_silent_not_opened() {
+    let mut window = Window::open(LARGE);
+    let mut lost = same_page(5);
+    let query = lost.findings.iter_mut().find(|finding| finding.kind == Kind::SlowQuery);
+    let flatline_core::Evidence::Queries(queries) = &mut query.unwrap().evidence else {
+        panic!("a slow query has queries")
+    };
+    queries.statements[0].sql = flatline_core::NOT_RECORDED.into();
+    window.arrives(lost);
+    window.right_click(&window.id_of(Kind::SlowQuery));
+    let names: Vec<String> = window.menu().into_iter().map(|(name, _)| name).collect();
+    assert!(names.contains(&"Show in trace".to_owned()) && !names.contains(&"Copy SQL".to_owned()));
+    window.press(Key::Escape);
+
+    window.types("o");
+    assert_eq!(window.app.take_url_requests().len(), 1);
+    window.snapshot.problem = Some(flatline_core::Problem::JaegerSilent);
+    window.send();
+    window.types("o");
+    assert!(window.app.take_url_requests().is_empty());
+}
+
+#[test]
+fn the_path_is_copied_as_it_is_on_screen() {
+    let mut window = Window::open(LARGE);
+    let mut searched = same_page(5);
+    searched.request.query = Some("page=3&token=***".into());
+    window.arrives(searched);
+    window.right_click(&window.trace_id(0));
+    window.click("item-Copy path");
+    let copied = window.copied().unwrap();
+    assert_eq!(copied, "/exhibitions?page=3&token=***");
+    assert!(window.shows(&copied));
+}

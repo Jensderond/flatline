@@ -234,7 +234,12 @@ impl State {
         self.filter = TextEdit::new("");
     }
 
-    pub(crate) fn toggle_side(&mut self) {
+    pub(crate) fn toggle_side(&mut self, tx: &mut Tx) {
+        // These two move to the toolbar and back, and the focus moves along.
+        if let Some(key) = tx.focused().filter(|key| ["side-button", "project"].contains(key)) {
+            let (key, ring) = (key.to_owned(), tx.focus_visible());
+            tx.focus(key, ring);
+        }
         if self.window.small.get() {
             let shown = !self.window.drawer.get();
             self.window.drawer.set(shown);
@@ -270,7 +275,7 @@ impl State {
             return;
         }
         self.prompt = shown;
-        self.pane = Pane::Main;
+        self.go_to_main();
         if self.window.small.get() {
             // It starts at the lower edge there.
             tx.scroll_key_to("evidence-top", 10.0);

@@ -307,3 +307,20 @@ fn a_server_that_stops_leaves_the_last_data_marked_old() {
     window.press(Key::Text("c".into()));
     assert!(window.app.take_copy_request().is_some());
 }
+
+#[test]
+fn back_closes_what_is_open_over_the_page() {
+    for (key, opens) in [(Key::ContextMenu, "menu"), (Key::Text("?".into()), "overview")] {
+        let mut window = Window::tab("/");
+        window.send();
+        window.wait(1.2);
+        let before = window.address_of(0);
+        window.types("t");
+        window.press(key);
+        assert!(window.app.find(opens).is_some());
+        window.back_to(&before);
+        assert!(window.app.find(opens).is_none() && window.app.find("findings").is_some());
+        window.arrives(data::about(3, NOW + 1000));
+        assert_eq!(window.path(), "/about", "nothing holds new requests up");
+    }
+}

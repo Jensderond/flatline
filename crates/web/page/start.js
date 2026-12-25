@@ -42,6 +42,17 @@ let leaving = false;
 addEventListener('keydown', event => { leaving = event.key === 'Tab' && !event.defaultPrevented; });
 addEventListener('pointerdown', () => { leaving = false; }, true);
 
+// The browser keeps all its shortcuts: Flatline has no key with cmd, ctrl or alt, but Rune holds back those that it doesn't
+// know. Only copying and selecting text are Rune's.
+const primary = navigator.platform.startsWith('Mac') ? 'metaKey' : 'ctrlKey';
+addEventListener('keydown', event => {
+    const { target, key, metaKey, ctrlKey, altKey, shiftKey } = event;
+    if (!(target instanceof HTMLCanvasElement) || !(metaKey || ctrlKey || altKey)) return;
+    if (['Meta', 'Control', 'Alt', 'Shift'].includes(key)) return;
+    const isForText = event[primary] && metaKey !== ctrlKey && !altKey && !shiftKey && ['a', 'c'].includes(key.toLowerCase());
+    if (!isForText) event.stopPropagation();
+}, true);
+
 function keepKeys() {
     const canvas = document.querySelector('canvas');
     if (!canvas || leaving || !document.hasFocus() || ![document.body, start].includes(document.activeElement)) return;

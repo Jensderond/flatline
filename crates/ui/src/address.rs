@@ -4,7 +4,7 @@
 use flatline_core::texts;
 use rune::Tx;
 
-use crate::state::{Pane, State};
+use crate::state::State;
 use crate::tabs::{self, Tab};
 
 /// The port of `flatline web`, unless another one is asked for.
@@ -115,6 +115,9 @@ pub(crate) fn start(state: &mut State) {
 pub(crate) fn go(state: &mut State, url: &str, tx: &mut Tx) {
     let Some(address) = &mut state.address else { return };
     tx.instant();
+    // They were about what goes away now.
+    state.menu = None;
+    state.overview = false;
     let place = Place::read(url);
     address.shown = place.clone();
     address.wanted = None;
@@ -165,7 +168,7 @@ pub(crate) fn show_newest(state: &mut State, tx: &mut Tx) {
     let newest = page.or(state.snapshot.requests.first());
     if let Some(id) = newest.map(|newest| newest.request.trace_id.clone()) {
         state.select_request(&id, tx);
-        state.pane = Pane::Main;
+        state.go_to_main();
     }
 }
 

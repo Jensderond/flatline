@@ -1,6 +1,6 @@
 //! What every key does, and the overview of them.
 
-use rune::{El, Key, KeyEvent, MenuItem, Tx, col, el, row, spacer, text};
+use rune::{El, Key, KeyEvent, Keybind, MenuItem, Tx, col, el, row, spacer, text};
 
 use crate::controls::{Look, button, icons, keycap};
 use crate::state::{Pane, State};
@@ -42,19 +42,21 @@ impl State {
             return false;
         }
         tx.instant();
+        let letter = letter_of(event, tx);
         if self.overview {
-            let closes = matches!(&event.key, Key::Text(text) if text == "?");
-            self.overview = !closes;
-            return closes;
+            let is_same = letter.as_deref() == Some("?");
+            // Held a bit long it stays.
+            self.overview = !is_same || tx.key_repeat();
+            return is_same;
         }
         if self.menu.is_some() {
-            return self.key_in_menu(&event.key, tx);
+            return self.key_in_menu(&event.key, letter.as_deref(), tx);
         }
+        let before = self.list();
         let used = match &event.key {
             // A letter does something once, however long it is held.
             Key::Text(text) if text != " " => {
-                // Caps Lock doesn't matter.
-                let letter = text.to_lowercase();
+                let letter = letter.unwrap_or_default();
                 let shift = mods.shift && letter.chars().all(char::is_alphabetic);
                 self.letter(&letter, shift, tx)
             }
@@ -69,7 +71,7 @@ impl State {
             key => self.move_by(key, mods.shift, tx),
         };
         if used {
-            self.take_focus_along(tx);
+            self.take_focus_along(before, tx);
         }
         used
     }
@@ -99,7 +101,7 @@ impl State {
             ("r", _) => self.go_to_requests(),
             ("/", _) => side::go_to_filter(self, tx),
             ("s", _) => self.toggle_projects(),
-            ("b", _) => self.toggle_side(),
+            ("b", _) => self.toggle_side(tx),
             ("v", _) if has_request => self.show_prompt(!self.prompt, tx),
             ("e", _) if self.tab == Tab::Trace => trace::toggle_text(self, tx),
             ("e", _) => self.whole_sql = !self.whole_sql,
@@ -164,11 +166,23 @@ impl State {
         }
     }
 
-    /// When a key goes to another list, a list that has the focus hands it over.
-    fn take_focus_along(&self, tx: &mut Tx) {
+    /// When a key goes to another list, the focus goes there too. Unless it is on something that stays on screen.
+    fn take_focus_along(&self, before: &str, tx: &mut Tx) {
+        const STAY: [&str; 10] = [
+            "side-button",
+            "project",
+            "pin",
+            "jaeger",
+            "keys",
+            "newest",
+            "filter",
+            "Findings",
+            "Trace",
+            "Compare",
+        ];
         let list = self.list();
-        let from_list = tx.focused().filter(|key| LISTS.contains(key));
-        if from_list.is_some_and(|key| key != list) {
+        let leaves = |key: &str| key != list && (LISTS.contains(&key) || before != list && !STAY.contains(&key));
+        if tx.focused().is_some_and(leaves) {
             self.focus_list(tx);
         }
     }
@@ -187,6 +201,18 @@ impl State {
             (Pane::Main, Tab::Compare) => LISTS[3],
         }
     }
+}
+
+/// What a key types, whatever Caps Lock does. On a keyboard without Latin letters: what stands there on a US keyboard.
+fn letter_of(event: &KeyEvent, tx: &Tx) -> Option<String> {
+    let Key::Text(text) = &event.key else { return None };
+    if text.is_ascii() {
+        return Some(text.to_ascii_lowercase());
+    }
+    let shift = if event.mods.shift { "shift+" } else { "" };
+    let mut latin = ('a'..='z').chain(['/']).map(String::from);
+    let typed = latin.find(|letter| Keybind::new(&format!("{shift}{letter}")).matches_tx(event, tx));
+    typed.or_else(|| Some(text.to_lowercase()))
 }
 
 const LISTS: [&str; 4] = ["requests", "findings", "trace", "changes"];

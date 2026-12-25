@@ -99,7 +99,12 @@ impl State {
 
     /// The menu key, for the row that the arrow keys are at.
     pub(crate) fn open_menu_below_row(&mut self) {
-        if let Some(row) = self.selected_row() {
+        let is_hidden = self.pane == Pane::Requests
+            && !self
+                .listed()
+                .any(|analysis| Some(&analysis.request.trace_id) == self.request.as_ref());
+        // A menu that has no row to stand below would take the keys without being seen.
+        if let Some(row) = self.selected_row().filter(|_| !is_hidden) {
             self.open_row_menu(At::Below(row));
         }
     }
@@ -119,7 +124,7 @@ impl State {
         }
     }
 
-    pub(crate) fn key_in_menu(&mut self, key: &Key, tx: &mut Tx) -> bool {
+    pub(crate) fn key_in_menu(&mut self, key: &Key, letter: Option<&str>, tx: &mut Tx) -> bool {
         let names = self.menu_names();
         let Some(menu) = &mut self.menu else { return false };
         let by = match key {
@@ -127,6 +132,8 @@ impl State {
             Key::Up => -1,
             Key::Home => isize::MIN,
             Key::End => isize::MAX,
+            // The key that opened the menu can still be held.
+            Key::Enter | Key::Text(_) if tx.key_repeat() => return true,
             Key::Enter => {
                 self.choose(tx);
                 return true;
@@ -139,7 +146,7 @@ impl State {
                 self.menu = None;
                 return true;
             }
-            Key::Text(text) if text == "s" && menu.of == Of::Projects => {
+            Key::Text(_) if letter == Some("s") && menu.of == Of::Projects => {
                 self.menu = None;
                 return true;
             }
@@ -197,7 +204,8 @@ fn jaeger(state: &State) -> Item {
 fn for_request(state: &State) -> Vec<Item> {
     let Some(now) = state.analysis() else { return Vec::new() };
     let pinned = state.snapshot.pinned.as_ref();
-    let (id, path) = (&now.request.trace_id, now.request.path.clone());
+    // As it is on screen: with its query, without secrets.
+    let (id, path) = (&now.request.trace_id, now.request.address());
     let is_pinned = pinned.is_some_and(|pinned| pinned.request.trace_id == *id);
     let pin = match pinned {
         _ if is_pinned => "Unpin this request",

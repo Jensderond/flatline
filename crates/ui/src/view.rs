@@ -11,6 +11,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(tooltips());
     cx.keyboard_focus_only();
     cx.press_on_return();
+    // When what has the focus goes away, the keys are for the list again and not for the button beside it.
+    cx.no_focus_rescue();
     cx.focus_ring(2.0, 1.0, color(SECOND));
     state.window.now_ms.set(cx.unix_ms());
     let mut layout = Layout::new(cx.window_size(), state.show_side);

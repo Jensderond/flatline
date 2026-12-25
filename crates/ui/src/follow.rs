@@ -10,7 +10,7 @@ use crate::compare;
 use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
 use crate::snapshot::Snapshot;
-use crate::state::{Pane, State, finding_ids};
+use crate::state::{State, finding_ids};
 use crate::tabs::Tab;
 use crate::theme::*;
 
@@ -177,7 +177,7 @@ pub(crate) fn show_newest(state: &mut State, tx: &mut Tx) {
     let newest = newer_than(&state.snapshot, &on_screen).next();
     if let Some(id) = newest.map(|request| request.trace_id.clone()) {
         state.select_request(&id, tx);
-        state.pane = Pane::Main;
+        state.go_to_main();
         tx.scroll_into_view_in("requests", id);
         if tx.focused() == Some("newest") {
             state.focus_list(tx);

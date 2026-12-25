@@ -66,9 +66,14 @@ pub fn mark() -> El {
 }
 
 pub fn side_button(help: &'static str) -> El {
-    button("side-button", Some(&icons::SIDE), "", help, Look::Plain, |state, _| {
-        state.toggle_side();
-    })
+    button(
+        "side-button",
+        Some(&icons::SIDE),
+        "",
+        help,
+        Look::Plain,
+        State::toggle_side,
+    )
     .help_keys(["B"])
 }
 
