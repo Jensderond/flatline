@@ -186,8 +186,8 @@ other Jaeger servers, using the web UI from another computer or phone, light mod
 
 ## Unverified: test these first
 
-Outcomes are in `LEARNINGS.md`. 1, 2 and 4 are confirmed through route 1. 3 is met on
-test pages (about 8%), still to be measured on the Craft test site. 5 is confirmed on
+Outcomes are in `LEARNINGS.md`. 1, 2 and 4 are confirmed through route 1. 3 is met:
+about 3% on the Craft test site's homepage. 5 is confirmed on
 processor time and still has to be watched on an unlocked screen. 6 is confirmed. For 7,
 Jaeger's API is light enough and `ddev list` is not.
 

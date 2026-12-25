@@ -43,3 +43,10 @@ What turned out different from, or more precise than, what the spec assumed.
   amphp) that was being replaced while running. Running it again finished the job.
 - A 200 from a PHP site isn't proof that it works: the crashed state answered 200 with an empty page.
   Check the size too.
+
+## Measuring cost on the Craft test site's homepage (2026-12-25)
+
+- 32 requests per mode: median 492 ms without tracing, 644 ms with, 645 ms with templates and files too.
+  Paired, the extra measuring adds about 3% (21 ms), well under the 10% aim. Tracing itself adds about 30%.
+- Read `template.total_ms` from the root span for totals, and say so when `template.unmeasured` is
+  above 0 (templates inside a Fiber or an unread stream).
