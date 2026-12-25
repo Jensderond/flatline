@@ -3,7 +3,7 @@
 Each piece runs and is checked by someone other than its maker before it is ticked. Riskiest first.
 Pieces 2 to 8 follow the mockup and start once the user has approved it.
 
-- [ ] **0. Add-on: templates and files.** Branch `feat/template-and-file-insights` in
+- [x] **0. Add-on: templates and files.** Branch `feat/template-and-file-insights` in
   `~/Sites/ddev-otel-apm`. Spec: New data. Check: `tests/run.sh --ddev`, lab routes, the Craft test site.
 - [ ] **1. Core: from trace to findings.** Library without UI: running projects and their state, reading
   Jaeger (summaries, full trace, retry, partial), the span tree with folded repeats, layers, heartbeat
