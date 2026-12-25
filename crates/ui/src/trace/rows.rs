@@ -47,6 +47,41 @@ pub(super) enum What {
     NothingMeasured,
 }
 
+/// Which row of a span this is: it can be in several.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Folded,
+    Run,
+    OneByOne,
+    Lookups,
+    Other,
+}
+
+impl Line {
+    fn part(&self) -> Part {
+        match self.what {
+            What::Work(_) if self.nth.is_some() => Part::Run,
+            What::Work(_) => Part::Folded,
+            What::OneByOne(_) => Part::OneByOne,
+            What::Lookups => Part::Lookups,
+            _ => Part::Other,
+        }
+    }
+}
+
+/// The spans that did the same work, in order of their start.
+fn by_work(tree: &Tree) -> HashMap<u64, Vec<u32>> {
+    let mut spans: HashMap<u64, Vec<u32>> = HashMap::new();
+    for (i, span) in (0..).zip(&tree.spans) {
+        spans.entry(tree.works[span.work as usize].id).or_default().push(i);
+    }
+    let start = |i: &u32| tree.spans[*i as usize].start_ms;
+    for spans in spans.values_mut() {
+        spans.sort_by(|a, b| start(a).total_cmp(&start(b)));
+    }
+    spans
+}
+
 /// Something that went wrong in a span.
 pub(super) struct Failure {
     pub word: &'static str,
@@ -97,6 +132,71 @@ impl Rows {
         self.lines.iter().position(|line| line.key == key)
     }
 
+    /// More spans of the same trace came in. Those around others come last, so rows hang elsewhere now. What was selected
+    /// and unfolded by hand is found again by its spans: the first of each row still is the n-th that did that work.
+    pub fn found_again(
+        &self,
+        before: &Analysis,
+        now: &Analysis,
+        finding: Option<&Finding>,
+        open: &HashMap<u64, bool>,
+        selected: Option<usize>,
+    ) -> (HashMap<u64, bool>, Option<u64>) {
+        let (old, new) = (by_work(&before.tree), by_work(&now.tree));
+        let moved = |span: u32| {
+            let id = before.tree.works[before.tree.spans[span as usize].work as usize].id;
+            let nth = old.get(&id)?.iter().position(|other| *other == span)?;
+            new.get(&id)?.get(nth).copied()
+        };
+        let first = |line: &Line| line.spans.first().and_then(|span| moved(*span));
+        let by_hand = self
+            .lines
+            .iter()
+            .filter_map(|line| Some((line.part(), first(line)?, *open.get(&line.key)?)));
+        let by_hand: Vec<(Part, u32, bool)> = by_hand.collect();
+        let selected = selected.map(|at| &self.lines[at]);
+        let target = selected.and_then(|line| Some((line.part(), first(line)?)));
+        let parent = |span: &u32| now.tree.spans[*span as usize].parent;
+        let around: Vec<u32> = target.map_or(Vec::new(), |(_, span)| {
+            std::iter::successors(parent(&span), parent).collect()
+        });
+
+        let mut open = HashMap::new();
+        loop {
+            let rows = Self::new(now, finding, &open);
+            let known = open.len();
+            for line in &rows.lines {
+                let (Some(is_open), false) = (line.open, open.contains_key(&line.key)) else {
+                    continue;
+                };
+                let has = |span: &u32| line.spans.contains(span);
+                let hides_target = target.is_some_and(|(part, span)| {
+                    let within = match line.part() {
+                        Part::Folded => part != Part::Folded,
+                        Part::OneByOne => part == Part::Run,
+                        _ => false,
+                    };
+                    (within && has(&span)) || (line.part() == Part::Folded && around.iter().any(has))
+                });
+                let wish = by_hand.iter().find(|(part, span, _)| *part == line.part() && has(span));
+                let wish = hides_target || wish.map_or(is_open, |(.., open)| *open);
+                if wish != is_open {
+                    open.insert(line.key, wish);
+                }
+            }
+            if open.len() == known {
+                let row = target.and_then(|(part, span)| {
+                    let same = rows
+                        .lines
+                        .iter()
+                        .find(|line| line.part() == part && line.spans.contains(&span));
+                    same.or_else(|| rows.lines.get(rows.row_of[span as usize]? as usize))
+                });
+                return (open, row.map(|line| line.key));
+            }
+        }
+    }
+
     /// The row to start on: the first of the finding, in the place where it takes most time. Of an error the innermost.
     pub fn first_marked(&self, kind: Kind) -> Option<usize> {
         let marked = || (0..self.lines.len()).filter(|at| self.lines[*at].marked);
@@ -128,17 +228,9 @@ impl Rows {
         if let Some((gap, _)) = gaps.find(|(_, line)| line.what == What::NothingMeasured && covers(line)) {
             return gap;
         }
-        let mut row = 0;
-        let mut candidates = 0..tree.tops().len() as u32;
-        while let Some(i) = candidates.clone().find(|i| {
-            let span = &tree.spans[*i as usize];
-            span.start_ms <= ms && ms <= span.start_ms + span.ms
-        }) {
-            let span = &tree.spans[i as usize];
-            row = self.row_of[i as usize].map_or(row, |at| at as usize);
-            candidates = span.first_child..span.first_child + span.children;
-        }
-        row
+        let running = tree.running(ms);
+        let row = running.iter().rev().find_map(|span| self.row_of[*span as usize]);
+        row.map_or(0, |at| at as usize)
     }
 }
 
@@ -360,10 +452,9 @@ impl<'a> Builder<'a> {
     fn line(&self, parent: &Line, what: What, spans: Vec<u32>, seen: &mut HashMap<u64, usize>) -> Line {
         let all = || spans.iter().map(|span| &self.tree.spans[*span as usize]);
         let name = match what {
-            What::Work(work) => {
-                let work = &self.tree.works[work as usize];
-                under(parent.key, &(work.layer, &work.label, &work.detail))
-            }
+            // Which of the tables comes first says nothing about lookups of the schema.
+            What::Work(work) if self.tree.works[work as usize].schema => under(parent.key, &"schema"),
+            What::Work(work) => under(parent.key, &self.tree.works[work as usize].id),
             What::OneByOne(_) => under(parent.key, &"one by one"),
             What::Lookups => under(parent.key, &"lookups"),
             What::Request | What::NothingMeasured => under(parent.key, &"nothing"),
@@ -385,7 +476,9 @@ impl<'a> Builder<'a> {
             let ms = all().map(|span| span.files_ms).sum();
             (ms, ms)
         } else {
-            (self.tree.time(&spans), all().map(|span| span.own_ms).sum())
+            let ms = self.tree.time(&spans);
+            // What ran at the same time counts once.
+            (ms, all().map(|span| span.own_ms).sum::<f64>().min(ms))
         };
         let end = self.tree.duration_ms;
         Line {

@@ -159,7 +159,8 @@ struct TemplateRow {
 }
 
 const STATEMENT: [&str; 2] = ["db.query.text", "db.statement"];
-const NOT_RECORDED: &str = "(statement not recorded)";
+/// Stands in the place of a statement that the trace doesn’t have.
+pub const NOT_RECORDED: &str = "(statement not recorded)";
 
 pub(crate) fn is_database(span: &Span) -> bool {
     span.has("db.system.name") || span.has("db.system")

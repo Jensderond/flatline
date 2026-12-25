@@ -3,6 +3,8 @@
 //! The spans stay flat, so a trace of any depth or size can be sent and unfolded row by row:
 //! `fold(&tree.tops())` gives the first rows, and `fold(&row.spans)` what is inside a row.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Layer;
@@ -22,6 +24,8 @@ pub struct Tree {
     pub request: Option<u32>,
     /// Of the request. A span can run on after it.
     pub duration_ms: f64,
+    /// Templates that have no span, because there were too many. A `shared_ms` can miss their time.
+    pub templates_without_span: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,7 +41,13 @@ pub struct TreeSpan {
     /// Renders of a template that share this span; otherwise 1.
     pub calls: u32,
     pub start_ms: f64,
+    /// From its start to its end. Of a shared span that is from the first render to the last, see `shared_ms`.
     pub ms: f64,
+    /// Several renders share this span, with other work in between. This is how long they took together: the self
+    /// times that the add-on recorded for them and for the templates in them, which never overlap. What a page puts in
+    /// the blocks of its layout belongs to the page, so it isn't in the time of a layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_ms: Option<f64>,
     /// Without what runs inside it.
     pub own_ms: f64,
     pub lookups: u32,
@@ -48,6 +58,8 @@ pub struct TreeSpan {
 /// What a span did. Spans with the same work fold into one row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Work {
+    /// The same in another request that did the same, whatever the values in its text.
+    pub id: u64,
     pub label: String,
     pub layer: Layer,
     /// The SQL, URL or template name in full, of the first span that did it.
@@ -121,6 +133,8 @@ impl Tree {
             row.spans.sort_by(|a, b| start(a).total_cmp(&start(b)));
             row.start_ms = start(&row.spans[0]);
             row.ms = self.time(&row.spans);
+            // What ran at the same time counts once.
+            row.own_ms = row.own_ms.min(row.ms);
         }
         rows.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
         rows
@@ -128,8 +142,12 @@ impl Tree {
 
     /// How long at least one of these spans ran within the request: `Row::ms`.
     pub fn time(&self, spans: &[u32]) -> f64 {
-        let (mut runs, mut idle, mut longest) = (Vec::new(), 0.0, 0.0_f64);
+        let (mut runs, mut idle, mut longest, mut shared) = (Vec::new(), 0.0, 0.0_f64, 0.0);
         for span in spans.iter().map(|i| &self.spans[*i as usize]) {
+            if let Some(ms) = span.shared_ms {
+                shared += ms;
+                continue;
+            }
             let run = clip([span.interval()], self.window());
             if self.works[span.work as usize].layer == Layer::Database {
                 idle += (ms(covered(run.clone())) - span.own_ms).max(0.0);
@@ -138,7 +156,25 @@ impl Tree {
             runs.extend(run);
         }
         let once = ms(covered(runs));
-        (once - idle).max(longest.min(once))
+        (shared + (once - idle).max(longest.min(once))).min(self.duration_ms)
+    }
+
+    /// What surely ran at this moment, from the outside in. Of a shared span that is only known when something in it
+    /// ran.
+    pub fn running(&self, ms: f64) -> Vec<u32> {
+        let mut inside = vec![false; self.spans.len()];
+        let mut innermost = None;
+        for (i, span) in self.spans.iter().enumerate() {
+            let covers = span.start_ms <= ms && ms <= span.start_ms + span.ms;
+            inside[i] = covers && span.parent.is_none_or(|parent| inside[parent as usize]);
+            if inside[i] && span.shared_ms.is_none() {
+                innermost = Some(i as u32);
+            }
+        }
+        let parent = |i: &u32| self.spans[*i as usize].parent;
+        let mut chain: Vec<u32> = std::iter::successors(innermost, parent).collect();
+        chain.reverse();
+        chain
     }
 
     /// The stretches of the request in which these spans ran. Those of a loop are joined where it went on.
@@ -217,6 +253,7 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
         }
     }
 
+    let shared = shared_times(model, &order, &children);
     let mut works = Works::default();
     let tree_spans = order
         .iter()
@@ -242,8 +279,10 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
                     span.amount("template.self_ms") - ms(covered(std::mem::take(&mut waits[*i]))) - files.1
                 }
                 _ => {
-                    let inside = children[*i].iter().map(|child| spans[*child].interval());
-                    ms(span.end - span.start) - ms(covered(crate::intervals::clip(inside, span.interval()))) - files.1
+                    let alone = children[*i].iter().filter(|child| shared[**child].is_none());
+                    let inside = clip(alone.map(|child| spans[*child].interval()), span.interval());
+                    let together: f64 = children[*i].iter().filter_map(|child| shared[*child]).sum();
+                    ms(span.end - span.start) - ms(covered(inside)) - together - files.1
                 }
             };
             let (work, detail) = works.index(model, *i);
@@ -256,6 +295,7 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
                 calls: calls_of(span) as u32,
                 start_ms: since(model, interval.0),
                 ms: ms(interval.1 - interval.0),
+                shared_ms: shared[*i],
                 own_ms: own.max(0.0),
                 lookups: files.0 as u32,
                 files_ms: files.1,
@@ -268,9 +308,38 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
             works: works.list,
             request: model.trace.root.map(|root| index[root]),
             duration_ms: ms(model.duration()),
+            templates_without_span: model
+                .trace
+                .root
+                .map_or(0, |root| spans[root].amount("template.spans_dropped") as usize),
         },
         index,
     )
+}
+
+/// Per span of the trace that stands for several renders: how long those took together.
+///
+/// The add-on records from when until when, and the self time of each template without the templates in it. Self times
+/// never overlap, so the ones in a span add up to the time in it. `order`: parents before children.
+fn shared_times(model: &Model, order: &[usize], children: &[Vec<usize>]) -> Vec<Option<f64>> {
+    let mut inside = vec![0.0; model.trace.spans.len()];
+    let mut shared = vec![None; model.trace.spans.len()];
+    for i in order.iter().rev() {
+        let span = &model.trace.spans[*i];
+        // Templates of a called site ran in another process, while this one waited.
+        let below = children[*i].iter().filter(|child| model.roles[**child] != Role::Http);
+        let below: f64 = below.map(|child| inside[*child]).sum();
+        inside[*i] = below
+            + if model.roles[*i] == Role::Template {
+                span.amount("template.self_ms")
+            } else {
+                0.0
+            };
+        if model.roles[*i] == Role::Template && calls_of(span) > 1 {
+            shared[*i] = Some(inside[*i].min(ms(span.end - span.start)));
+        }
+    }
+    shared
 }
 
 fn lookups(span: &crate::trace::Span) -> (usize, f64) {
@@ -341,8 +410,11 @@ impl Works {
             _ => span.name.clone(),
         };
         let index = self.list.len() as u32;
+        let mut id = DefaultHasher::new();
+        (layer, key).hash(&mut id);
         self.known.insert((layer, key.to_owned()), index);
         self.list.push(Work {
+            id: id.finish(),
             label,
             layer,
             detail: detail.to_owned(),

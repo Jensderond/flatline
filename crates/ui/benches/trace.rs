@@ -22,6 +22,8 @@ impl Source for Once {
     }
 
     fn open(&mut self, _: &str) {}
+
+    fn pin(&mut self, _: &str, _: Option<&str>) {}
 }
 
 /// 5,000 queries, one by one, with a long pause now and then.

@@ -254,7 +254,10 @@ fn what_runs_at_the_same_time_or_after_the_end_counts_once_in_a_row() {
     let analysis = analyze(&r.spans());
     let row = &analysis.tree.fold(&analysis.tree.tops())[0];
     // From 10 to 360, and from 800 until the end at 920.
-    assert!(row.count == 3 && close(row.ms, 470.0), "{row:?}");
+    assert!(
+        row.count == 3 && close(row.ms, 470.0) && close(row.own_ms, 470.0),
+        "{row:?}"
+    );
     let call = &analysis.findings[0];
     assert_eq!((call.kind, call.count), (Kind::SlowHttpCall, 3));
     assert!(close(call.cost_ms, row.ms), "{} {}", call.cost_ms, row.ms);
@@ -279,4 +282,58 @@ fn a_query_of_no_time_stays_where_it_was() {
     let spans = r.spans();
     let analysis = analyze(&spans[..1]);
     assert_eq!((analysis.tree.request, analysis.tree.tops().len()), (None, 1));
+}
+
+#[test]
+fn renders_that_share_a_span_take_as_long_as_they_really_ran() {
+    // 40 renders of 1 ms with an icon of 0.5 ms in each, and 9 ms of other work after each. After the 25th the add-on
+    // records them together.
+    let mut r = request(|r| {
+        r.template("page.twig", |r| {
+            for _ in 0..24 {
+                r.template("card.twig", |r| (r.php(1.0), r.template("icon.twig", |r| r.php(0.5))).1);
+                r.php(9.0);
+            }
+            r.template("card.twig", |r| {
+                r.template("icon.twig", |r| r.php(8.0));
+                r.php(16.0);
+            });
+        });
+    });
+    // The last card and its icon stand for 16 renders each, spread over 160 ms.
+    let spans = r.spans().len() - 1;
+    for (span, end) in [(spans - 2, 1.0), (spans - 1, 0.5)] {
+        let calls = json!({ "key": "template.calls", "value": { "intValue": "16" } });
+        r.edit(span)["attributes"].as_array_mut().unwrap().push(calls);
+        r.edit(span)["endTimeUnixNano"] = json!(common::nanoseconds(r.now() + 136.0 - 1.5 + end));
+    }
+    r.edit(0)["endTimeUnixNano"] = json!(common::nanoseconds(r.now() + 136.0));
+    r.php(136.0);
+    let analysis = analyze(&r.spans());
+    let tree = &analysis.tree;
+    let page = tree.fold(&tree.tops()).remove(0);
+    let cards = tree.fold(&page.spans).remove(0);
+    let icons = tree.fold(&cards.spans).remove(0);
+    assert_eq!((cards.count, icons.count), (40, 40));
+    assert!(
+        close(cards.ms, 60.0) && close(cards.own_ms, 40.0),
+        "{} {}",
+        cards.ms,
+        cards.own_ms
+    );
+    assert!(
+        close(icons.ms, 20.0) && close(icons.own_ms, 20.0),
+        "{} {}",
+        icons.ms,
+        icons.own_ms
+    );
+    // Between two renders nothing says that one of them ran.
+    let last = cards.spans[24];
+    assert!(tree.spans[last as usize].shared_ms.is_some());
+    let between = tree.running(tree.spans[last as usize].start_ms + 100.0);
+    assert_eq!(between.last(), Some(&page.spans[0]));
+    assert_eq!(
+        tree.running(tree.spans[cards.spans[3] as usize].start_ms + 0.9).last(),
+        Some(&cards.spans[3])
+    );
 }

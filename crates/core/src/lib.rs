@@ -36,6 +36,7 @@ mod pins;
 pub use analysis::*;
 pub use compare::*;
 pub use finding::*;
+pub use model::NOT_RECORDED;
 pub use project::*;
 pub use site::*;
 pub use sql::shorten;

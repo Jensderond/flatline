@@ -72,7 +72,7 @@ pub(crate) fn pane(state: &State, analysis: &Analysis, layout: &Layout) -> El {
 pub(crate) fn finding(state: &State) -> Option<&Finding> {
     match state.tab {
         Tab::Findings => state.finding(),
-        Tab::Trace => trace::finding(state),
+        Tab::Trace => trace::named(state),
         Tab::Compare => None,
     }
 }

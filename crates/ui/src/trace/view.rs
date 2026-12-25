@@ -2,17 +2,17 @@
 
 use std::rc::Rc;
 
-use flatline_core::{Analysis, Finding, Kind, Layer, Work, shorten, texts};
+use flatline_core::{Analysis, Finding, Kind, Layer, NOT_RECORDED, TreeSpan, Work, shorten, texts};
 use rune::{El, GrowthSpec, Icon, ScrollSpec, Shape, Span, TextStyle, Tx, col, el, rich, row, text};
 
 use super::rows::{Line, Rows, What};
 use super::{finding, stretch, toggle_text};
 use crate::beat::Scale;
-use crate::controls::{Look, button, edge_below, edge_right, icons, tile};
+use crate::controls::{Look, button, edge_below, edge_right, icons, tile_in};
 use crate::findings::in_group;
-use crate::names;
 use crate::state::{Pane, State};
 use crate::theme::*;
+use crate::{names, states};
 
 const ROW: f32 = 26.0;
 const TIME: f32 = 62.0;
@@ -226,12 +226,12 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
         .pl(indent(line.depth, layout))
         .gap(6.0)
         .items_center()
-        .child(fold)
-        .children(what)
-        .children(badge(rows, line))
-        .children(times)
-        .children(number)
-        .child(name);
+        .child(fold.key("fold-arrow"))
+        .children(what.map(|icon| icon.key("what")))
+        .children(badge(rows, line, state.reds()).map(|badge| badge.key("badge")))
+        .children(times.map(|times| times.key("times")))
+        .children(number.map(|number| number.key("number")))
+        .child(name.key("name"));
     let time = |ms: f64, width: f32, ink: u32, weight: f32| {
         let words = text(texts::time(ms))
             .font(figures(14.0, 18.0, weight))
@@ -253,10 +253,11 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
         Scale::of(analysis, layout),
         finding(state).is_some(),
         on || over,
+        state.reds(),
     ));
     let mark = line
         .marked
-        .then(|| el().absolute(0.0, 0.0).size(3.0, ROW).fill(color(ACCENT)));
+        .then(|| el().absolute(0.0, 0.0).size(3.0, ROW).fill(color(state.reds().ink)));
 
     let shape = row()
         .role("option")
@@ -303,7 +304,9 @@ fn select(state: &mut State, key: u64) {
 /// The row of what ran at the moment that the pointer is at in the heartbeat.
 fn under_pointer(state: &State, analysis: &Analysis, rows: &Rows, layout: &Layout) -> Option<usize> {
     let [x, _] = state.pointer.filter(|[_, y]| *y < layout.band)?;
-    Some(rows.at(&analysis.tree, Scale::of(analysis, layout).ms(x)))
+    let ms = Scale::of(analysis, layout).ms(x);
+    // While a request is coming in, the line goes on after what is there.
+    (ms <= analysis.totals.duration_ms).then(|| rows.at(&analysis.tree, ms))
 }
 
 fn icon_of(analysis: &Analysis, line: &Line) -> Option<&'static Icon> {
@@ -321,7 +324,7 @@ fn icon_of(analysis: &Analysis, line: &Line) -> Option<&'static Icon> {
 }
 
 /// What went wrong in it, in red only when it needs attention.
-fn badge(rows: &Rows, line: &Line) -> Option<El> {
+fn badge(rows: &Rows, line: &Line, reds: Reds) -> Option<El> {
     if !matches!(line.what, What::Work(_)) {
         return None;
     }
@@ -332,7 +335,7 @@ fn badge(rows: &Rows, line: &Line) -> Option<El> {
         failed => format!("{} failed", texts::count(failed)),
     };
     Some(if failures().any(|failure| failure.alarm) {
-        tile(&words, ui(11.0, 16.0, 700.0), 5.0)
+        tile_in(reds, &words, ui(11.0, 16.0, 700.0), 5.0)
     } else {
         text(words).font(BODY).color(color(SECOND))
     })
@@ -376,8 +379,9 @@ fn request_name(analysis: &Analysis) -> String {
 
 // ------------------------------------------------------------ its bars
 
-/// A bar for each time that it ran, or dots where only a total is known or nothing at all.
-fn bars(analysis: &Analysis, line: &Line, scale: Scale, has_finding: bool, plain: bool) -> Shape {
+/// A bar for each time that it ran. Several renders that were recorded together have only a frame from the first to the
+/// last, because when they ran in between isn't known. Dots stand for a total, or for nothing measured at all.
+fn bars(analysis: &Analysis, line: &Line, scale: Scale, has_finding: bool, plain: bool, reds: Reds) -> Shape {
     let mut shape = Shape::new();
     if !plain {
         for ms in scale.ticks().skip(1) {
@@ -387,20 +391,32 @@ fn bars(analysis: &Analysis, line: &Line, scale: Scale, has_finding: bool, plain
     let dotted = matches!(line.what, What::Lookups | What::NothingMeasured);
     let ink = color(match (dotted, has_finding && !line.marked) {
         (true, _) => SECOND,
-        (false, true) => DIM,
-        (false, false) => ACCENT,
+        (false, true) => reds.dim,
+        (false, false) => reds.ink,
     });
     // Up to here there are bars, or dots.
     let mut drawn = -9.0_f32;
     let mut next_dot = 0.0_f32;
-    let spans = line.spans.iter().map(|span| {
-        let span = &analysis.tree.spans[*span as usize];
-        (span.start_ms, span.start_ms + span.ms)
-    });
-    let whole = line.spans.is_empty().then_some((line.from_ms, line.to_ms));
-    for (start, end) in spans.chain(whole) {
+    let place = |start: f64, end: f64| {
         let x = scale.x(start).clamp(0.0, scale.width - 1.6);
-        let end = scale.x(end).clamp(x + 1.6, scale.width);
+        [x, scale.x(end).clamp(x + 1.6, scale.width)]
+    };
+    let spans = || line.spans.iter().map(|span| &analysis.tree.spans[*span as usize]);
+    let is_frame = |span: &TreeSpan| !dotted && span.shared_ms.is_some();
+    for span in spans().filter(|span| is_frame(span)) {
+        let [x, end] = place(span.start_ms, span.start_ms + span.ms);
+        let width = (end - x).max(4.0);
+        shape = shape
+            .rect([x, 10.0, width, 6.0], ink.alpha(0.06))
+            .rect([x, 12.5, width, 1.0], ink)
+            .rect([x, 9.0, 1.5, 8.0], ink)
+            .rect([x + width - 1.5, 9.0, 1.5, 8.0], ink);
+    }
+    let solid = spans().filter(|span| !is_frame(span));
+    let solid = solid.map(|span| (span.start_ms, span.start_ms + span.ms));
+    let whole = line.spans.is_empty().then_some((line.from_ms, line.to_ms));
+    for (start, end) in solid.chain(whole) {
+        let [x, end] = place(start, end);
         if end <= drawn + 0.4 {
             continue;
         }
@@ -458,7 +474,7 @@ fn told(analysis: &Analysis, rows: &Rows, line: &Line) -> Told {
         What::Work(work) | What::OneByOne(work) => {
             let work = &analysis.tree.works[work as usize];
             // Of other database work, such as connecting, only the name is known.
-            let sql = work.layer == Layer::Database && work.detail != work.label;
+            let sql = work.layer == Layer::Database && ![&work.label, NOT_RECORDED].contains(&work.detail.as_str());
             let more = work.schema && line.spans.len() > 1;
             let about = |detail: &str| {
                 let mut words = one_line(detail);
@@ -540,15 +556,31 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
         words(told.short.clone()).truncate()
     };
     let is_total = matches!(line.what, What::Lookups | What::NothingMeasured);
-    let mut facts = vec![
-        ("starts at ", texts::time(line.from_ms), ""),
-        ("took ", texts::time(line.ms), ""),
-    ];
-    if !is_total && (line.ms - line.own_ms).abs() >= 0.05 {
+    let spans = || line.spans.iter().map(|span| &analysis.tree.spans[*span as usize]);
+    let mut facts = Vec::new();
+    // Of renders that were recorded together only the first start and the last end are known.
+    let together = !is_total && spans().any(|span| span.shared_ms.is_some());
+    if together {
+        facts.push(("between ", texts::time(line.from_ms), ""));
+        facts.push(("and ", texts::time(line.to_ms), ""));
+    } else {
+        facts.push(("starts at ", texts::time(line.from_ms), ""));
+    }
+    let incomplete = together && analysis.tree.templates_without_span > 0;
+    let took = if incomplete { "took at least " } else { "took " };
+    facts.push((took, texts::time(line.ms), ""));
+    if !is_total && line.ms - line.own_ms >= 0.05 {
         facts.push(("own time ", texts::time(line.own_ms), ""));
     }
     if !is_total && line.count > 1 {
-        facts.push(("", texts::time(line.ms / line.count as f64), " each"));
+        let all: f64 = line.spans.iter().map(|span| analysis.tree.time(&[*span])).sum();
+        let at_once = all > line.ms + 0.05;
+        let each = if at_once {
+            " each, partly at the same time"
+        } else {
+            " each"
+        };
+        facts.push(("", texts::time(all / line.count as f64), each));
     }
     let facts = facts.into_iter().map(|(before, value, after)| {
         let strong = Span::new(before.len(), before.len() + value.len())
@@ -558,28 +590,24 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
             .font(SMALL)
             .color(color(SOFT))
     });
+    let facts = row().gap(16.0).children(facts);
+    let facts = if together {
+        facts.help(
+            "After 25 renders of a template the others are recorded together: how long they took in all is known, \
+             but not when each of them ran.",
+        )
+    } else {
+        facts
+    };
     let mut buttons = Vec::new();
     if long {
         let label = if whole { "Show less" } else { "Show all" };
         let help = "All of this text, or one line";
-        buttons.push(button("whole-text", None, label, help, Look::Normal, toggle_text));
+        buttons.push(button("whole-text", None, label, help, Look::Normal, toggle_text).help_keys(["E"]));
     }
     if told.sql {
-        let copied = state.trace.copied == Some(line.key);
-        let (sql, key) = (told.full, line.key);
-        let label = if copied { "Copied" } else { "Copy SQL" };
         let help = "Copy the whole statement";
-        buttons.push(button(
-            "copy-sql",
-            Some(&icons::COPY),
-            label,
-            help,
-            Look::Normal,
-            move |state, tx| {
-                tx.copy(sql.clone());
-                state.trace.copied = Some(key);
-            },
-        ));
+        buttons.push(states::copy_button(state, "copy-sql", "Copy SQL", help, told.full));
     }
     if let Some(open) = line.open {
         let (label, help) = if open {
@@ -588,9 +616,12 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
             ("Unfold", "Show what is inside")
         };
         let key = line.key;
-        buttons.push(button("fold", None, label, help, Look::Normal, move |state, _| {
-            state.trace.fold(key, !open);
-        }));
+        buttons.push(
+            button("fold", None, label, help, Look::Normal, move |state, _| {
+                state.trace.fold(key, !open);
+            })
+            .help_keys(["Enter"]),
+        );
     }
     row()
         .key("inspector")
@@ -613,7 +644,7 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
                 .h_full()
                 .justify_center()
                 .child(about)
-                .child(row().gap(16.0).children(facts)),
+                .child(facts),
         )
         .children(buttons)
 }

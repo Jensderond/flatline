@@ -46,14 +46,15 @@ fn copy(state: &mut State, button: &'static str, command: &str, tx: &mut Tx) {
     };
 }
 
-fn copy_button(state: &State, key: &'static str, label: &str, help: &'static str, command: &'static str) -> El {
+pub(crate) fn copy_button(state: &State, key: &'static str, label: &str, help: &str, copied: impl Into<String>) -> El {
+    let copied = copied.into();
     let (icon, label) = if state.copied.button == Some(key) {
         (&icons::DONE, "Copied")
     } else {
         (&icons::COPY, label)
     };
     button(key, Some(icon), label, help, Look::Normal, move |state, tx| {
-        copy(state, key, command, tx);
+        copy(state, key, &copied, tx);
     })
 }
 

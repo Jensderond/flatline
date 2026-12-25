@@ -220,6 +220,7 @@ fn receive(state: &mut State, snapshot: Snapshot, tx: &mut Tx) {
         state.finding = state.first_finding();
         state.picked = false;
     }
+    crate::trace::received(state);
 }
 
 /// Whether this request wasn't there yet, or didn't say yet which page it is.

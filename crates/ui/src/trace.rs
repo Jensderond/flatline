@@ -32,8 +32,6 @@ pub(crate) struct Trace {
     open: HashMap<u64, bool>,
     /// The key of the row under the pointer.
     over: Option<u64>,
-    /// The key of the row whose SQL was copied.
-    copied: Option<u64>,
     /// Goes up when other rows have to be made.
     version: u64,
     made: RefCell<Option<Made>>,
@@ -89,8 +87,9 @@ pub(crate) fn finding(state: &State) -> Option<&Finding> {
 
 /// Its tab was chosen. From a finding that shows where in the request it happens.
 pub(crate) fn open(state: &mut State) {
-    if state.tab == Tab::Findings {
-        state.trace.finding = state.finding().map(|finding| finding.id.clone());
+    if state.tab != Tab::Trace {
+        let finding = state.finding().filter(|_| state.tab == Tab::Findings);
+        state.trace.finding = finding.map(|finding| finding.id.clone());
         // What was folded by hand can hide it.
         state.trace.open.retain(|_, open| *open);
         state.trace.row = None;
@@ -106,7 +105,10 @@ pub(crate) fn open(state: &mut State) {
 fn back(state: &mut State, tx: &mut Tx) {
     if let Some(id) = finding(state).map(|finding| finding.id.clone()) {
         tx.scroll_into_view_in("findings", id.clone());
-        state.select_finding(&id);
+        // It is still selected, unless a new load of the page put another one there.
+        if state.finding.as_ref() != Some(&id) {
+            state.select_finding(&id);
+        }
     }
     state.trace.finding = None;
     state.trace.version += 1;
@@ -118,6 +120,27 @@ fn back(state: &mut State, tx: &mut Tx) {
 pub(crate) fn reset(state: &mut State, tx: &mut Tx) {
     state.trace = Trace::default();
     tx.scroll_to_instant("trace", 0.0, 0.0);
+}
+
+/// New data is there. When it is more of the same trace, its rows can hang elsewhere, but are still selected and
+/// unfolded as they were.
+pub(crate) fn received(state: &mut State) {
+    let Some(made) = state.trace.made.take() else { return };
+    let Some(now) = state.analysis() else { return };
+    if Arc::ptr_eq(&made.analysis, now) {
+        state.trace.made = RefCell::new(Some(made));
+        return;
+    }
+    if made.analysis.request.trace_id != now.request.trace_id {
+        return;
+    }
+    let selected = state.trace.row.and_then(|key| made.rows.position(key));
+    let (open, row) = made
+        .rows
+        .found_again(&made.analysis, now, finding(state), &state.trace.open, selected);
+    state.trace.open = open;
+    // The request itself is always the first row.
+    state.trace.row = row.or(state.trace.row);
 }
 
 /// Selects what ran at this moment.
@@ -165,12 +188,18 @@ fn ranges(state: &State, analysis: &Analysis, rows: &Rows, at: usize) -> Vec<Ran
     }
 }
 
+/// The finding that has its name above the heartbeat: not when a row is selected that has nothing to do with it.
+pub(crate) fn named(state: &State) -> Option<&Finding> {
+    let rows = state.rows()?;
+    let line = &rows.lines[state.row(&rows)];
+    finding(state).filter(|_| line.marked || line.key == REQUEST)
+}
+
 /// What stands above the marked part of the heartbeat, when that isn't the name of a finding.
 pub(crate) fn label(state: &State) -> Option<String> {
     let rows = state.rows()?;
     let line = &rows.lines[state.row(&rows)];
-    let is_named = finding(state).is_some_and(|finding| finding.kind != Kind::Error);
-    (!is_named && line.key != REQUEST).then(|| stretch(line))
+    (named(state).is_none_or(|finding| finding.kind == Kind::Error) && line.key != REQUEST).then(|| stretch(line))
 }
 
 /// `706 ms to 1.65 s`.
@@ -246,6 +275,7 @@ pub(crate) fn back_button(state: &State) -> Option<El> {
             Look::Plain,
             back,
         )
+        .help_keys(["Esc"])
     })
 }
 
@@ -253,8 +283,8 @@ pub(crate) fn back_button(state: &State) -> Option<El> {
 pub(crate) fn jaeger_button(state: &State, layout: &Layout) -> El {
     let label = layout.pick("", "Jaeger");
     let icon = Some(&icons::OUT);
-    if url(state).is_none() {
-        return disabled("jaeger", icon, label, "Jaeger isn’t running", Look::Normal);
+    if url(state).is_none() || state.snapshot.is_old() {
+        return disabled("jaeger", icon, label, "Jaeger doesn’t answer", Look::Normal);
     }
     button(
         "jaeger",
@@ -290,4 +320,5 @@ pub(crate) fn show_button() -> El {
         Look::Normal,
         |state, _| open(state),
     )
+    .help_keys(["Enter"])
 }

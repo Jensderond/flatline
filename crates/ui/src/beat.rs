@@ -516,8 +516,7 @@ fn label_of(analysis: &Analysis, finding: &Finding) -> (String, String) {
     let name = match (finding.kind, &finding.place) {
         (Kind::SlowTemplate, Place::Template { name, .. }) => {
             // Much of the stretch can be the work of others.
-            let spans = finding.spans.iter().map(|i| analysis.tree.spans[*i as usize].ms);
-            let stretch: f64 = spans.sum();
+            let stretch = analysis.tree.time(&finding.spans);
             if stretch > finding.cost_ms * 1.5 {
                 let name = format!("{}, in {}", names::shorter(name), texts::time(stretch));
                 return (format!("{cost} of its own"), name);
@@ -597,21 +596,13 @@ pub(crate) fn findings_at(analysis: &Analysis, ms: f64, slack: f64) -> Vec<&Find
 /// What ran at this moment: the innermost work, and the template it is in.
 pub(crate) fn running(analysis: &Analysis, ms: f64) -> (Option<&str>, Option<&str>) {
     let tree = &analysis.tree;
-    let (mut inner, mut template) = (None, None);
-    let mut candidates = 0..tree.tops().len() as u32;
-    while let Some(i) = candidates.clone().find(|i| {
-        let span = &tree.spans[*i as usize];
-        span.start_ms <= ms && ms <= span.start_ms + span.ms
-    }) {
-        if let Some(work) = inner.take()
-            && is_template(analysis, work)
-        {
-            template = Some(work);
-        }
-        let span = &tree.spans[i as usize];
-        inner = Some(span.work as usize);
-        candidates = span.first_child..span.first_child + span.children;
-    }
+    let running = tree.running(ms);
+    let mut works = running
+        .iter()
+        .rev()
+        .map(|span| tree.spans[*span as usize].work as usize);
+    let inner = works.next();
+    let template = works.find(|work| is_template(analysis, *work));
     let work = |i: usize| &tree.works[i];
     (
         inner.map(|i| match work(i).layer {

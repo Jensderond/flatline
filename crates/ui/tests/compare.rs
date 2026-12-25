@@ -441,6 +441,27 @@ fn a_gone_finding_opens_in_the_pinned_request_and_back_is_the_same_row() {
 }
 
 #[test]
+fn from_a_change_through_its_finding_to_the_trace_and_all_the_way_back() {
+    let mut window = Window::comparing(LARGE);
+    let fixed = id(window.now());
+    window.press(Key::Down);
+    let row = window.selected();
+    window.press(Key::Enter);
+    window.press(Key::Enter);
+    assert!(window.app.find("trace").is_some() && window.shows("Marked: N+1 query"));
+    assert_eq!(id(window.now()), id(window.snapshot.pinned.as_ref().unwrap()));
+    assert!(window.shows("Back to the finding") && !window.shows("Back to compare"));
+    window.press(Key::Escape);
+    assert!(window.shows("Back to compare"));
+    window.press(Key::Escape);
+    assert_eq!((id(window.now()), window.selected()), (fixed, row));
+
+    // Straight from the comparison there is no finding to mark.
+    window.click("Trace");
+    assert!(window.shows("What ran") && window.app.find("back").is_none());
+}
+
+#[test]
 fn back_shows_the_newest_load_when_that_was_on_screen() {
     let mut window = Window::comparing(LARGE);
     window.press(Key::Down);

@@ -327,6 +327,8 @@ fn a_new_load_of_the_page_keeps_the_finding_the_row_and_what_is_unfolded() {
     let mut other = same_page(9);
     other.request.path = "/other".into();
     window.arrives(other);
+    assert!(window.shows("Back to the finding"), "someone reads this trace");
+    window.types("n");
     window.wait(1.2);
     starts_anew(&window);
 }
@@ -560,6 +562,231 @@ fn a_statement_that_is_only_sometimes_slow_has_two_rows() {
     assert!(!window.is_marked(&other));
 }
 
+/// 10 menus and 40 icons in 1 s. The last 16 icons are recorded together: they took 8 ms of the 640 ms between them.
+fn shared_renders() -> Analysis {
+    let template = |name: &str, own: f64| json!({ "template.name": name, "template.engine": "twig", "template.kind": "render", "template.self_ms": own });
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 1000.0, page())];
+    for i in 0..24 {
+        spans.push((
+            i + 2,
+            1,
+            "twig icon.twig",
+            100.0 + f64::from(i) * 10.0,
+            0.5,
+            template("icon.twig", 0.5),
+        ));
+    }
+    let mut together = template("icon.twig", 8.0);
+    together["template.calls"] = json!(16);
+    spans.push((90, 1, "twig icon.twig", 340.0, 640.0, together));
+    odd(&spans)
+}
+
+#[test]
+fn renders_that_were_recorded_together_have_a_frame_and_their_real_time() {
+    for size in [(1440.0, 1400.0), (900.0, 1400.0)] {
+        let mut window = Window::with(shared_renders(), size);
+        window.click("Trace");
+        let icons = window.row_with("40× icon.twig");
+        let row = window.words(&icons);
+        assert!(row.contains("20 ms") && !row.contains("652"), "{row}");
+        window.click(&icons);
+        let about = window.words_in("inspector").join(" ");
+        assert!(
+            about.contains("between 100 ms") && about.contains("and 980 ms"),
+            "{about}"
+        );
+        assert!(about.contains("took 20 ms") && about.contains("0.5 ms each"), "{about}");
+        window.press(Key::Enter);
+        let together = window.row_with("25–40.");
+        assert!(window.words(&together).contains("8.0 ms"));
+
+        // How high the red is, in device pixels: a thin line with ends, where a bar is 12 high.
+        let width = window.rect("beat")[2];
+        let pixels = window.app.capture_subtree_pixels(&together).expect("it can be painted");
+        let (wide, rgba) = (pixels.size().0 as usize, pixels.rgba());
+        let red = |x: f32| {
+            let column = wide - ((width - x) * 2.0) as usize;
+            let colours = (0..52).map(|y| &rgba[(y * wide + column) * 4..][..4]);
+            let colours = colours.filter(|p| p[3] > 128);
+            let colours = colours.map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]));
+            colours
+                .filter(|colour| near(*colour, ACCENT) || near(*colour, DIM))
+                .count()
+        };
+        let middle = width * 0.613;
+        assert!((1..=3).contains(&red(middle)), "{}", red(middle));
+        assert!(
+            red(width * 0.34 + 0.6) >= 14 && red(width * 0.98 - 1.0) >= 14,
+            "both ends"
+        );
+
+        // Nobody knows whether one ran just now.
+        let [x, y, ..] = window.rect("beat");
+        window.hover(x + middle, y + 60.0);
+        assert!(!window.words_in("beat-tip").join(" ").contains("icon.twig"));
+    }
+}
+
+#[test]
+fn work_at_the_same_time_is_not_divided() {
+    let calls: Vec<_> = (0..3)
+        .map(|i| (i + 2, 1, "GET", 100.0 + 50.0 * f64::from(i), 300.0, call("a")))
+        .collect();
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 1000.0, page())];
+    spans.extend(calls);
+    spans.push((9, 1, "late", 1100.0, 100.0, json!({})));
+    let mut window = Window::with(odd(&spans), LARGE);
+    window.show(&window.id_of(Kind::SlowHttpCall));
+    let about = |window: &Window| window.words_in("inspector").join(" ");
+    let words = about(&window);
+    assert!(
+        words.contains("took 400 ms") && words.contains("300 ms each, partly at the same time"),
+        "{words}"
+    );
+    assert!(!words.contains("own time"), "{words}");
+    assert!(window.row().ends_with("400 ms 400 ms"), "{}", window.row());
+    window.click(&window.row_with("late"));
+    assert!(about(&window).contains("took 0.0 ms") && !about(&window).contains("own time"));
+}
+
+#[test]
+fn other_values_in_a_new_load_keep_the_row() {
+    let load = |later: u64, first: u32| {
+        let mut r = recorder::Recorder::new(3, NOW + later);
+        for i in 0..12 {
+            r.query(&format!("SELECT * FROM `prices` WHERE `id` = {}", first + i), 1.0);
+        }
+        analyze(&r.finish("GET", "/prices", 200))
+    };
+    let mut window = Window::with(load(5000, 100), LARGE);
+    window.press(Key::Enter);
+    window.press(Key::Right);
+    window.press(Key::Down);
+    window.press(Key::Down);
+    assert!(window.row().contains("2. prices"));
+    window.arrives(load(9000, 700));
+    window.wait(1.2);
+    assert!(window.row().contains("2. prices"), "{}", window.row());
+    assert!(window.words_in("inspector").join(" ").contains("`id` = 701"));
+}
+
+#[test]
+fn a_trace_that_gets_its_last_spans_keeps_the_row_and_what_is_unfolded() {
+    let template = |name: &str| json!({ "template.name": name, "template.engine": "twig", "template.kind": "render", "template.self_ms": 1.0 });
+    let mut spans = Vec::new();
+    for i in 0..12 {
+        let start = 20.0 + 10.0 * f64::from(i);
+        spans.push((
+            30 + i,
+            10 + i,
+            "PDO::query",
+            start,
+            5.0,
+            query("SELECT * FROM `prices` WHERE `id` = ?"),
+        ));
+    }
+    let half = odd(&spans);
+    for i in 0..12 {
+        spans.push((
+            10 + i,
+            2,
+            "twig card.twig",
+            19.0 + 10.0 * f64::from(i),
+            8.0,
+            template("card.twig"),
+        ));
+    }
+    spans.push((2, 1, "twig list.twig", 15.0, 150.0, template("list.twig")));
+    spans.push((1, 0, "GET /odd", 0.0, 200.0, page()));
+    let whole = odd(&spans);
+    assert!(half.request.partial && !whole.request.partial);
+
+    let mut window = Window::open(HIGH);
+    window.arrives(half);
+    window.click(&window.trace_id(0));
+    window.click("Trace");
+    let queries = window.row_with("12× prices");
+    window.click(&queries);
+    window.press(Key::Right);
+    for _ in 0..5 {
+        window.press(Key::Down);
+    }
+    assert!(window.row().contains("5. prices"), "{}", window.row());
+    window.snapshot.requests[0] = Arc::new(whole);
+    window.send();
+    window.wait(0.2);
+    assert!(window.row().contains("5. prices"), "{:?}", window.all_rows());
+    window.row_with("12× card.twig");
+}
+
+#[test]
+fn the_name_above_the_line_is_that_of_the_selected_row() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    assert!(window.words_in("beat").contains(&"exhibition-card.twig".to_owned()));
+    window.click(&window.row_with("timeline.twig"));
+    let words = window.words_in("beat");
+    assert!(words.iter().any(|words| words.contains(" ms to ")), "{words:?}");
+}
+
+#[test]
+fn a_trace_from_a_jaeger_that_is_silent_is_darker_and_does_not_open_there() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    let row = window.row_with("imagetransformindex");
+    assert!(window.bars(&row, ACCENT).is_some());
+    window.snapshot.problem = Some(flatline_core::Problem::JaegerSilent);
+    window.send();
+    window.wait(0.2);
+    assert!(
+        window.bars(&row, ACCENT).is_none() && !window.is_marked(&row),
+        "no bright red"
+    );
+    window.click("jaeger");
+    assert!(window.app.take_url_requests().is_empty());
+    let [_, y, ..] = window.rect("beat");
+    let [x, _, width, _] = window.rect("beat");
+    window.hover(x + width / 2.0, y + 60.0);
+    let hair = window.rect("beat-hair");
+    assert_eq!(hair[1], y);
+    assert!(
+        (hair[1] + hair[3] - window.rect("inspector")[1]).abs() < 1.5,
+        "also under a banner"
+    );
+}
+
+#[test]
+fn the_rows_of_a_request_that_is_coming_in_stand_under_its_shorter_line() {
+    let mut window = Window::open(HIGH);
+    let mut half = same_page(5);
+    half.request.partial = true;
+    window.arrives(half);
+    window.wait(1.2);
+    window.click("Trace");
+    let request = window.row_with("GET /exhibitions");
+    let width = window.rect("beat")[2];
+    let [from, to] = window.bars(&request, DIM).expect("a bar");
+    assert!(from < 1.0 && (to - width * 0.8).abs() < 1.0, "{to} of {width}");
+    // After what is there, no row lights up.
+    let [x, y, ..] = window.rect("beat");
+    window.hover(x + width * 0.9, y + 60.0);
+    assert!(window.boxes_in(&request, 0x1a080b).is_empty());
+}
+
+#[test]
+fn a_statement_that_is_not_recorded_cannot_be_copied() {
+    let unknown = json!({ "db.system.name": "mysql" });
+    let spans = [
+        (1, 0, "GET /odd", 0.0, 100.0, page()),
+        (2, 1, "PDO::query", 10.0, 5.0, unknown),
+    ];
+    let mut window = Window::with(odd(&spans), LARGE);
+    window.click("Trace");
+    window.click(&window.row_with("statement not recorded"));
+    assert!(window.app.find("copy-sql").is_none());
+}
+
 #[test]
 fn starts_where_the_finding_takes_most_time() {
     let mut r = recorder::Recorder::new(3, NOW + 5000);
@@ -691,6 +918,7 @@ fn a_trace_without_its_request_shows_what_is_there() {
     assert!(analysis.request.partial);
     analysis.request.page_load = true;
     let mut window = Window::with(analysis, LARGE);
+    window.click(&window.trace_id(0));
     window.click("Trace");
     let rows = window.all_rows();
     assert!(rows[0].starts_with("the request 30 ms"), "{rows:?}");

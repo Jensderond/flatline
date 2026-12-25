@@ -57,7 +57,11 @@ pub fn work(work: &Work) -> String {
     let (first, rest) = label.split_once(' ').unwrap_or((label, ""));
     let is_verb = first.bytes().all(|letter| letter.is_ascii_uppercase());
     match work.layer {
-        Layer::Templates => short(label).to_owned(),
+        // Blade puts the package before it: `laravel-exceptions-renderer::components.card`.
+        Layer::Templates => match label.split_once("::") {
+            Some((_, name)) if !name.is_empty() => shorter(name).to_owned(),
+            _ => short(label).to_owned(),
+        },
         Layer::Http => label.replacen("https://", "", 1).replacen("http://", "", 1),
         // Some queries come without their text.
         Layer::Database if label == "STATEMENT" => "statement not recorded".to_owned(),
@@ -148,6 +152,7 @@ mod tests {
     fn names_what_a_row_did() {
         let named = |layer: Layer, label: &str| {
             work(&Work {
+                id: 0,
                 label: label.into(),
                 layer,
                 detail: String::new(),
@@ -166,6 +171,9 @@ mod tests {
         }
         assert_eq!(named(Layer::Http, "GET https://a.test/b"), "GET a.test/b");
         assert_eq!(named(Layer::Templates, "_parts/card.twig"), "card.twig");
+        let package = "laravel-exceptions-renderer::components.frame-code";
+        assert_eq!(named(Layer::Templates, package), "frame-code");
+        assert_eq!(named(Layer::Templates, "components.mega-menu"), "components.mega-menu");
         assert_eq!(named(Layer::Php, "SELECT something"), "SELECT something");
     }
 
