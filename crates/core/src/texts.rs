@@ -6,6 +6,7 @@ use crate::finding::{ErrorEvidence, Evidence, Finding, Group, Kind, Place, Queri
 use crate::findings::unmeasured;
 use crate::intervals::ms;
 use crate::limits;
+use crate::loops;
 use crate::model::Model;
 use crate::project::{Problem, Project};
 use crate::secrets::without_secret_values;
@@ -961,10 +962,11 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
     } else {
         "not received"
     };
-    let most = |identical: bool| {
-        let rows = model.statements.iter().filter(|row| !identical || row.identical);
-        format!("most: {}×", count(rows.map(|row| row.runs.len()).max().unwrap_or(0)))
-    };
+    // By the rules of the findings: a figure that is over its limit here has a finding.
+    let most = |times: Option<usize>| format!("most: {}×", count(times.unwrap_or(0)));
+    let statements = || 0..model.statements.len();
+    let repeated = || most(statements().map(|i| loops::times(model, i)).max());
+    let same = statements().flat_map(|i| model.same_queries(i));
     let slowest = |times: Vec<f64>, none: &str| match times.into_iter().reduce(f64::max) {
         Some(slowest) => format!("slowest: {}", time(slowest)),
         None => none.to_owned(),
@@ -974,17 +976,17 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
         (
             "N+1 queries",
             format!("{}× the same one in a row", limits::REPEATED_QUERY),
-            most(false),
+            repeated(),
         ),
         (
             "Duplicate queries",
             format!("{}× the very same one", limits::DUPLICATE_QUERY),
-            most(true),
+            most(same.map(|runs| runs.len()).max()),
         ),
         (
             "Repeated queries",
             format!("{}× the same one", limits::REPEATED_QUERY),
-            most(false),
+            repeated(),
         ),
         (
             "Slow queries",
@@ -1005,7 +1007,8 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
             "Templates rendered often",
             format!("{}× the same one", limits::TEMPLATE_RENDERS),
             templates.map_or(not_measured.to_owned(), |rows| {
-                format!("most: {}×", count(rows.iter().map(|row| row.count).max().unwrap_or(0)))
+                let renders = rows.iter().filter(|row| row.is_render());
+                most(renders.map(|row| row.count).max())
             }),
         ),
         (
@@ -1031,15 +1034,13 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
         (
             "Unexplained PHP time",
             format!("{} without a span", time(limits::UNEXPLAINED_MS)),
-            format!(
-                "longest: {}",
-                time(
-                    unmeasured(model)
-                        .iter()
-                        .map(|(start, end)| ms(end - start))
-                        .fold(0.0, f64::max)
-                )
-            ),
+            if model.trace.is_complete() {
+                let gaps = unmeasured(model);
+                let gaps = gaps.iter().map(|(start, end)| ms(end - start));
+                format!("longest: {}", time(gaps.fold(0.0, f64::max)))
+            } else {
+                not_measured.to_owned()
+            },
         ),
     ];
     rows.map(|(what, limit, this_request)| Check {

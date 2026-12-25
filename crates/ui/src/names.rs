@@ -63,8 +63,6 @@ pub fn work(work: &Work) -> String {
             _ => short(label).to_owned(),
         },
         Layer::Http => label.replacen("https://", "", 1).replacen("http://", "", 1),
-        // Some queries come without their text.
-        Layer::Database if label == "STATEMENT" => "statement not recorded".to_owned(),
         Layer::Database if is_verb && !rest.is_empty() => {
             let total = rest.split_once(' ');
             let total = total.filter(|(name, _)| ["COUNT", "SUM", "MIN", "MAX", "AVG"].contains(name));
@@ -166,7 +164,7 @@ mod tests {
             ("INSERT queue", "insert queue"),
             ("SELECT", "SELECT"),
             ("PDO::connect", "PDO::connect"),
-            ("STATEMENT", "statement not recorded"),
+            ("statement not recorded", "statement not recorded"),
         ] {
             assert_eq!(named(Layer::Database, label), name);
         }

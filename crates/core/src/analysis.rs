@@ -21,7 +21,7 @@ pub struct Analysis {
     pub heartbeat: Heartbeat,
     /// Most important first.
     pub findings: Vec<Finding>,
-    /// What stayed just under the limits, by `limits::NEAR`. Only to compare with: it has no texts.
+    /// What stayed just under the limits, so that half of a finding can be left in it. Only to compare with: it has no texts.
     pub near: Vec<Finding>,
     /// Findings to show together. Empty when `limits::GROUP_BY_TEMPLATE` is off.
     pub groups: Vec<Group>,
@@ -286,11 +286,7 @@ fn totals(model: &Model) -> Totals {
                 unmeasured: root.amount("template.unmeasured") as usize,
             },
             None => TemplateTotals {
-                renders: rows
-                    .iter()
-                    .filter(|row| matches!(row.kind.as_str(), "render" | "embed"))
-                    .map(|row| row.count)
-                    .sum(),
+                renders: rows.iter().filter(|row| row.is_render()).map(|row| row.count).sum(),
                 total_ms: rows.iter().map(|row| row.self_ms).sum(),
                 unmeasured: 0,
             },

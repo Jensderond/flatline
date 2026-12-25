@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Layer, Request};
-use crate::finding::{Finding, Kind};
+use crate::finding::{Evidence, Finding, Kind};
 use crate::limits;
 use crate::matching::{self, Match};
 use crate::texts::time;
@@ -273,6 +273,15 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
                 left_was = left_now.and_then(|now| now.php_left(more));
             }
         }
+        if kind == Kind::DuplicateQuery {
+            // Under its limit no text runs twice, so what is left are other queries, each of which runs once.
+            if now.is_empty() && are_literal(&found.current) {
+                left_now = left_now.map(|left| Amount { count: 1.0, ..left });
+            }
+            if was.is_empty() && are_literal(&found.pinned) {
+                left_was = left_was.map(|left| Amount { count: 1.0, ..left });
+            }
+        }
         let what = what(kind, (was.is_empty(), left_was), (now.is_empty(), left_now));
         let (was_ms, now_ms) = (left_was.map(|amount| amount.ms), left_now.map(|amount| amount.ms));
         let any = |indexes: &[usize], is: fn(&Finding) -> bool, analysis: &Analysis| {
@@ -303,6 +312,14 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
     }
     rows.sort_by(|(a, a_size), (b, b_size)| (a.dev, a.what).cmp(&(b.dev, b.what)).then(b_size.total_cmp(a_size)));
     rows.into_iter().map(|(change, _)| change).collect()
+}
+
+/// Whether the SQL of these queries says which of them are the same.
+fn are_literal(findings: &[&Finding]) -> bool {
+    findings.iter().all(|finding| match &finding.evidence {
+        Evidence::Queries(queries) => queries.statements.iter().all(|row| row.literal),
+        _ => false,
+    })
 }
 
 /// How much there is of a problem.

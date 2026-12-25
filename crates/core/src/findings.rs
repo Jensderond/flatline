@@ -11,7 +11,7 @@ use crate::finding::{
 use crate::intervals::{Interval, burst_intervals, clip, covered, gaps, merge, ms};
 use crate::limits;
 use crate::loops;
-use crate::model::{Call, Model, NOT_RECORDED, Query, Role, Template, calls_of};
+use crate::model::{Call, Model, NOT_RECORDED, Query, Role, Template, are_identical, calls_of};
 use crate::sql;
 use crate::texts;
 
@@ -260,10 +260,7 @@ impl Finder<'_> {
                     .text
                     .to_owned(),
             ),
-            _ => {
-                let text = self.model.trace.spans[i].first_text(&["db.query.text", "db.statement"]);
-                text.map(str::to_owned)
-            }
+            _ => self.model.trace.spans[i].sql().map(str::to_owned),
         };
         let sql = members.iter().find_map(|i| statement_of(*i));
         let origin = exception.and_then(|e| origin(&e.stack));
@@ -340,23 +337,22 @@ impl Finder<'_> {
             let rows: Vec<(usize, Vec<&Query>)> = found.statements.iter().map(|s| (*s, runs(*s))).collect();
             self.query_finding(kind, &rows, Some((found.rounds, bursts)));
         }
-        for (i, statement) in model.statements.iter().enumerate().filter(|(i, _)| !done[*i]) {
-            // The page can't reuse an answer that another site got, not even when that is the same site.
-            let mut sites: BTreeMap<Option<usize>, Vec<&Query>> = BTreeMap::new();
-            for query in runs(i) {
-                sites.entry(model.site[query.span]).or_default().push(query);
+        for i in (0..model.statements.len()).filter(|i| !done[*i]) {
+            let mut duplicates = model.same_queries(i);
+            duplicates.retain(|same| same.len() >= limits::DUPLICATE_QUERY);
+            let in_duplicate: HashSet<usize> = duplicates.iter().flatten().map(|query| query.span).collect();
+            for same in duplicates {
+                self.query_finding(Kind::DuplicateQuery, &[(i, same)], None);
             }
-            for mut runs in sites.into_values() {
-                let is_duplicate = statement.identical && !sql::is_session(statement.text);
-                if is_duplicate && runs.len() >= limits::DUPLICATE_QUERY {
-                    self.query_finding(Kind::DuplicateQuery, &[(i, runs)], None);
-                    continue;
+            // Several slow runs of one statement are one problem, but a called site has its own.
+            let mut slow: BTreeMap<Option<usize>, Vec<&Query>> = BTreeMap::new();
+            for query in runs(i) {
+                if ms(query.time()) >= limits::SLOW_QUERY_MS && !in_duplicate.contains(&query.span) {
+                    slow.entry(model.site[query.span]).or_default().push(query);
                 }
-                // Several slow runs of one statement are one problem.
-                runs.retain(|query| ms(query.time()) >= limits::SLOW_QUERY_MS);
-                if !runs.is_empty() {
-                    self.query_finding(Kind::SlowQuery, &[(i, runs)], None);
-                }
+            }
+            for runs in slow.into_values() {
+                self.query_finding(Kind::SlowQuery, &[(i, runs)], None);
             }
         }
     }
@@ -404,13 +400,14 @@ impl Finder<'_> {
             let statement = &model.statements[*statement];
             let times: Vec<u64> = runs.iter().map(|q| q.time()).collect();
             StatementRuns {
-                sql: statement.text.to_owned(),
+                sql: runs.first().map_or(statement.text, |query| query.text).to_owned(),
                 normalized: statement.normalized.clone(),
                 table: sql::main_table(&statement.normalized).map(str::to_owned),
                 count: times.len(),
                 total_ms: ms(times.iter().sum()),
                 slowest_ms: ms(times.iter().copied().max().unwrap_or(0)),
-                identical: statement.identical,
+                identical: are_identical(runs),
+                literal: runs.iter().all(|query| query.literal),
             }
         };
         let mut rows: Vec<StatementRuns> = found.iter().map(row).collect();
@@ -561,8 +558,7 @@ impl Finder<'_> {
     /// One finding for each template, so that its time isn't counted twice. One slow render is a slow template, also when
     /// there are many quick ones.
     fn template_problem(&self, template: &Template) -> Option<Kind> {
-        let renders = matches!(template.kind.as_str(), "render" | "embed");
-        let is_loop = renders && template.count >= limits::TEMPLATE_RENDERS;
+        let is_loop = template.is_render() && template.count >= limits::TEMPLATE_RENDERS;
         let average = template.own_ms / template.count.max(1) as f64;
         let slow = if is_loop {
             average.max(template.slowest_ms)
@@ -919,7 +915,7 @@ pub(crate) fn renders(model: &Model, name: &str) -> usize {
         .templates
         .iter()
         .flatten()
-        .filter(|t| t.name == name && matches!(t.kind.as_str(), "render" | "embed"));
+        .filter(|t| t.name == name && t.is_render());
     rows.map(|t| {
         t.count
             .max(t.spans.iter().map(|i| calls_of(&model.trace.spans[*i])).sum())

@@ -62,6 +62,8 @@ enum Attribute {
     Number(f64),
 }
 
+const URL: [&str; 2] = ["url.full", "http.url"];
+
 impl Span {
     pub fn text(&self, key: &str) -> Option<&str> {
         self.attributes
@@ -78,6 +80,16 @@ impl Span {
         keys.iter()
             .filter_map(|key| self.text(key))
             .find(|text| !text.is_empty())
+    }
+
+    /// The statement of a query, or of its prepare.
+    pub fn sql(&self) -> Option<&str> {
+        self.first_text(&["db.query.text", "db.statement"])
+    }
+
+    /// The whole address that it is about.
+    pub fn url(&self) -> Option<&str> {
+        self.first_text(&URL)
     }
 
     pub fn number(&self, key: &str) -> Option<f64> {
@@ -316,9 +328,7 @@ impl RawAttribute {
             double_value,
         } = self.value;
         let value = match string_value {
-            Some(text) if ["url.full", "http.url"].contains(&self.key.as_str()) => {
-                Attribute::Text(address_without_credentials(text))
-            }
+            Some(text) if URL.contains(&self.key.as_str()) => Attribute::Text(address_without_credentials(text)),
             Some(text) => Attribute::Text(without_credentials(text)),
             None => Attribute::Number(number(&int_value.or(double_value)?)?),
         };

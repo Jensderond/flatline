@@ -12,7 +12,7 @@ use crate::finding::Range;
 use crate::findings::since;
 use crate::intervals::{Interval, burst_intervals, clip, covered, hull, merge, ms};
 use crate::limits::REPEATED_QUERY;
-use crate::model::{Model, Role, calls_of};
+use crate::model::{Model, NOT_RECORDED, Role, calls_of};
 use crate::sql;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -370,20 +370,11 @@ impl Works {
         let (layer, key, detail) = match model.roles[i] {
             Role::Query(query) => {
                 let statement = &model.statements[model.queries[query].statement];
-                let text = span.first_text(&["db.query.text", "db.statement"]);
+                let text = span.sql();
                 (Layer::Database, &statement.normalized, text.unwrap_or(statement.text))
             }
-            Role::Database => (
-                Layer::Database,
-                &span.name,
-                span.first_text(&["db.query.text", "db.statement"])
-                    .unwrap_or(&span.name),
-            ),
-            Role::Http => (
-                Layer::Http,
-                &span.name,
-                span.first_text(&["url.full", "http.url"]).unwrap_or(&span.name),
-            ),
+            Role::Database => (Layer::Database, &span.name, span.sql().unwrap_or(&span.name)),
+            Role::Http => (Layer::Http, &span.name, span.url().unwrap_or(&span.name)),
             Role::Template => (
                 Layer::Templates,
                 &span.name,
@@ -402,6 +393,7 @@ impl Works {
         }
         let schema = matches!(model.roles[i], Role::Query(q) if model.statements[model.queries[q].statement].schema);
         let label = match model.roles[i] {
+            Role::Query(_) if key == NOT_RECORDED => key.trim_matches(['(', ')']).to_owned(),
             Role::Query(_) => sql::brief(key),
             Role::Http => format!("{} {key}", span.text("http.request.method").unwrap_or_default())
                 .trim()

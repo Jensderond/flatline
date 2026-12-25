@@ -192,9 +192,23 @@ class Recount:
         runs = [q for q in self.queries if q['norm'] in norms]
         if kind in ('duplicate_query', 'slow_query'):
             runs = [q for q in runs if bool(self.called_from(q['span'])) == evidence['in_called_site']]
+        if kind == 'duplicate_query':
+            runs = [q for q in runs if q['sql'] == evidence['statements'][0]['sql']]
         if kind == 'slow_query':
-            runs = [q for q in runs if union(self.clipped(q['parts'])) >= 50 * MS]
+            twice = {id(q) for same in self.duplicates() for q in same}
+            runs = [q for q in runs if id(q) not in twice and union(self.clipped(q['parts'])) >= 50 * MS]
         return [q['parts'] for q in runs]
+
+    @cache
+    def duplicates(self):
+        """Queries that one site sends more than once with exactly the same text, without placeholders."""
+        same = {}
+        for q in self.queries:
+            literal = q['sql'] != NOT_RECORDED and not re.search(r'\?|:\w', re.sub(r"'(?:[^'\\]|\\.|'')*'", '', q['sql']))
+            session = re.match(r'(SET|USE|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|LOCK|UNLOCK)\b', q['norm'], re.I)
+            if literal and not session:
+                same.setdefault((self.called_from(q['span']), q['sql']), []).append(q)
+        return [runs for runs in same.values() if len(runs) >= 2]
 
     @cache
     def troubled_calls(self):
@@ -279,17 +293,11 @@ class Recount:
         for norm, queries in groups.items():
             if schema.search(norm) or len(queries) >= 10:
                 continue
-            texts = {q['sql'] for q in queries}
-            literal = len(texts) == 1 and texts != {NOT_RECORDED} and not re.search(r'\?|:\w', re.sub(r"'(?:[^'\\]|\\.|'')*'", '', *texts))
-            session = re.match(r'(SET|USE|BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|LOCK|UNLOCK)\b', norm, re.I)
-            sites = {}
-            for q in queries:
-                sites.setdefault(self.called_from(q['span']), []).append(q)
-            for runs in sites.values():
-                if literal and not session and len(runs) >= 2:
-                    found['duplicate_query'] += 1
-                elif any(union(self.clipped(q['parts'])) >= 50 * MS for q in runs):
-                    found['slow_query'] += 1
+            twice = [same for same in self.duplicates() if same[0]['norm'] == norm]
+            found['duplicate_query'] += len(twice)
+            others = [q for q in queries if not any(q in same for same in twice)]
+            slow = {self.called_from(q['span']) for q in others if union(self.clipped(q['parts'])) >= 50 * MS}
+            found['slow_query'] += len(slow)
 
         cursor = self.root['from']
         work = [s for s in self.spans if s is not self.root and s.get('kind') not in (2, 'SPAN_KIND_SERVER')]

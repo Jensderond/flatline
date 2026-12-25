@@ -226,3 +226,28 @@ fn a_pin_that_cannot_be_saved_leaves_nothing_behind() {
 fn something_else_than_a_trace_is_not_pinned() {
     assert!(Pin::new(site(Framework::Craft), b"404 page not found").is_err());
 }
+
+#[test]
+fn a_duplicate_is_gone_when_only_other_values_are_left() {
+    let page = |ids: &[u32]| {
+        request(|r| {
+            for id in ids {
+                r.query(&format!("select * from `posts` where `id` = {id}"), 30.0);
+                r.php(1.0);
+            }
+        })
+        .analyze()
+    };
+    let (twice, once) = (page(&[5, 5, 6]), page(&[5, 6]));
+    let said = |pinned, now| compare(pinned, now).summary;
+    assert_eq!(said(&twice, &once), "Duplicate query is gone.");
+    assert_eq!(said(&once, &twice), "1 new finding.");
+    // With placeholders nobody knows whether these two are the same.
+    let unknown = request(|r| {
+        for _ in 0..2 {
+            r.query("select * from `posts` where `id` = ?", 30.0);
+            r.php(1.0);
+        }
+    });
+    assert_eq!(said(&twice, &unknown.analyze()), "The same findings as before.");
+}

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::intervals::{Interval, bursts};
+use crate::intervals::{Interval, bursts, hull};
 use crate::limits;
 use crate::model::Model;
 
@@ -79,24 +79,32 @@ fn keeps_pace(first: &[u64], other: &[u64]) -> Option<usize> {
     (fits && enough(rounds, first.len()) && enough(rounds * runs, other.len())).then_some(runs)
 }
 
+fn runs(model: &Model, statement: usize) -> Vec<Interval> {
+    let runs = model.statements[statement].runs.iter();
+    runs.map(|q| (model.queries[*q].start, model.queries[*q].end)).collect()
+}
+
+/// How often a statement runs, as far as that can be a loop.
+pub(crate) fn times(model: &Model, statement: usize) -> usize {
+    let runs = runs(model, statement);
+    let (start, end) = hull(&runs);
+    let busy: u64 = runs.iter().map(|(start, end)| end - start).sum();
+    // Queries that overlap don't run one after another.
+    let at_once = busy as f64 > (end - start).max(1) as f64 * 1.05;
+    if model.statements[statement].schema || at_once {
+        0
+    } else {
+        runs.len()
+    }
+}
+
 /// A statement that runs often enough, one run at a time.
 fn repeated(model: &Model, statement: usize) -> Option<Repeated> {
+    if times(model, statement) < limits::REPEATED_QUERY {
+        return None;
+    }
     let row = &model.statements[statement];
-    let count = row.runs.len();
-    if row.schema || count < limits::REPEATED_QUERY {
-        return None;
-    }
-    let runs: Vec<Interval> = row
-        .runs
-        .iter()
-        .map(|q| (model.queries[*q].start, model.queries[*q].end))
-        .collect();
-    let window = crate::intervals::hull(&runs);
-    let busy: u64 = runs.iter().map(|(start, end)| end - start).sum();
-    // Queries that overlap don't run one after another, so they are no loop.
-    if busy as f64 > (window.1 - window.0).max(1) as f64 * 1.05 {
-        return None;
-    }
+    let runs = runs(model, statement);
     Some(Repeated {
         statement,
         starts: runs.iter().map(|run| run.0).collect(),

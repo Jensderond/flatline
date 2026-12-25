@@ -3,7 +3,7 @@
 mod common;
 
 use common::{close, kinds, large, only, request};
-use flatline_core::{Evidence, Finding, Kind, Layer, ListItem, Place, Queries};
+use flatline_core::{Analysis, Check, Evidence, Finding, Kind, Layer, ListItem, Place, Queries, Trace};
 use serde_json::json;
 
 const AUTHOR: &str = "select * from `authors` where `id` = ? limit 1";
@@ -178,6 +178,100 @@ fn duplicate_query_needs_the_same_text_without_placeholders() {
             .is_empty()
     );
     assert!(play("SAVEPOINT a", "SAVEPOINT a").findings.is_empty());
+}
+
+#[test]
+fn a_duplicate_is_found_beside_the_same_statement_with_other_values() {
+    let play = |ids: &[u32]| {
+        request(|r| {
+            for id in ids {
+                r.query(&format!("select * from `posts` where `id` = {id}"), 20.0);
+                r.php(1.0);
+            }
+        })
+        .analyze()
+    };
+    let analysis = play(&[6, 5, 5, 7, 5]);
+    let finding = only(&analysis);
+    assert_eq!((finding.kind, finding.count), (Kind::DuplicateQuery, 3));
+    assert!(close(finding.cost_ms, 60.0) && close(finding.max_gain_ms, 40.0));
+    let row = &queries(finding).statements[0];
+    assert!(row.sql.ends_with("= 5") && row.identical, "{}", row.sql);
+    assert_eq!(finding.fixes, ["Run it once and pass the result on."]);
+
+    let analysis = play(&[5, 6, 5, 6]);
+    assert_eq!(kinds(&analysis), [Kind::DuplicateQuery; 2]);
+    assert_ne!(analysis.findings[0].id, analysis.findings[1].id);
+    assert!(play(&[1, 2, 3, 4]).findings.is_empty());
+}
+
+/// The figures of a request without findings, with the limit of each. `None` when it isn't a figure.
+fn over_the_limit(analysis: &Analysis) -> Vec<&Check> {
+    let figure = |words: &str| {
+        let mut words = words.split_whitespace();
+        let number = words.find(|word| word.starts_with(|c: char| c.is_ascii_digit()))?;
+        let value: f64 = number.trim_end_matches(['×', ',']).replace(',', "").parse().ok()?;
+        Some(if words.next() == Some("s") {
+            value * 1000.0
+        } else {
+            value
+        })
+    };
+    let is_over =
+        |check: &&Check| figure(&check.this_request) >= figure(&check.limit) && figure(&check.limit).is_some();
+    analysis.checks.iter().filter(is_over).collect()
+}
+
+#[test]
+fn what_stayed_under_the_limits_shows_no_figure_over_one() {
+    let transactions = request(|r| {
+        for _ in 0..3 {
+            r.query("BEGIN", 0.1);
+            r.query("COMMIT", 0.1);
+        }
+    });
+    let mut at_once = request(|r| {
+        (0..12).for_each(|_| _ = r.query(AUTHOR, 0.0));
+        r.php(60.0);
+    });
+    for i in 0..12 {
+        beside(&mut at_once, i, 10.0, 40.0);
+    }
+    let calls = String::from_utf8(request(|r| r.template("page.twig", |r| r.php(5.0))).json()).unwrap();
+    let calls = calls.replace(r#"\"count\":1,"#, r#"\"count\":60,"#);
+    let calls = calls.replace(r#"\"kind\":\"render\""#, r#"\"kind\":\"macro\""#);
+    let calls = Trace::from_json(calls.as_bytes()).unwrap();
+    // A pause in a request that is still coming in says nothing.
+    let mut spans = request(|r| {
+        r.query("select 1 from `a`", 1.0);
+        r.php(300.0);
+        r.query("select 1 from `b`", 1.0);
+    })
+    .spans();
+    spans.pop();
+    let partial = Trace::from_json(&common::answer(&spans)).unwrap();
+
+    let site = common::site(flatline_core::Framework::Craft);
+    for (what, analysis) in [
+        ("transactions", transactions.analyze()),
+        ("queries at once", at_once.analyze()),
+        ("macros", Analysis::new(&calls, &site)),
+        ("partial", Analysis::new(&partial, &site)),
+    ] {
+        assert!(analysis.findings.is_empty(), "{what}: {:?}", kinds(&analysis));
+        let over = over_the_limit(&analysis);
+        assert!(over.is_empty(), "{what}: {over:?}");
+    }
+    assert_eq!(
+        over_the_limit(&twelve_times()).len(),
+        2,
+        "this can see one that is over"
+    );
+}
+
+/// N+1 and repeated queries have the same figure in the checks.
+fn twelve_times() -> Analysis {
+    request(|r| (0..12).for_each(|_| _ = r.query(AUTHOR, 1.0))).analyze()
 }
 
 #[test]

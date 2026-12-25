@@ -13,7 +13,7 @@ pub(crate) struct Model<'a> {
     /// The request from start to end, or what has arrived of it.
     pub window: Interval,
     /// In order of their start.
-    pub queries: Vec<Query>,
+    pub queries: Vec<Query<'a>>,
     pub statements: Vec<Statement<'a>>,
     pub calls: Vec<Call>,
     /// `None` when not measured, which is not the same as none.
@@ -52,27 +52,33 @@ pub(crate) enum Role {
     Php,
 }
 
-pub(crate) struct Query {
+pub(crate) struct Query<'a> {
     pub span: usize,
     pub statement: usize,
+    /// As it was sent, and whether that is all of it: known, and without placeholders.
+    pub text: &'a str,
+    pub literal: bool,
     pub start: u64,
     pub end: u64,
     /// The query with its prepare and fetch, as far as they lie within the request.
     pub parts: Vec<Interval>,
 }
 
-impl Query {
+impl Query<'_> {
     pub fn time(&self) -> u64 {
         covered(self.parts.clone())
     }
+}
+
+/// Whether these runs are the very same query.
+pub(crate) fn are_identical(runs: &[&Query]) -> bool {
+    runs.iter().all(|query| query.literal && query.text == runs[0].text)
 }
 
 pub(crate) struct Statement<'a> {
     pub normalized: String,
     /// The text of the first run.
     pub text: &'a str,
-    /// Every run had exactly this text, and there are no placeholders in it.
-    pub identical: bool,
     pub schema: bool,
     /// Indexes in `queries`.
     pub runs: Vec<usize>,
@@ -121,6 +127,13 @@ pub(crate) struct Template {
     pub spans: Vec<usize>,
 }
 
+impl Template {
+    /// Not a macro or a block, which are calls inside a template.
+    pub fn is_render(&self) -> bool {
+        matches!(self.kind.as_str(), "render" | "embed")
+    }
+}
+
 pub(crate) struct Files {
     pub count: usize,
     pub ms: f64,
@@ -158,7 +171,6 @@ struct TemplateRow {
     files_ms: f64,
 }
 
-const STATEMENT: [&str; 2] = ["db.query.text", "db.statement"];
 /// Stands in the place of a statement that the trace doesn’t have.
 pub const NOT_RECORDED: &str = "(statement not recorded)";
 
@@ -243,6 +255,25 @@ impl<'a> Model<'a> {
         self.templates.as_ref()?.get(*row)
     }
 
+    /// The runs of a statement that could be duplicates of each other: exactly the same text, asked by the same site. The
+    /// page can't reuse an answer that another site got, not even when that is the same site.
+    pub fn same_queries(&self, statement: usize) -> Vec<Vec<&Query<'a>>> {
+        let statement = &self.statements[statement];
+        let mut groups: Vec<Vec<&Query>> = Vec::new();
+        if statement.schema || sql::is_session(statement.text) {
+            return groups;
+        }
+        let mut known: HashMap<(Option<usize>, &str), usize> = HashMap::new();
+        for query in statement.runs.iter().map(|q| &self.queries[*q]).filter(|q| q.literal) {
+            let group = *known.entry((self.site[query.span], query.text)).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[group].push(query);
+        }
+        groups
+    }
+
     /// Of all database work: queries, and also connecting, preparing and fetching.
     pub fn database(&self) -> impl Iterator<Item = (usize, Interval)> {
         self.with_role(|role| matches!(role, Role::Query(_) | Role::Database))
@@ -261,8 +292,9 @@ impl<'a> Model<'a> {
 
     fn read_queries(&mut self, roles: &mut [Role]) {
         let spans = &self.trace.spans;
-        let own_text = |span: &'a Span| span.first_text(&STATEMENT);
-        let mut texts: HashMap<&str, usize> = HashMap::new();
+        let own_text = |span: &'a Span| span.sql();
+        // The index of its statement, and whether the text is literal.
+        let mut texts: HashMap<&str, (usize, bool)> = HashMap::new();
         let mut statements: HashMap<String, usize> = HashMap::new();
         // Prepared statement or query → the queries that ran it.
         let mut ran: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -272,23 +304,21 @@ impl<'a> Model<'a> {
             let text = own_text(span).or_else(|| span.links.iter().find_map(|link| own_text(&spans[*link])));
             let text = text.unwrap_or(NOT_RECORDED);
             let known = self.statements.len();
-            let statement = *texts.entry(text).or_insert_with(|| {
+            let (statement, literal) = *texts.entry(text).or_insert_with(|| {
                 let normalized = sql::normalize(text);
-                *statements.entry(normalized.clone()).or_insert_with(|| {
+                let statement = *statements.entry(normalized.clone()).or_insert_with(|| {
                     self.statements.push(Statement {
                         schema: sql::is_schema(&normalized),
-                        identical: text != NOT_RECORDED && !sql::has_placeholders(text),
                         normalized,
                         text,
                         runs: Vec::new(),
                     });
                     known
-                })
+                });
+                (statement, text != NOT_RECORDED && !sql::has_placeholders(text))
             });
             let query = self.queries.len();
-            let row = &mut self.statements[statement];
-            row.identical &= row.text == text;
-            row.runs.push(query);
+            self.statements[statement].runs.push(query);
             ran.entry(i).or_default().push(query);
             for link in &span.links {
                 ran.entry(*link).or_default().push(query);
@@ -297,6 +327,8 @@ impl<'a> Model<'a> {
             self.queries.push(Query {
                 span: i,
                 statement,
+                text,
+                literal,
                 start: span.start,
                 end: span.end,
                 parts: clip([span.interval()], self.window),
@@ -325,9 +357,9 @@ impl<'a> Model<'a> {
             } else if let Some(text) = own_text(span) {
                 let first = self.queries.partition_point(|q| q.start < span.start);
                 let within = self.queries[first..].iter().take_while(|q| q.start <= span.end);
-                let owner = within
-                    .into_iter()
-                    .find(|q| q.end <= span.end && texts.get(text) == Some(&q.statement));
+                let owner = within.into_iter().find(|q| {
+                    q.end <= span.end && texts.get(text).map(|(statement, _)| *statement) == Some(q.statement)
+                });
                 self.shown_by[i] = owner.map(|q| q.span);
             }
         }
@@ -505,10 +537,7 @@ fn role(trace: &Trace, i: usize) -> Role {
 }
 
 fn read_call(i: usize, span: &Span) -> Call {
-    let url = span
-        .first_text(&["url.full", "http.url"])
-        .unwrap_or(&span.name)
-        .to_owned();
+    let url = span.url().unwrap_or(&span.name).to_owned();
     let (host, path) = host_and_path(&url);
     let status = span.number("http.response.status_code").map(|code| code as u16);
     let refused = status.filter(|code| *code >= 400).map(|code| format!("status {code}"));

@@ -138,6 +138,8 @@ pub struct StatementRuns {
     pub slowest_ms: f64,
     /// Every run had exactly the same text, without placeholders.
     pub identical: bool,
+    /// No run had placeholders, so the texts say whether two runs were the same.
+    pub literal: bool,
 }
 
 impl StatementRuns {
