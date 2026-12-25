@@ -1,6 +1,7 @@
 //! What is selected, and what keys do with it. `follow.rs` has what new data does.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Finding, ListItem};
@@ -9,7 +10,9 @@ use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 use crate::compare::{self, Compare};
 use crate::follow::{self, Follow};
 use crate::snapshot::Snapshot;
+use crate::states::{self, Copied};
 use crate::tabs::Tab;
+use crate::theme::Reds;
 use crate::trace::{self, Trace};
 
 /// Where the data comes from: this Mac, or later a server.
@@ -37,6 +40,10 @@ pub(crate) struct Window {
     /// The requests are over a small window. Closes when the window grows.
     pub drawer: Cell<bool>,
     pub reduced_motion: Cell<bool>,
+    /// Milliseconds since 1970.
+    pub now_ms: Cell<i64>,
+    /// The detail of the finding isn't at its top any more.
+    pub scrolled: Rc<Cell<bool>>,
 }
 
 pub struct State {
@@ -62,6 +69,7 @@ pub struct State {
     pub(crate) pointer: Option<[f32; 2]>,
     /// The ID of the finding under the pointer in the list.
     pub(crate) peek: Option<String>,
+    pub(crate) copied: Copied,
     pub(crate) window: Window,
 }
 
@@ -83,6 +91,7 @@ impl State {
             menu: None,
             pointer: None,
             peek: None,
+            copied: Copied::default(),
             window: Window::default(),
         }
     }
@@ -99,6 +108,11 @@ impl State {
     pub fn finding(&self) -> Option<&Finding> {
         let id = self.finding.as_ref()?;
         self.analysis()?.findings.iter().find(|finding| finding.id == *id)
+    }
+
+    /// The reds for the figures on screen: darker when nothing answers any more.
+    pub(crate) fn reds(&self) -> Reds {
+        if self.snapshot.is_old() { Reds::OLD } else { Reds::LIVE }
     }
 
     /// The requests that the filter lets through.
@@ -217,7 +231,7 @@ impl State {
             return self.key_in_menu(&event.key);
         }
         // The parts of the window have keys of their own, which come first.
-        let parts = [follow::key, trace::key, compare::key];
+        let parts = [follow::key, states::key, trace::key, compare::key];
         if parts.iter().any(|key| key(self, &event.key, tx)) {
             return true;
         }

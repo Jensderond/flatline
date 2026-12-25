@@ -8,7 +8,7 @@ use flatline_core::{
 use regex::Regex;
 use rune::{El, ScrollSpec, Span, col, el, rich, row, spacer, text};
 
-use crate::controls::{Choice, Look, button, choices, icons, later, tile};
+use crate::controls::{Choice, Look, button, choices, icons, later, tile_in};
 use crate::findings::in_group;
 use crate::sql;
 use crate::state::State;
@@ -16,20 +16,20 @@ use crate::theme::*;
 use crate::trace;
 
 pub fn view(state: &State, analysis: &Analysis, finding: &Finding, layout: &Layout) -> El {
+    let conclusion = conclusion(analysis, finding, layout, state.reds());
     // From here on the evidence stands beside the conclusion.
     let wide = layout.right >= 900.0;
     let (x, top, bottom) = layout.pick((20.0, 14.0, 20.0), (24.0, 18.0, 24.0));
     let body = if wide {
         row()
             .gap(40.0)
-            .child(conclusion(analysis, finding, layout).w(420.0))
+            .child(conclusion.w(420.0))
             .child(evidence(state, finding).grow(1.0).min_w(0.0))
     } else {
         let above = layout.pick(16.0, 20.0);
-        col()
-            .child(conclusion(analysis, finding, layout))
-            .child(evidence(state, finding).mt(above))
+        col().child(conclusion).child(evidence(state, finding).mt(above))
     };
+    let scrolled = state.window.scrolled.clone();
     // Another finding starts at its top; the same one stays where it was.
     col()
         .key(format!("detail-{}", finding.id))
@@ -38,6 +38,7 @@ pub fn view(state: &State, analysis: &Analysis, finding: &Finding, layout: &Layo
         .w(layout.right)
         .h_full()
         .scroll(ScrollSpec::default())
+        .on_scroll_offset(move |place| scrolled.set(place.offset[1] > 0.0))
         .child(body.px(x).pt(top).pb(bottom))
 }
 
@@ -94,12 +95,12 @@ fn with_code(words: &str) -> Words {
 
 // ---------------------------------------------------------------- the conclusion
 
-fn conclusion(analysis: &Analysis, finding: &Finding, layout: &Layout) -> El {
+fn conclusion(analysis: &Analysis, finding: &Finding, layout: &Layout, reds: Reds) -> El {
     let error = finding.kind == Kind::Error;
     let cost = (!error).then(|| {
         let words = texts::time(finding.cost_ms);
         if finding.alarm {
-            tile(&words, ui(14.0, 22.0, 700.0), 8.0)
+            tile_in(reds, &words, ui(14.0, 22.0, 700.0), 8.0)
         } else {
             text(words).font(figures(16.0, 18.0, 600.0)).color(color(INK))
         }
@@ -166,6 +167,7 @@ fn about(finding: &Finding) -> Words {
             }
         }
         place if subject.is_empty() => words.plain(&place.to_string()),
+        Place::Unknown => words.plain(subject),
         place => words.plain(&format!("{subject}, {place}")),
     }
 }

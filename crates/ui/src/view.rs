@@ -11,32 +11,38 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(tooltips());
     cx.keyboard_focus_only();
     cx.focus_ring(2.0, 1.0, color(SECOND));
-    let layout = Layout::new(cx.window_size(), state.show_side);
+    let mut layout = Layout::new(cx.window_size(), state.show_side);
+    let banner = states::banner(state);
+    if banner.is_some() {
+        layout = layout.with_banner();
+    }
     state.window.small.set(layout.small());
     if !layout.small() {
         state.window.drawer.set(false);
     }
     state.window.reduced_motion.set(cx.is_reduced_motion());
+    state.window.now_ms.set(cx.unix_ms());
 
     let mut main = col()
         .key("main")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .child(toolbar::view(state, &layout, cx));
+        .child(toolbar::view(state, &layout, cx))
+        .children(banner);
     main = match state.analysis() {
         Some(analysis) => main
             .child(
                 row()
                     .key("band")
                     .h(layout.band)
-                    .child(band::view(analysis, &layout))
+                    .child(band::view(state, analysis, &layout))
                     .child(beat::view(state, analysis, &layout))
                     .child(edge_below(HAIR)),
             )
             .child(tabs::bar(state, analysis, &layout))
             .child(tabs::pane(state, analysis, &layout)),
-        None => main.child(states::without_request(state)),
+        None => main.child(states::without_request(state, &layout)),
     };
     let mut window = row().w_full().h_full().fill(color(GROUND));
     if layout.docked() {

@@ -18,15 +18,21 @@ const HOT: &str = "/var/www/html/web/dist/hot";
 const TRANSFORMS: &str = "/var/www/html/config/image-transforms.php";
 
 pub fn snapshot(now_ms: u64) -> Snapshot {
+    snapshot_in(now_ms, |recorder| recorder)
+}
+
+/// With every request recorded in this way.
+pub fn snapshot_in(now_ms: u64, way: fn(Recorder) -> Recorder) -> Snapshot {
     let ago = |seconds: u64| now_ms - seconds * 1000;
+    let record = |seed: u32, seconds: u64| way(Recorder::new(seed, ago(seconds)));
     let requests = [
-        exhibitions(11, ago(12)),
-        entry(5, ago(95)),
-        about(3, ago(170)),
-        whats_on(8, ago(260)),
-        archive(4, ago(410)),
-        collection(21, ago(900)),
-        exhibitions(17, ago(1500)),
+        exhibitions_in(record(11, 12)),
+        entry(record(5, 95)),
+        about_in(record(3, 170)),
+        whats_on(record(8, 260)),
+        archive(record(4, 410)),
+        collection(record(21, 900)),
+        exhibitions_in(record(17, 1500)),
     ];
     let project = |name: &str, kind: &str, php: &str, newest_ms| Listed {
         project: Project {
@@ -123,8 +129,12 @@ fn footer(r: &mut Recorder) {
 }
 
 /// A list of cards that each ask for their own relations.
+#[allow(dead_code, reason = "only the tests ask for one page")]
 pub fn exhibitions(seed: u32, at: u64) -> Analysis {
-    let mut r = Recorder::new(seed, at);
+    exhibitions_in(Recorder::new(seed, at))
+}
+
+pub fn exhibitions_in(mut r: Recorder) -> Analysis {
     boot(&mut r, 2.1);
     for table in TABLES.split(',') {
         r.query(&format!("SHOW FULL COLUMNS FROM `{table}`"), 1.7);
@@ -168,8 +178,7 @@ pub fn exhibitions(seed: u32, at: u64) -> Analysis {
     analyze(r, "/exhibitions", 200)
 }
 
-fn collection(seed: u32, at: u64) -> Analysis {
-    let mut r = Recorder::new(seed, at);
+fn collection(mut r: Recorder) -> Analysis {
     boot(&mut r, 1.9);
     r.php(24.0);
     r.query(&sql::LISTING.replace("LIMIT 22", "LIMIT 412"), 141.0);
@@ -201,8 +210,7 @@ fn collection(seed: u32, at: u64) -> Analysis {
     analyze(r, "/collection", 200)
 }
 
-fn whats_on(seed: u32, at: u64) -> Analysis {
-    let mut r = Recorder::new(seed, at);
+fn whats_on(mut r: Recorder) -> Analysis {
     boot(&mut r, 1.8);
     r.php(18.0);
     r.query(&sql::LISTING.replace("LIMIT 22", "LIMIT 12"), 31.0);
@@ -227,8 +235,12 @@ fn whats_on(seed: u32, at: u64) -> Analysis {
 }
 
 /// A quick page without findings.
+#[allow(dead_code, reason = "only the tests ask for one page")]
 pub fn about(seed: u32, at: u64) -> Analysis {
-    let mut r = Recorder::new(seed, at);
+    about_in(Recorder::new(seed, at))
+}
+
+fn about_in(mut r: Recorder) -> Analysis {
     r.php(28.0);
     r.query(sql::INFO, 0.7);
     r.php(6.0);
@@ -266,8 +278,7 @@ pub fn about(seed: u32, at: u64) -> Analysis {
     analyze(r, "/about", 200)
 }
 
-fn entry(seed: u32, at: u64) -> Analysis {
-    let mut r = Recorder::new(seed, at);
+fn entry(mut r: Recorder) -> Analysis {
     boot(&mut r, 1.7);
     r.php(12.0);
     r.query(sql::RELATED, 4.4);
@@ -298,8 +309,7 @@ fn entry(seed: u32, at: u64) -> Analysis {
     analyze(r, "/exhibitions/salt-and-steam", 200)
 }
 
-fn archive(seed: u32, at: u64) -> Analysis {
-    let mut r = Recorder::new(seed, at);
+fn archive(mut r: Recorder) -> Analysis {
     boot(&mut r, 1.9);
     r.php(17.0);
     r.query_exactly(&sql::LISTING.replace("LIMIT 22", "LIMIT 24 OFFSET 2352"), 74.6);

@@ -11,7 +11,8 @@ use crate::project::{Problem, Project};
 use crate::site::{Framework, Site};
 use crate::sql::{self, Verb};
 
-const INSIGHTS_ON: &str = "ddev apm insights on";
+/// Turns on the measuring of templates and file lookups.
+pub const INSIGHTS_ON: &str = "ddev apm insights on";
 const TRACING_ON: &str = "ddev apm on";
 /// Placeholder: the address of the add-on isn't decided yet.
 const INSTALL: &str = "ddev add-on get ~/Sites/ddev-otel-apm";
@@ -364,8 +365,12 @@ fn is_question(row: &StatementRuns) -> bool {
     row.identical && sql::verb(&row.sql) == Verb::Select && !sql::may_be_on_purpose(&row.normalized)
 }
 
-/// Empty when it makes no difference in the figures as they are shown.
+/// Empty when it makes no difference in the figures as they are shown, or when these aren't complete.
 fn gain(finding: &Finding, context: &Context) -> String {
+    // The rest of the request can still change both figures.
+    if context.request.partial {
+        return String::new();
+    }
     let totals = context.totals;
     let (gain, duration) = (as_shown(finding.max_gain_ms), as_shown(totals.duration_ms));
     let company = context.has_company && !finding.dev;
@@ -935,7 +940,12 @@ fn longest_run(text: &str, wanted: char) -> usize {
 
 /// What was checked, with the limit and how close this request came.
 pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
-    const NOT_MEASURED: &str = "not measured";
+    // The totals come with the last span.
+    let not_measured = if model.trace.is_complete() {
+        "not measured"
+    } else {
+        "not in yet"
+    };
     let most = |identical: bool| {
         let rows = model.statements.iter().filter(|row| !identical || row.identical);
         format!("most: {}×", count(rows.map(|row| row.runs.len()).max().unwrap_or(0)))
@@ -972,21 +982,21 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
         (
             "Slow templates",
             format!("{} by itself", time(limits::SLOW_TEMPLATE_MS)),
-            templates.map_or(NOT_MEASURED.to_owned(), |rows| {
+            templates.map_or(not_measured.to_owned(), |rows| {
                 slowest(rows.iter().map(|row| row.own_ms).collect(), "no templates")
             }),
         ),
         (
             "Templates rendered often",
             format!("{}× the same one", limits::TEMPLATE_RENDERS),
-            templates.map_or(NOT_MEASURED.to_owned(), |rows| {
+            templates.map_or(not_measured.to_owned(), |rows| {
                 format!("most: {}×", count(rows.iter().map(|row| row.count).max().unwrap_or(0)))
             }),
         ),
         (
             "File lookups",
             format!("{}, or {}× one path", limits::FILE_LOOKUPS, limits::LOOKUPS_OF_ONE_PATH),
-            totals.files.as_ref().map_or(NOT_MEASURED.to_owned(), |files| {
+            totals.files.as_ref().map_or(not_measured.to_owned(), |files| {
                 format!(
                     "{} {}",
                     count(files.lookups),
@@ -1033,6 +1043,8 @@ pub struct Notice {
     pub title: String,
     pub text: String,
     pub commands: Vec<&'static str>,
+    /// Said between the first command and the second. Empty when there is no second.
+    pub then: &'static str,
 }
 
 /// `project` can be left out for the problems that aren't about one.
@@ -1045,9 +1057,19 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
             "Start Docker or OrbStack. Flatline keeps checking and continues by itself.".to_owned(),
             vec![],
         ),
+        Problem::DockerSilent => (
+            "Docker doesn’t answer".to_owned(),
+            "It may still be starting. Flatline keeps trying. If this stays, restart Docker or OrbStack.".to_owned(),
+            vec![],
+        ),
         Problem::NoProjects => (
             "No DDEV project is running".to_owned(),
             "Start one in its folder. Flatline keeps checking and continues by itself.".to_owned(),
+            vec!["ddev start"],
+        ),
+        Problem::ProjectStopped => (
+            format!("{name} isn’t running"),
+            "Start it in its folder. Flatline keeps checking and continues by itself.".to_owned(),
             vec!["ddev start"],
         ),
         Problem::PhpTooOld => (
@@ -1057,26 +1079,41 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
         ),
         Problem::NoAddon => (
             format!("{name} has no ddev-otel-apm add-on"),
-            "Install it in the project folder, and then restart the project.".to_owned(),
+            "Install it in the project folder:".to_owned(),
             vec![INSTALL, "ddev restart"],
         ),
         Problem::JaegerOff => (
             format!("Jaeger isn’t running in {name}"),
-            "The add-on is installed. Restart the project to start it.".to_owned(),
+            "The add-on is installed. Restart the project to start it:".to_owned(),
+            vec!["ddev restart"],
+        ),
+        Problem::JaegerSilent => (
+            format!("Jaeger doesn’t answer in {name}"),
+            "It may still be starting. Flatline keeps trying. If this stays, restart the project:".to_owned(),
             vec!["ddev restart"],
         ),
         Problem::TracingOff => (
             format!("Tracing is off in {name}"),
-            "Turn it on in the project folder, and then load a page.".to_owned(),
+            "Turn it on in the project folder, then load a page:".to_owned(),
             vec![TRACING_ON],
         ),
         Problem::NoRequests => (
             "No requests yet".to_owned(),
-            format!("Load a page of {name} in your browser. It appears here by itself."),
+            "Load a page of the site in your browser. It appears here by itself.".to_owned(),
             vec![],
         ),
     };
-    Notice { title, text, commands }
+    let then = if commands.len() > 1 {
+        "Then restart the project:"
+    } else {
+        ""
+    };
+    Notice {
+        title,
+        text,
+        commands,
+        then,
+    }
 }
 
 #[cfg(test)]

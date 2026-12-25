@@ -33,6 +33,8 @@ pub mod icons {
         COPY "M5.5 5.5h7v7h-7zM10.5 5.5v-2h-7v7h2"
         HELP "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM6.4 6.4c0-2.1 3.3-2 3.3 0 0 1.3-1.7 1.3-1.7 2.6M8 11.2v.1"
         TRACE "M2.5 4h6M5 8h6M8.5 12h5"
+        UP "M8 12.5v-9M4.5 7 8 3.5 11.5 7"
+        DONE "M3.5 8.5l3 3 6-7"
     }
 }
 
@@ -45,22 +47,47 @@ pub enum Look {
     Normal,
     /// Without a surface of its own.
     Plain,
+    /// Light: the one that matters most.
+    Main,
+}
+
+impl Look {
+    /// At rest, and under the pointer.
+    fn inks(self) -> (Color, Color) {
+        let (ink, hovered) = match self {
+            Self::Normal => (INK, INK),
+            Self::Plain => (SOFT, INK),
+            Self::Main => (GROUND, GROUND),
+        };
+        (color(ink), color(hovered))
+    }
 }
 
 /// A button that does something. Without `label` only its icon shows, and `help` is its name.
 pub fn button(
     key: &'static str,
     icon: Option<&'static Icon>,
-    label: &'static str,
+    label: &str,
     help: &'static str,
     look: Look,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let ink = match look {
-        Look::Normal => INK,
-        Look::Plain => SOFT,
-    };
-    let button = shape(icon, label, color(ink), color(INK))
+    let (ink, hovered) = look.inks();
+    let icon = icon.map(|icon| rune::icon(icon, 16.0).color(ink).group_color(hovered));
+    button_led(key, icon, label, help, look, press)
+}
+
+/// The same, with something else than an icon before its label.
+pub fn button_led(
+    key: &'static str,
+    lead: Option<El>,
+    label: &str,
+    help: &'static str,
+    look: Look,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let (ink, hovered) = look.inks();
+    let button = shape(lead, label, ink, hovered)
         .key(key)
         .label(if label.is_empty() { help } else { label })
         .help(help)
@@ -77,38 +104,47 @@ pub fn button(
             .border(1.0, color(GRID))
             .hover_fill(color(CONTROL_HOVER)),
         Look::Plain => button.hover_fill(color(CONTROL)),
+        Look::Main => button
+            .fill(color(INK))
+            .hover_fill(color(BONE_HOVER))
+            .press_fill(color(SECOND)),
     }
 }
 
 /// The place of a button that a later version makes work.
 pub fn later(key: &'static str, icon: Option<&'static Icon>, label: &'static str, name: &str, look: Look) -> El {
+    let icon = icon.map(|icon| rune::icon(icon, 16.0).color(color(DISABLED)));
     let button = shape(icon, label, color(DISABLED), color(DISABLED))
         .key(key)
         .label(name)
         .help(format!("{name}: {}", LATER.to_lowercase()))
         .disabled(true);
     match look {
-        Look::Normal => button.border(1.0, color(HAIR)),
+        Look::Normal | Look::Main => button.border(1.0, color(HAIR)),
         Look::Plain => button,
     }
 }
 
-fn shape(icon: Option<&'static Icon>, label: &'static str, ink: Color, hovered: Color) -> El {
+fn shape(lead: Option<El>, label: &str, ink: Color, hovered: Color) -> El {
     let button = row().role("button").h(28.0).radius(6.0).gap(6.0).center();
     let button = if label.is_empty() {
         button.w(28.0)
     } else {
         button.px(10.0)
     };
-    let icon = icon.map(|icon| rune::icon(icon, 16.0).color(ink).group_color(hovered));
-    let label = (!label.is_empty()).then(|| text(label).font(MEDIUM).color(ink).group_color(hovered));
-    button.children(icon.into_iter().chain(label))
+    let label = (!label.is_empty()).then(|| text(label.to_owned()).font(MEDIUM).color(ink).group_color(hovered));
+    button.children(lead.into_iter().chain(label))
 }
 
 /// Filled red: this needs attention. Used for nothing else.
 pub fn tile(words: &str, style: TextStyle, padding: f32) -> El {
+    tile_in(Reds::LIVE, words, style, padding)
+}
+
+/// The same for what can be old data.
+pub fn tile_in(reds: Reds, words: &str, style: TextStyle, padding: f32) -> El {
     let words = text(words).font(style.features("'tnum' 1")).color(color(WHITE));
-    row().px(padding).radius(4.0).fill(color(DANGER)).child(words)
+    row().px(padding).radius(4.0).fill(color(reds.tile)).child(words)
 }
 
 /// One of a row of choices.

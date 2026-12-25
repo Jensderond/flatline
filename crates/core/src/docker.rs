@@ -143,17 +143,16 @@ fn ask(path: &str) -> Result<Option<Vec<u8>>, DockerError> {
     }
 }
 
-/// `DOCKER_HOST` if it is a socket, and then the known places of one.
+/// `DOCKER_HOST` if it is a socket, and otherwise the known places of one.
 fn sockets() -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = Vec::new();
     if let Some(path) = std::env::var("DOCKER_HOST")
         .ok()
         .as_deref()
         .and_then(|host| host.strip_prefix("unix://"))
     {
-        places.push(path.into());
+        return vec![path.into()];
     }
-    places.push("/var/run/docker.sock".into());
+    let mut places: Vec<PathBuf> = vec!["/var/run/docker.sock".into()];
     if let Some(home) = std::env::home_dir() {
         let known = [
             ".orbstack/run/docker.sock",

@@ -3,7 +3,7 @@
 use flatline_core::{Analysis, Finding, Group, Kind, ListItem, texts};
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 
-use crate::controls::{edge_right, tile};
+use crate::controls::{edge_right, tile_in};
 use crate::names;
 use crate::state::{Pane, State};
 use crate::theme::*;
@@ -11,6 +11,7 @@ use crate::theme::*;
 pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let selected = state.finding().map(|finding| &finding.id);
     let active = state.pane == Pane::Main;
+    let reds = state.reds();
     let mut rows = Vec::new();
     // How many of the next findings belong to the group above them.
     let mut members = 0;
@@ -20,7 +21,7 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         let row = match item {
             ListItem::Group(group) => {
                 members = group.findings.len();
-                head(analysis, group)
+                head(analysis, group, reds)
             }
             ListItem::Finding(finding) => {
                 if finding.dev && !seen_dev {
@@ -30,7 +31,7 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                     after_group = false;
                 }
                 let on = selected == Some(&finding.id);
-                let look = Look { on, active };
+                let look = Look { on, active, reds };
                 if members > 0 {
                     members -= 1;
                     let row = child(finding, look);
@@ -67,6 +68,7 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
 struct Look {
     on: bool,
     active: bool,
+    reds: Reds,
 }
 
 impl Look {
@@ -107,13 +109,13 @@ fn pressable(shape: El, finding: &Finding, look: Look) -> El {
 }
 
 /// Shown in red when it needs attention.
-fn cost(finding: &Finding, cost_ms: f64) -> El {
+fn cost(finding: &Finding, cost_ms: f64, look: Look) -> El {
     let words = match finding.kind {
         Kind::Error => "Error".to_owned(),
         _ => texts::time(cost_ms),
     };
     if finding.alarm {
-        return tile(&words, ui(14.0, 18.0, 700.0), 6.0);
+        return tile_in(look.reds, &words, ui(14.0, 18.0, 700.0), 6.0);
     }
     let (ink, weight) = if finding.dev { (SECOND, 500.0) } else { (INK, 700.0) };
     text(words).font(figures(14.0, 18.0, weight)).color(color(ink))
@@ -166,13 +168,13 @@ fn single(finding: &Finding, look: Look) -> El {
         )
         .children(more);
     let share = (finding.kind != Kind::Error).then(|| {
-        let bar = if finding.dev { DIM } else { ACCENT };
+        let bar = if finding.dev { look.reds.dim } else { look.reds.bar };
         share(finding.share, bar, look)
     });
     let cost = row()
         .justify_end()
         .mr(if finding.alarm { -6.0 } else { 0.0 })
-        .child(cost(finding, finding.cost_ms));
+        .child(cost(finding, finding.cost_ms, look));
     let shape = row()
         .h(46.0)
         .pl(12.0)
@@ -204,17 +206,18 @@ fn child(finding: &Finding, look: Look) -> El {
                 .min_w(58.0)
                 .justify_end()
                 .mr(if finding.alarm { -6.0 } else { 0.0 })
-                .child(cost(finding, finding.cost_in_place_ms)),
+                .child(cost(finding, finding.cost_in_place_ms, look)),
         )
         .child(el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(1.0).fill(color(EDGE)));
     pressable(shape, finding, look)
 }
 
 /// The template that its findings stand under, with what they cost together.
-fn head(analysis: &Analysis, group: &Group) -> El {
+fn head(analysis: &Analysis, group: &Group, reds: Reds) -> El {
     let look = Look {
         on: false,
         active: false,
+        reds,
     };
     let title = text(names::short(&group.template).to_owned())
         .font(ui(14.0, 18.0, 650.0))
@@ -249,7 +252,7 @@ fn head(analysis: &Analysis, group: &Group) -> El {
             col()
                 .w(88.0)
                 .child(row().justify_end().child(cost))
-                .child(share(group.share, ACCENT, look)),
+                .child(share(group.share, reds.bar, look)),
         )
 }
 

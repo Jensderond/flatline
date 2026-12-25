@@ -246,16 +246,20 @@ Check your work with ddev apm analyze and the address of the page in the block, 
 fn every_problem_has_a_title_and_a_text() {
     let problems = [
         Problem::DockerOff,
+        Problem::DockerSilent,
         Problem::NoProjects,
+        Problem::ProjectStopped,
         Problem::PhpTooOld,
         Problem::NoAddon,
         Problem::JaegerOff,
+        Problem::JaegerSilent,
         Problem::TracingOff,
         Problem::NoRequests,
     ];
     for problem in problems {
         let notice = texts::notice(problem, None);
         assert!(!notice.title.is_empty() && !notice.text.is_empty());
+        assert_eq!(notice.then.is_empty(), notice.commands.len() < 2);
     }
     assert_eq!(texts::notice(Problem::TracingOff, None).commands, ["ddev apm on"]);
 }

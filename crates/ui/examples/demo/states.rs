@@ -1,0 +1,99 @@
+//! Every situation in which something is in the way or a part is missing, by name.
+
+use std::sync::Arc;
+
+use flatline_core::Problem;
+use flatline_ui::Snapshot;
+
+use crate::data;
+use crate::recorder::Recorder;
+
+pub const NAMES: [&str; 21] = [
+    "docker-off",
+    "docker-silent",
+    "no-projects",
+    "project-stopped",
+    "no-addon",
+    "php-too-old",
+    "jaeger-off",
+    "jaeger-silent",
+    "tracing-off",
+    "no-requests",
+    "no-findings",
+    "coming-in",
+    "coming-in-unknown",
+    "broken-off",
+    "insights-off",
+    "old-docker-off",
+    "old-project-stopped",
+    "old-jaeger-off",
+    "old-jaeger-silent",
+    "old-tracing-off",
+    "looking-for-projects",
+];
+
+pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
+    use Problem::*;
+    let empty = |project: &str, problem| {
+        let mut snapshot = data::snapshot(now_ms);
+        snapshot.requests.clear();
+        snapshot.open = Some(project.to_owned());
+        snapshot.problem = Some(problem);
+        snapshot
+    };
+    let nothing = |problem| Snapshot {
+        problem,
+        ..Snapshot::default()
+    };
+    let with = |problem| Snapshot {
+        problem: Some(problem),
+        ..data::snapshot(now_ms)
+    };
+    let part = |started_ms: u64| data::exhibitions_in(Recorder::new(17, started_ms).until(0.7));
+    let snapshot = match name {
+        "docker-off" => nothing(Some(DockerOff)),
+        "docker-silent" => nothing(Some(DockerSilent)),
+        "no-projects" => nothing(Some(NoProjects)),
+        "looking-for-projects" => nothing(None),
+        "project-stopped" => empty("tide-tables", ProjectStopped),
+        "no-addon" => empty("brick-and-beam", NoAddon),
+        "php-too-old" => empty("old-lighthouse", PhpTooOld),
+        "jaeger-off" => empty("tide-tables", JaegerOff),
+        "jaeger-silent" => empty("tide-tables", JaegerSilent),
+        "tracing-off" => empty("ferry-times", TracingOff),
+        "no-requests" => empty("tide-tables", NoRequests),
+        "no-findings" => {
+            let mut snapshot = data::snapshot(now_ms);
+            snapshot.requests.drain(..2);
+            snapshot
+        }
+        "coming-in" | "coming-in-unknown" | "broken-off" => {
+            let age = if name == "broken-off" { 80_000 } else { 2_000 };
+            let mut part = part(now_ms - age);
+            if name == "coming-in" {
+                // So that it can stand beside the mockup. A real one says this with its last span.
+                part.request.method = "GET".into();
+                part.request.path = "/exhibitions".into();
+                part.request.page_load = true;
+            }
+            let mut snapshot = data::snapshot(now_ms);
+            if name != "coming-in" {
+                snapshot.requests.clear();
+            }
+            snapshot.requests.insert(0, Arc::new(part));
+            snapshot
+        }
+        "insights-off" => {
+            let mut snapshot = data::snapshot_in(now_ms, Recorder::without_insights);
+            snapshot.projects[0].project.insights = false;
+            snapshot
+        }
+        "old-docker-off" => with(DockerOff),
+        "old-project-stopped" => with(ProjectStopped),
+        "old-jaeger-off" => with(JaegerOff),
+        "old-jaeger-silent" => with(JaegerSilent),
+        "old-tracing-off" => with(TracingOff),
+        _ => return None,
+    };
+    Some(snapshot)
+}

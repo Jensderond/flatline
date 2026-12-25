@@ -3,7 +3,7 @@
 use flatline_core::{Analysis, Problem, Project, texts};
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, spacer, text, text_input};
 
-use crate::controls::{Look, button, edge_right, icons, keycap, tile};
+use crate::controls::{Look, button, edge_right, icons, keycap, tile_in};
 use crate::names;
 use crate::state::{Pane, State};
 use crate::theme::*;
@@ -31,7 +31,7 @@ pub fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
         .child(row().px(10.0).child(project_button(state, layout, false)));
     if !state.snapshot.requests.is_empty() {
         side = side.child(filter(state)).child(requests(state, layout, width, cx));
-    } else if state.snapshot.project().is_some() {
+    } else if state.snapshot.project().is_some() && state.snapshot.problem.is_some() {
         let words = text("No requests").font(BODY).color(color(SOFT));
         side = side.child(words.px(12.0).py(10.0));
     }
@@ -95,7 +95,9 @@ pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
         let on = *marked == project.name;
         let (hovered, pressed) = (project.name.clone(), project.name.clone());
         let soft = color(if on { SOFT_ON } else { SOFT });
+        let stopped = state.snapshot.problem == Some(Problem::ProjectStopped);
         let news = match (project.problem(), listed.newest_ms) {
+            _ if stopped && state.snapshot.open.as_ref() == Some(&project.name) => "not running".to_owned(),
             (Some(Problem::NoAddon), _) => "no add-on".to_owned(),
             (Some(Problem::PhpTooOld), _) => format!("PHP {}", project.php),
             (Some(Problem::JaegerOff), _) => "Jaeger is off".to_owned(),
@@ -218,7 +220,7 @@ fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
 }
 
 fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
-    let (request, totals) = (&analysis.request, &analysis.totals);
+    let (request, totals, reds) = (&analysis.request, &analysis.totals, state.reds());
     let on = state
         .analysis()
         .is_some_and(|open| open.request.trace_id == request.trace_id);
@@ -232,15 +234,15 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     let time_style = figures(14.0, 18.0, 700.0);
     let path_style = mono(12.5, 18.0, 400.0);
     let room = width - 55.0 - rune::text::measure(&time, &[], ui(14.0, 18.0, 700.0), None).0;
-    let path = names::middle(&request.path, |path| {
+    let path = names::middle(names::page(request), |path| {
         rune::text::measure(path, &[], path_style, None).0 <= room
     });
-    let cut = path != request.path;
+    let cut = path != names::page(request);
     let path = text(path).font(path_style).color(color(INK));
     let path = if cut { path.help(&request.path) } else { path };
     let status = match request.status {
         _ if request.partial => small("…".to_owned()),
-        Some(status) if status >= 400 => tile(&status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
+        Some(status) if status >= 400 => tile_in(reds, &status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
         Some(status) => small(status.to_string()),
         None => el(),
     };
@@ -249,7 +251,8 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
         n => format!("{} queries", texts::count(n)),
     };
     let findings = match analysis.findings.iter().filter(|finding| !finding.dev).count() {
-        _ if request.partial => "coming in".to_owned(),
+        _ if names::is_coming_in(analysis, cx.unix_ms()) => "coming in".to_owned(),
+        _ if request.partial => "incomplete".to_owned(),
         0 => "no findings".to_owned(),
         1 => "1 finding".to_owned(),
         n => format!("{n} findings"),
@@ -289,7 +292,7 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
                 .mt(1.0)
                 .gap(if roomy { 8.0 } else { 6.0 })
                 .items_center()
-                .child(small(request.method.clone()))
+                .children((!request.method.is_empty()).then(|| small(request.method.clone())))
                 .child(status)
                 .child(small(queries))
                 .child(small(findings))
@@ -300,7 +303,7 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
             el().absolute(10.0, 45.0)
                 .size(((width - 37.0) * part).max(2.0), 2.0)
                 .radius(1.0)
-                .fill(color(if on { ACCENT } else { DIM })),
+                .fill(color(if on { reds.bar } else { reds.dim })),
         );
     match (on, active) {
         (_, true) => row_.fill(color(SELECTED)),

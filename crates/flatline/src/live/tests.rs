@@ -13,6 +13,10 @@ use super::*;
 struct Mac {
     projects: Vec<Project>,
     docker_off: bool,
+    docker_silent: bool,
+    /// Projects of which Jaeger gives no answer, and those of which it never comes back with one.
+    silent: Vec<&'static str>,
+    hanging: Vec<&'static str>,
     /// What Jaeger of a project has that wasn't asked for yet.
     jaeger: HashMap<String, Vec<Analysis>>,
     newest: HashMap<String, u64>,
@@ -25,22 +29,32 @@ impl Projects for Rc<RefCell<Mac>> {
         let mac = self.borrow();
         if mac.docker_off {
             Err(DockerError::Off)
+        } else if mac.docker_silent {
+            Err(DockerError::Unreadable("timed out".into()))
         } else {
             Ok(mac.projects.clone())
         }
     }
 
-    fn arrivals(&mut self, project: &Project) -> Vec<Analysis> {
-        self.borrow_mut().jaeger.remove(&project.name).unwrap_or_default()
+    fn arrivals(&mut self, project: &Project) -> Result<Vec<Analysis>, JaegerError> {
+        let mut mac = self.borrow_mut();
+        if mac.silent.contains(&project.name.as_str()) {
+            return Err(JaegerError::Unreachable("refused".into()));
+        }
+        Ok(mac.jaeger.remove(&project.name).unwrap_or_default())
     }
 
-    fn newest(&mut self, project: &Project, known: Option<u64>) -> Option<u64> {
+    fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
         let mut mac = self.borrow_mut();
         mac.asked.push(project.name.clone());
-        mac.newest
-            .get(&project.name)
-            .copied()
-            .filter(|newest| Some(*newest) > known)
+        let hangs = mac.hanging.contains(&project.name.as_str());
+        let newest = mac.newest.get(&project.name).copied();
+        Box::new(move || {
+            if hangs {
+                thread::sleep(Duration::from_secs(60));
+            }
+            newest.filter(|newest| Some(*newest) > known)
+        })
     }
 }
 
@@ -165,17 +179,24 @@ fn an_opened_project_is_told_about_even_without_requests() {
     assert_eq!(following.snapshot().problem, Some(Problem::NoRequests));
 }
 
+/// As if this much time went by without an answer.
+fn passes(contact: &mut Contact, time: Duration) {
+    contact.answered = contact.answered.and_then(|answered| answered.checked_sub(time));
+}
+
 #[test]
 fn says_what_is_in_the_way() {
     let (mac, mut following) = start();
-    following.look();
+    let projects = std::mem::take(&mut mac.borrow_mut().projects);
     mac.borrow_mut().docker_off = true;
     assert!(following.look());
     let snapshot = following.snapshot();
     assert_eq!((snapshot.open, snapshot.problem), (None, Some(Problem::DockerOff)));
-    assert!(snapshot.projects.is_empty() && snapshot.requests.is_empty());
     mac.borrow_mut().docker_off = false;
-    mac.borrow_mut().projects.clear();
+    mac.borrow_mut().docker_silent = true;
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, Some(Problem::DockerSilent));
+    mac.borrow_mut().docker_silent = false;
     assert!(following.look());
     assert_eq!(following.snapshot().problem, Some(Problem::NoProjects));
     let mut old = project("old");
@@ -183,16 +204,161 @@ fn says_what_is_in_the_way() {
     mac.borrow_mut().projects.push(old);
     assert!(following.look());
     assert_eq!(following.snapshot().problem, Some(Problem::PhpTooOld));
+    // The one that was open first has to be gone before another opens by itself.
+    following.open("shop".into());
+    mac.borrow_mut().projects = projects;
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, None);
 }
 
 #[test]
-fn moves_on_when_the_open_project_stops() {
+fn a_project_that_stops_stays_with_its_last_requests_and_goes_on_when_it_is_back() {
+    let (mac, mut following) = start();
+    following.look();
+    let shop = mac.borrow_mut().projects.remove(1);
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!(
+        (snapshot.open.as_deref(), snapshot.problem),
+        (Some("shop"), Some(Problem::ProjectStopped))
+    );
+    assert_eq!(ids(&snapshot), ["s2", "s1"]);
+    assert_eq!(snapshot.projects[1].project.name, "shop", "in its old place");
+    assert!(snapshot.is_old());
+    assert!(!following.look(), "that is told once");
+
+    // It runs again, but its Jaeger is still starting.
+    mac.borrow_mut().projects.insert(1, shop);
+    mac.borrow_mut().silent.push("shop");
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, Some(Problem::JaegerSilent));
+    mac.borrow_mut().silent.clear();
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![request("s3", 60)]);
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!((snapshot.problem, ids(&snapshot)), (None, vec!["s3", "s2", "s1"]));
+}
+
+#[test]
+fn a_stopped_project_can_be_left() {
     let (mac, mut following) = start();
     following.look();
     mac.borrow_mut().projects.remove(1);
+    following.look();
+    following.open("blog".into());
+    assert_eq!(following.snapshot().problem, None, "it is about the other one");
     assert!(following.look());
     let snapshot = following.snapshot();
     assert_eq!((snapshot.open.as_deref(), ids(&snapshot)), (Some("blog"), vec!["b1"]));
+    assert_eq!(snapshot.projects.len(), 2);
+}
+
+#[test]
+fn the_last_requests_stay_while_docker_is_away() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().docker_off = true;
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!(
+        (snapshot.problem, snapshot.requests.len()),
+        (Some(Problem::DockerOff), 2)
+    );
+    mac.borrow_mut().docker_off = false;
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, None);
+    // The others tell about their newest requests again.
+    thread::sleep(Duration::from_millis(50));
+    following.look();
+
+    // A question that Docker doesn't answer says nothing about the project.
+    mac.borrow_mut().docker_silent = true;
+    passes(&mut following.docker, PATIENCE);
+    assert!(!following.look());
+}
+
+#[test]
+fn a_silent_jaeger_makes_the_requests_old_until_it_answers() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().silent.push("shop");
+    assert!(!following.look(), "once can happen");
+    passes(&mut following.jaeger, PATIENCE);
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!(
+        (snapshot.problem, snapshot.is_old()),
+        (Some(Problem::JaegerSilent), true)
+    );
+    assert_eq!(ids(&snapshot), ["s2", "s1"]);
+
+    // Its container is gone, and comes back without answering at once.
+    let address = mac.borrow_mut().projects[1].jaeger.take();
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, Some(Problem::JaegerOff));
+    mac.borrow_mut().projects[1].jaeger = address;
+    assert!(following.look());
+    assert_eq!(following.snapshot().problem, Some(Problem::JaegerSilent));
+
+    mac.borrow_mut().silent.clear();
+    assert!(following.look());
+    assert!(following.snapshot().problem.is_none());
+}
+
+#[test]
+fn a_jaeger_that_never_answered_is_not_a_project_without_requests() {
+    let (mac, mut following) = start();
+    mac.borrow_mut().silent.push("shop");
+    following.look();
+    let snapshot = following.snapshot();
+    assert_eq!(
+        (snapshot.problem, snapshot.is_old()),
+        (Some(Problem::JaegerSilent), false)
+    );
+}
+
+#[test]
+fn tracing_can_go_off_and_on_while_the_requests_stay() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().projects[1].tracing = false;
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!(
+        (snapshot.problem, snapshot.is_old()),
+        (Some(Problem::TracingOff), false)
+    );
+    assert_eq!(ids(&snapshot), ["s2", "s1"]);
+    mac.borrow_mut().projects[1].tracing = true;
+    mac.borrow_mut().projects[1].insights = false;
+    assert!(following.look());
+    let snapshot = following.snapshot();
+    assert_eq!(snapshot.problem, None);
+    assert!(!snapshot.projects[1].project.insights);
+}
+
+#[test]
+fn another_project_that_hangs_holds_nothing_up() {
+    let (mac, mut following) = start();
+    mac.borrow_mut().hanging.push("wiki");
+    let begin = Instant::now();
+    following.look();
+    assert_eq!(
+        following.snapshot().open.as_deref(),
+        Some("shop"),
+        "of those that answer"
+    );
+    assert!(begin.elapsed() < WAIT_FOR_OTHERS + Duration::from_secs(1));
+    let begin = Instant::now();
+    for _ in 0..3 {
+        for known in &mut following.projects {
+            known.asked = known.asked.and_then(|asked| asked.checked_sub(PAUSE_OTHERS));
+        }
+        following.look();
+    }
+    assert!(begin.elapsed() < Duration::from_millis(500));
+    let asked = mac.borrow().asked.iter().filter(|name| *name == "wiki").count();
+    assert_eq!(asked, 1, "not again before it answered");
 }
 
 #[test]
@@ -206,8 +372,14 @@ fn asks_the_other_projects_now_and_then() {
     for known in &mut following.projects {
         known.asked = known.asked.and_then(|asked| asked.checked_sub(PAUSE_OTHERS));
     }
-    assert!(following.look());
+    following.look();
     assert_eq!(mac.borrow().asked, ["blog", "wiki"], "not the open one");
+    // Their answers come from other threads.
+    let answered = (0..200).any(|_| {
+        thread::sleep(Duration::from_millis(5));
+        following.look()
+    });
+    assert!(answered);
     assert_eq!(following.snapshot().projects[0].newest_ms, Some(40_000));
     assert_eq!(following.snapshot().open.as_deref(), Some("shop"), "it stays open");
 }

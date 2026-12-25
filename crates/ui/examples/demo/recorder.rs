@@ -13,6 +13,9 @@ pub struct Recorder {
     templates: Vec<Measured>,
     paths: Vec<(String, usize)>,
     lookups: (usize, f64),
+    insights: bool,
+    /// The part of the request that has come in.
+    part: f64,
 }
 
 /// The request itself, or a template that is rendering.
@@ -49,7 +52,22 @@ impl Recorder {
             templates: Vec::new(),
             paths: Vec::new(),
             lookups: (0, 0.0),
+            insights: true,
+            part: 1.0,
         }
+    }
+
+    /// As with `ddev apm insights off`: nothing about templates and files.
+    pub fn without_insights(self) -> Self {
+        Self {
+            insights: false,
+            ..self
+        }
+    }
+
+    /// Only what had ended after this part of the request. The rest is still to come, with the request itself.
+    pub fn until(self, part: f64) -> Self {
+        Self { part, ..self }
     }
 
     /// The same numbers as in the mockup, so that both show the same figures.
@@ -213,8 +231,41 @@ impl Recorder {
         self.spans[root]["spanId"] = json!(span_id(0));
         self.spans[root]["parentSpanId"] = json!("");
         self.spans[root]["kind"] = json!(2);
+        if !self.insights {
+            self.forget_templates();
+        }
+        if self.part < 1.0 {
+            let until = self.nanoseconds(self.now * self.part);
+            // The times have the same number of digits.
+            self.spans
+                .retain(|span| span["endTimeUnixNano"].as_str() <= Some(&until));
+        }
         let answer = json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": self.spans }] }] } });
         Trace::from_json(answer.to_string().as_bytes()).expect("a made-up trace can be read")
+    }
+
+    fn forget_templates(&mut self) {
+        let is_template = |span: &Value| span["name"].as_str().is_some_and(|name| name.starts_with("twig "));
+        let (templates, mut spans): (Vec<Value>, Vec<Value>) = self.spans.drain(..).partition(is_template);
+        let request = json!(span_id(0));
+        for span in &mut spans {
+            if span["spanId"] == request {
+                let pairs = span["attributes"].as_array_mut().expect("it has attributes");
+                pairs.retain(|pair| {
+                    let key = pair["key"].as_str().unwrap_or_default();
+                    !["insights.", "template.", "file."]
+                        .iter()
+                        .any(|part| key.starts_with(part))
+                });
+                let failed = templates.iter().find(|template| !template["events"].is_null());
+                if let Some(failed) = failed {
+                    span["events"] = failed["events"].clone();
+                }
+            } else {
+                span["parentSpanId"] = request.clone();
+            }
+        }
+        self.spans = spans;
     }
 
     /// A span that ends now.

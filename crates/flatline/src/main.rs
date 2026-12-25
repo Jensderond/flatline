@@ -150,6 +150,11 @@ fn newest(jaeger: &Jaeger) -> Result<Option<Trace>, String> {
 
 fn notice(problem: Problem, project: Option<&Project>) -> String {
     let notice = texts::notice(problem, project);
-    let commands: String = notice.commands.iter().map(|command| format!("\n  {command}")).collect();
+    let commands = notice.commands.join(&format!("\n{}\n  ", notice.then));
+    let commands = if commands.is_empty() {
+        commands
+    } else {
+        format!("\n  {commands}")
+    };
     format!("{}. {}{commands}", notice.title, notice.text)
 }

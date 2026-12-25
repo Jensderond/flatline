@@ -2,7 +2,7 @@
 
 use rune::{Cx, El, el, row, spacer, text};
 
-use crate::controls::{Look, edge_below, icons, later, tile};
+use crate::controls::{Look, edge_below, icons, later, tile_in};
 use crate::state::State;
 use crate::theme::*;
 use crate::{compare, follow, names, side, trace};
@@ -30,35 +30,42 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
             .child(el().w(4.0));
     }
     let Some(analysis) = state.analysis() else {
-        return bar.child(spacer()).child(follow::status(state)).child(edge_below(HAIR));
+        let bar = bar.child(spacer()).child(follow::status(state));
+        return bar.child(keys()).child(edge_below(HAIR));
     };
     let request = &analysis.request;
     let soft = |words: String| text(words).font(BODY).color(color(SOFT));
     let status = match request.status {
-        Some(status) if status >= 400 => Some(tile(&status.to_string(), ui(14.0, 18.0, 700.0), 6.0)),
+        Some(status) if status >= 400 => Some(tile_in(state.reds(), &status.to_string(), ui(14.0, 18.0, 700.0), 6.0)),
         Some(status) => Some(soft(status.to_string())),
         None => None,
     };
     let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
     cx.wake_at_unix(next);
-    let path = text(request.path.clone())
+    let path = text(names::page(request).to_owned())
         .font(mono(14.0, 18.0, 600.0))
         .color(color(INK))
         .truncate_middle()
-        .help_when_truncated(&request.path);
+        .help_when_truncated(names::page(request));
+    // The button for newer requests needs its room.
+    let room_for_age = layout.width >= 960.0 || follow::newer(state) == 0;
     let title = row()
         .gap(9.0)
         .items_center()
         .grow(1.0)
         .min_w(0.0)
-        .child(soft(request.method.clone()))
+        .children((!request.method.is_empty()).then(|| soft(request.method.clone())))
         .child(path)
         .children(status.filter(|_| !request.partial))
-        .child(soft(age));
+        .children(room_for_age.then(|| soft(age)));
     bar.child(title)
         .child(follow::status(state))
         .child(compare::pin_button(state, layout))
         .child(trace::jaeger_button(state, layout))
-        .child(later("keys", Some(&icons::HELP), "", "Keyboard shortcuts", Look::Plain))
+        .child(keys())
         .child(edge_below(HAIR))
+}
+
+fn keys() -> El {
+    later("keys", Some(&icons::HELP), "", "Keyboard shortcuts", Look::Plain)
 }

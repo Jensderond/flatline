@@ -6,6 +6,13 @@ mod data;
 mod recorder;
 #[path = "../examples/demo/sql.rs"]
 mod sql;
+#[path = "../examples/demo/states.rs"]
+mod states;
+
+#[path = "window/following.rs"]
+mod following;
+#[path = "window/in_the_way.rs"]
+mod in_the_way;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -109,6 +116,17 @@ impl Window {
         &self.app.state.analysis().expect("a request is open").request.path
     }
 
+    /// The trace ID of the request that is shown.
+    fn on_screen(&self) -> String {
+        self.app
+            .state
+            .analysis()
+            .expect("a request is open")
+            .request
+            .trace_id
+            .clone()
+    }
+
     fn kind(&self) -> Kind {
         self.app.state.finding().expect("a finding is selected").kind
     }
@@ -168,6 +186,11 @@ impl Window {
 const LARGE: (f32, f32) = (1440.0, 900.0);
 const SMALL: (f32, f32) = (900.0, 600.0);
 
+/// For what depends on how long ago something was.
+fn now_ms() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64
+}
+
 fn same_page(seconds_later: u64) -> Analysis {
     data::exhibitions(99, NOW + seconds_later * 1000)
 }
@@ -199,7 +222,7 @@ fn follows_new_pages_until_an_older_one_is_selected() {
     assert_eq!(window.path(), "/exhibitions/salt-and-steam");
 
     window.click(&window.trace_id(0));
-    window.arrives(data::about(4, NOW + 3000));
+    window.arrives(data::about(4, NOW + 4000));
     assert_eq!(window.path(), "/about");
 }
 
@@ -225,6 +248,7 @@ fn stays_on_the_picked_finding_when_the_same_page_comes_again() {
     window.arrives(same_page(5));
     assert_eq!(window.kind(), Kind::SlowQuery);
     window.arrives(data::about(3, NOW + 9000));
+    window.click("newest");
     window.arrives(same_page(12));
     assert_eq!(window.kind(), Kind::NPlusOne);
 }
@@ -232,7 +256,7 @@ fn stays_on_the_picked_finding_when_the_same_page_comes_again() {
 #[test]
 fn a_trace_that_grows_keeps_its_place() {
     let mut window = Window::open(LARGE);
-    let whole = same_page(5);
+    let whole = data::exhibitions(99, now_ms());
     let mut half = whole.clone();
     half.request.partial = true;
     window.arrives(half);
@@ -430,6 +454,10 @@ fn the_figures_are_those_of_the_request() {
             .all(|words| toolbar.iter().any(|shown| shown == words))
     );
 
+    // The bar of a request is as long as its part of the slowest one.
+    let bar = |i: usize, colour: u32| window.boxes_in(&window.trace_id(i), colour)[0][2];
+    let whole = bar(5, DIM);
+    assert!((bar(0, ACCENT) / whole - 1.73 / 4.61).abs() < 0.01 && (bar(2, DIM) / whole - 0.154 / 4.61).abs() < 0.01);
     let row = window.words_in(&window.trace_id(5));
     for words in ["/collection", "4.61 s", "GET", "200", "1,246 queries", "6 findings"] {
         assert!(row.iter().any(|shown| shown == words), "{words} in {row:?}");
@@ -519,6 +547,11 @@ fn the_list_and_the_detail_say_the_same_as_the_finding() {
 #[test]
 fn rows_of_a_group_add_up_to_its_total() {
     let mut window = Window::open(LARGE);
+    let group = window.app.state.analysis().unwrap().groups[0].clone();
+    let head = format!("group-{}", group.template);
+    assert!(window.words_in(&head).contains(&texts::percent(group.share)));
+    let [track, bar] = [0x47171b, ACCENT].map(|colour| window.boxes_in(&head, colour)[0][2]);
+    assert!((bar / track - group.share as f32).abs() < 0.02, "{bar} of {track}");
     let lookups = window.id_of(Kind::ManyFileLookups);
     assert!(window.words_in(&lookups).contains(&"418×".to_owned()));
     window.click(&lookups);
@@ -649,6 +682,7 @@ fn another_request_starts_at_the_top_of_its_list() {
     let mut other = same_page(9);
     other.request.path = "/other".into();
     window.arrives(other);
+    window.click("newest");
     window.wait(0.2);
     assert_eq!((window.path(), window.kind()), ("/other", Kind::NPlusOne));
     below_tabs(&window);
@@ -664,7 +698,7 @@ fn says_whether_new_requests_are_followed() {
     let mut window = Window::open(LARGE);
     assert!(window.shows("Live"));
     window.click(&window.trace_id(3));
-    assert!(window.shows("Not following") && !window.shows("Live"));
+    assert!(window.shows("3 newer requests") && !window.shows("Live"));
     window.click(&window.trace_id(0));
     assert!(window.shows("Live"));
 }

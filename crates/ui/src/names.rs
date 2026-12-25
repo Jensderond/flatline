@@ -1,6 +1,6 @@
 //! Shorter names for where there is little room.
 
-use flatline_core::{Finding, Kind, Place};
+use flatline_core::{Analysis, Finding, Kind, Place, Request};
 
 /// The name of a template or file without its folders, unless the name says too little by itself.
 pub fn short(path: &str) -> &str {
@@ -43,6 +43,8 @@ pub fn about(finding: &Finding) -> String {
         (_, Place::Code { location }) => short(location).to_owned(),
         ("", Place::Template { mostly: false, .. }) => place(&finding.place)["in ".len()..].to_owned(),
         ("", other) => place(other),
+        // That is said once, beside the tabs.
+        (subject, Place::Unknown) => subject.to_owned(),
         (subject, other) if place_is_code => format!("{subject} {}", place(other)),
         (subject, other) => format!("{subject}, {}", place(other)),
     }
@@ -73,6 +75,24 @@ pub fn middle(path: &str, fits: impl Fn(&str) -> bool) -> String {
         }
     }
     cut(fitting)
+}
+
+/// What to call a request: its address comes with its last span.
+pub fn page(request: &Request) -> &str {
+    match request.path.as_str() {
+        "" if request.partial => "unknown page",
+        "" => "without a path",
+        path => path,
+    }
+}
+
+/// A request of which nothing came in for this long probably never gets complete.
+const BROKE_OFF_MS: i64 = 60_000;
+
+/// Whether the rest of a partial request can still be expected.
+pub fn is_coming_in(analysis: &Analysis, now_ms: i64) -> bool {
+    let last = analysis.request.started_at_ms as i64 + analysis.totals.duration_ms as i64;
+    analysis.request.partial && now_ms - last < BROKE_OFF_MS
 }
 
 /// `just now`, `12s ago`, and when that will read differently, in milliseconds since 1970.

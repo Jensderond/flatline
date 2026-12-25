@@ -48,6 +48,39 @@ pub const UNDER: u32 = 0x40101a;
 /// The line of a request that is still coming in, where it isn't in focus.
 pub const SECOND_DIM: u32 = 0x83645e;
 
+/// What isn't there yet: after the end of a request that is still coming in.
+pub const PAST: u32 = 0xa07a72;
+/// The button that matters most.
+pub const BONE_HOVER: u32 = 0xffece7;
+
+/// The reds that stand for figures. Those of old data are darker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reds {
+    /// The line, big figures and bars.
+    pub ink: u32,
+    /// The line and bars that aren't in focus.
+    pub dim: u32,
+    /// Drips, and the bars of shares.
+    pub bar: u32,
+    /// Filled: needs attention.
+    pub tile: u32,
+}
+
+impl Reds {
+    pub const LIVE: Self = Self {
+        ink: ACCENT,
+        dim: DIM,
+        bar: ACCENT,
+        tile: DANGER,
+    };
+    pub const OLD: Self = Self {
+        ink: 0xa5353f,
+        dim: 0x5f1c25,
+        bar: DIM,
+        tile: 0x6b1a26,
+    };
+}
+
 pub fn color(rgb: u32) -> Color {
     Color::srgb(rgb)
 }
@@ -120,10 +153,14 @@ pub struct Layout {
     pub right: f32,
     /// The height of the figure and the heartbeat.
     pub band: f32,
+    /// Where they start: under the toolbar, and under the banner if there is one.
+    pub top: f32,
 }
 
 /// The height of the toolbar, with the window's own buttons in it.
 pub const BAR: f32 = 48.0;
+/// The height of what stands under the toolbar when something is in the way.
+pub const BANNER: f32 = 40.0;
 pub const DRAWER: f32 = 300.0;
 /// Where the window's own buttons start. They are 14 high, so this is the middle of the toolbar.
 pub const LIGHTS: (f32, f32) = (16.0, 17.0);
@@ -161,6 +198,14 @@ impl Layout {
             left,
             right: main - left,
             band,
+            top: BAR,
+        }
+    }
+
+    pub fn with_banner(self) -> Self {
+        Self {
+            top: BAR + BANNER,
+            ..self
         }
     }
 

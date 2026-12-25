@@ -1,7 +1,7 @@
 //! What is under the heartbeat: the findings, the trace or the comparison.
 
 use flatline_core::{Analysis, Range, texts};
-use rune::{El, row};
+use rune::{El, row, spacer};
 
 use crate::controls::{Choice, choices, edge_below};
 use crate::state::State;
@@ -23,11 +23,15 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         on: state.tab == tab,
         press: ready.then_some(press),
     };
+    let measuring = (state.tab != Tab::Compare).then(|| states::measuring(state, analysis));
+    let measuring = measuring.flatten();
     row()
         .key("under-band")
         .h(layout.pick(40.0, 44.0))
         .pb(1.0)
         .pl(20.0)
+        .pr(12.0)
+        .gap(10.0)
         .items_center()
         .child(choices(
             "tabs",
@@ -39,6 +43,8 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                 }),
             ],
         ))
+        .child(spacer())
+        .children(measuring.into_iter().flatten())
         .child(edge_below(HAIR))
 }
 

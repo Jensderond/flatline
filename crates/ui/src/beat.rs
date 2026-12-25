@@ -75,6 +75,36 @@ fn pulse(beat: &Heartbeat, calm: bool, width: f32, height: f32) -> (Vec<f32>, f3
     (dipped, rest)
 }
 
+/// How much of the width a request takes that is still coming in: the rest is for what is still to come.
+const PART: f64 = 0.8;
+
+/// What the width of the heartbeat stands for.
+pub(crate) fn total_ms(analysis: &Analysis) -> f64 {
+    let part = if analysis.request.partial { PART } else { 1.0 };
+    analysis.totals.duration_ms / part
+}
+
+/// Where the flat line of a project without a signal lies.
+const FLAT: f32 = 0.72;
+
+/// Nothing is measured: dots over the whole width.
+pub(crate) fn flat(width: f32, height: f32, ink: u32) -> Shape {
+    let mut pen = Pen {
+        shape: Shape::new(),
+        until: width,
+    };
+    let y = (height * FLAT).round();
+    let mut x = 96.0;
+    while x < width {
+        pen.rect(x, 0.0, 1.0, height, HAIR);
+        x += 96.0;
+    }
+    pen.rect(0.0, y, width, height - y, PANEL);
+    pen.rect(0.0, height - 1.0, width, 1.0, HAIR);
+    pen.dots([0.0, width], y, ink);
+    pen.shape
+}
+
 // ---------------------------------------------------------------- drawing
 
 /// From where to where, in points.
@@ -199,6 +229,7 @@ struct Picture {
     peek: Vec<Range>,
     brackets: Vec<Stretch>,
     error: Option<f32>,
+    reds: Reds,
 }
 
 impl Picture {
@@ -223,9 +254,10 @@ impl Picture {
 
         let partial = self.analysis.request.partial;
         let calm = !self.analysis.findings.iter().any(|finding| !finding.dev);
-        let (line, rest) = pulse(beat, calm, width, base - HEAD);
+        let end = scale.x(self.analysis.totals.duration_ms);
+        let (line, rest) = pulse(beat, calm, end, base - HEAD);
         let mut line: Vec<[f32; 2]> = (0..).zip(line).map(|(x, y)| [x as f32, base - y]).collect();
-        line.extend(line.last().map(|last| [width, last[1]]));
+        line.extend(line.last().map(|last| [end, last[1]]));
         let stretches = |ranges: &[Range]| -> Vec<Stretch> {
             let points = ranges
                 .iter()
@@ -238,7 +270,7 @@ impl Picture {
             .filter(|[from, to]| to - from > 14.0)
             .map(|[from, to]| [from + 6.0, to])
             .collect();
-        let solid = without(width, gaps.iter().chain(&waits).copied().collect());
+        let solid = without(end, gaps.iter().chain(&waits).copied().collect());
         let trace = |pen: &mut Pen, [from, to]: Stretch, ink: u32| {
             for [start, end] in &solid {
                 pen.line(&line, [start.max(from), end.min(to)], ink);
@@ -255,14 +287,22 @@ impl Picture {
             }
         };
 
-        let (ink, dim) = if partial { (SECOND, SECOND_DIM) } else { (ACCENT, DIM) };
-        let whole = [0.0, width];
+        let reds = self.reds;
+        let (ink, dim) = if partial && reds == Reds::LIVE {
+            (SECOND, SECOND_DIM)
+        } else {
+            (reds.ink, reds.dim)
+        };
+        let whole = [0.0, end];
         pen.area(&line, whole, base, PANEL);
         trace(&mut pen, whole, if self.ranges.is_empty() { ink } else { dim });
         for range in &self.ranges {
             let [x, w] = marked(scale, range);
             pen.area(&line, [x, x + w], base, UNDER);
             trace(&mut pen, [x, x + w], ink);
+        }
+        if partial {
+            pen.dots([end, width], base - rest, PAST);
         }
 
         for [from, to] in &self.brackets {
@@ -271,13 +311,13 @@ impl Picture {
             pen.rect(x, HEAD - 6.0, 1.0, 5.0, SECOND);
             pen.rect(x + w - 1.0, HEAD - 6.0, 1.0, 5.0, SECOND);
         }
-        for (ranges, ink) in [(&self.ranges, ACCENT), (&self.peek, SECOND)] {
+        for (ranges, ink) in [(&self.ranges, reds.ink), (&self.peek, SECOND)] {
             for [from, to] in scale.joined(ranges) {
                 pen.rect(from - 1.0, HEAD - 6.0, (to - from - 1.0).max(4.0), 2.0, ink);
             }
         }
         if let Some(x) = self.error {
-            pen.rect(x, HEAD - 6.0, 2.0, base - HEAD + 6.0, ACCENT);
+            pen.rect(x, HEAD - 6.0, 2.0, base - HEAD + 6.0, reds.ink);
         }
         if drawn < 1.0 {
             let x = pen.until;
@@ -306,6 +346,8 @@ fn without(width: f32, mut holes: Vec<Stretch>) -> Vec<Stretch> {
         at = at.max(to);
     }
     left.push([at, width]);
+    // Between two gaps a sliver would be a dot in the air.
+    left.retain(|[from, to]| to - from > 3.0);
     left
 }
 
@@ -518,14 +560,14 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     let [x, y] = state.pointer.filter(|_| state.follow.drawn() == 1.0)?;
     let analysis = state.analysis()?;
     let scale = Scale {
-        total_ms: analysis.totals.duration_ms,
+        total_ms: total_ms(analysis),
         width: layout.right,
     };
     let ms = f64::from(x / scale.width) * scale.total_ms;
     let left = layout.side + layout.left;
     let hair = el()
         .key("beat-hair")
-        .absolute(left + x, BAR)
+        .absolute(left + x, layout.top)
         .size(1.0, layout.band - 1.0 - AXIS)
         .fill(color(SECOND).alpha(0.75));
 
@@ -533,7 +575,9 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     let mut lines = vec![(texts::time(ms), figures(13.5, 17.0, 700.0), INK)];
     let unmeasured = analysis.heartbeat.gaps.iter();
     let (inner, template) = running(analysis, ms);
-    if unmeasured.into_iter().any(|gap| gap.start_ms <= ms && ms <= gap.end_ms) {
+    if ms > analysis.totals.duration_ms {
+        lines.push(plain("not in yet".to_owned()));
+    } else if unmeasured.into_iter().any(|gap| gap.start_ms <= ms && ms <= gap.end_ms) {
         lines.push(plain("nothing measured".to_owned()));
     } else if let Some(inner) = inner {
         lines.push((inner.to_owned(), mono(11.5, 17.0, 400.0), INK));
@@ -557,7 +601,7 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     } else {
         beside
     };
-    let tip_y = (BAR + y - 10.0).clamp(6.0, layout.height - height - 6.0);
+    let tip_y = (layout.top + y - 10.0).clamp(6.0, layout.height - height - 6.0);
     let lines = lines
         .into_iter()
         .map(|(words, style, ink)| text(words).font(style).color(color(ink)).truncate());
@@ -592,7 +636,7 @@ Dashes: PHP waits for one query or call. Dots: nothing was measured.";
 pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
     let (width, height) = (layout.right, layout.band - 1.0);
     let scale = Scale {
-        total_ms: analysis.totals.duration_ms,
+        total_ms: total_ms(analysis),
         width,
     };
     let drawn = state.follow.drawn();
@@ -614,6 +658,7 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
             .flat_map(|cause| cause.places.clone())
             .collect(),
         error: error.map(|x| (x - 1.0).min(width - 3.0)),
+        reds: state.reds(),
     };
 
     let mut chart = el()
@@ -658,7 +703,9 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         chart = chart.child(small("Heartbeat".to_owned(), SOFT).absolute(8.0, 6.0).help(WHAT_IT_IS));
     }
     if let Some(x) = tile {
-        chart = chart.child(crate::controls::tile("Error", ui(11.0, 16.0, 700.0), 6.0).absolute(x.round(), 5.0));
+        chart = chart.child(
+            crate::controls::tile_in(state.reds(), "Error", ui(11.0, 16.0, 700.0), 6.0).absolute(x.round(), 5.0),
+        );
     }
     for cause in &causes {
         let Some([x, width]) = cause.text else { continue };
@@ -676,6 +723,16 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         chart = chart.child(label);
     }
     let rest = ((height - AXIS - HEAD) * 0.13).max(13.0);
+    let end = scale.x(analysis.totals.duration_ms);
+    if analysis.request.partial && width - end > 110.0 {
+        let words = if names::is_coming_in(analysis, state.window.now_ms.get()) {
+            "waiting for more"
+        } else {
+            "nothing more came"
+        };
+        let words = small(words.to_owned(), SOFT);
+        chart = chart.child(words.absolute((end + 8.0).round(), layout.band - AXIS - 58.0));
+    }
     for wait in &analysis.heartbeat.waits {
         let (from, to) = (scale.x(wait.start_ms) + 6.0, scale.x(wait.end_ms));
         if to - from > 62.0 {

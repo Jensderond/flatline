@@ -86,6 +86,13 @@ fn a_trace_that_is_still_coming_in() {
     let analysis = analyze(&spans[1..]);
     assert!(analysis.request.partial);
     assert_eq!(common::kinds(&analysis), [Kind::NPlusOne]);
+    // What a fix saves can only be said of the whole request.
+    let promises = |analysis: &Analysis| {
+        let finding = &analysis.findings[0];
+        (!finding.gain.is_empty(), finding.prompt.contains("saves at most"))
+    };
+    assert_eq!(promises(&analysis), (false, false));
+    assert_eq!(promises(&page().analyze()), (true, true));
 }
 
 #[test]

@@ -4,9 +4,11 @@ use flatline_core::{Analysis, Layer, LayerTime, texts};
 use rune::{El, col, el, row, text};
 
 use crate::controls::edge_right;
+use crate::state::State;
 use crate::theme::*;
 
-pub fn view(analysis: &Analysis, layout: &Layout) -> El {
+pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
+    let reds = state.reds();
     let (side, top) = layout.pick((18.0, 12.0), (20.0, 18.0));
     el().w(layout.left)
         .h(layout.band - 1.0)
@@ -15,14 +17,14 @@ pub fn view(analysis: &Analysis, layout: &Layout) -> El {
                 .absolute(side, top)
                 .w(layout.left - 1.0 - 2.0 * side)
                 .justify_between()
-                .child(figure(analysis, layout))
+                .child(figure(analysis, layout, reds))
                 .child(counts(analysis, layout)),
         )
-        .child(layers(analysis, layout))
+        .child(layers(analysis, layout, reds))
         .child(edge_right(HAIR))
 }
 
-fn figure(analysis: &Analysis, layout: &Layout) -> El {
+fn figure(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
     let ms = analysis.totals.duration_ms;
     let (number, unit) = match ms {
         ms if ms >= 9995.0 => (format!("{:.1}", ms / 1000.0), "s"),
@@ -35,7 +37,11 @@ fn figure(analysis: &Analysis, layout: &Layout) -> El {
         Size::Huge => (86.0, 78.0, 22.0, 22.0),
     };
     let partial = analysis.request.partial;
-    let ink = color(if partial { SECOND } else { ACCENT });
+    let ink = color(if partial && reds == Reds::LIVE {
+        SECOND
+    } else {
+        reds.ink
+    });
     let so_far = partial.then(|| text("so far").font(ui(13.0, 18.0, 500.0)).color(ink).ml(8.0));
     row()
         .key("figure")
@@ -86,7 +92,7 @@ fn counts(analysis: &Analysis, layout: &Layout) -> El {
 }
 
 /// A bar with a drip for every layer, as long as its share of the time.
-fn layers(analysis: &Analysis, layout: &Layout) -> El {
+fn layers(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
     let (side, top, bottom) = match layout.size {
         Size::Small => (18.0, 80.0, 8.0),
         Size::Medium | Size::Large => (20.0, 102.0, 14.0),
@@ -103,7 +109,7 @@ fn layers(analysis: &Analysis, layout: &Layout) -> El {
         } else {
             0.0
         };
-        layer(row, long, measured, analysis.totals.duration_ms, layout)
+        layer(row, long, measured, analysis, layout, reds)
     });
     el().key("layers")
         .absolute(side, top)
@@ -111,13 +117,13 @@ fn layers(analysis: &Analysis, layout: &Layout) -> El {
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), None)
                 .h(3.0)
-                .fill(color(ACCENT)),
+                .fill(color(reds.bar)),
         )
         .child(row().w_full().pt(3.0).justify_between().children(layers))
 }
 
 /// `long`: the drip. `measured`: whether all layers are.
-fn layer(row: &LayerTime, long: f32, measured: bool, total_ms: f64, layout: &Layout) -> El {
+fn layer(row: &LayerTime, long: f32, measured: bool, analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
     let name = match row.layer {
         Layer::Database => "Database",
         Layer::Templates => "Templates",
@@ -138,14 +144,16 @@ fn layer(row: &LayerTime, long: f32, measured: bool, total_ms: f64, layout: &Lay
     let column = col().key(name).pt(top).pl(indent);
     let Some(time) = row.time else {
         let style = ui(11.0, 14.0, 400.0);
+        // The totals come with the last span.
+        let missing = if analysis.request.partial { "in yet" } else { "measured" };
         return column
-            .help(format!("{name}: not measured"))
+            .help(format!("{name}: not {}", missing.to_lowercase()))
             .child(soft(name, style))
             .child(soft("not", style))
-            .child(soft("measured", style));
+            .child(soft(missing, style));
     };
     let share = match time.percent {
-        _ if time.ms > 0.0 && time.ms < total_ms * 0.01 => "<1%".to_owned(),
+        _ if time.ms > 0.0 && time.ms < analysis.totals.duration_ms * 0.01 => "<1%".to_owned(),
         percent => format!("{percent}%"),
     };
     let ms = if time.ms > 0.0 {
@@ -163,7 +171,7 @@ fn layer(row: &LayerTime, long: f32, measured: bool, total_ms: f64, layout: &Lay
         .absolute(0.0, -3.0)
         .size(width, long + 3.0)
         .corners([0.0, 0.0, 3.0, 3.0])
-        .fill(color(ACCENT));
+        .fill(color(reds.bar));
     column
         .help(format!(
             "{name}: {ms}, {share} of the request.{what} Each moment counts for one layer only."

@@ -6,10 +6,12 @@
 //! ```
 //!
 //! The script waits until the line is drawn. It can also press keys and click, and `--help` lists what else there is.
+//! `STATE=jaeger-silent` in front of it shows another situation; `states.rs` has their names.
 
 mod data;
 mod recorder;
 mod sql;
+mod states;
 
 use flatline_ui::{Snapshot, Source, Waker};
 
@@ -28,5 +30,10 @@ impl Source for MadeUp {
 
 fn main() {
     let now = std::time::UNIX_EPOCH.elapsed().expect("the clock is right").as_millis();
-    flatline_ui::app(MadeUp(Some(data::snapshot(now as u64)))).run();
+    let snapshot = match std::env::var("STATE") {
+        Ok(name) => states::snapshot(&name, now as u64)
+            .unwrap_or_else(|| panic!("no such state. There are: {}", states::NAMES.join(", "))),
+        Err(_) => data::snapshot(now as u64),
+    };
+    flatline_ui::app(MadeUp(Some(snapshot))).run();
 }

@@ -38,11 +38,17 @@ pub struct JaegerAddress {
 #[serde(rename_all = "snake_case")]
 pub enum Problem {
     DockerOff,
+    /// Docker runs, but doesn't answer.
+    DockerSilent,
     NoProjects,
+    /// The project that was open doesn't run any more.
+    ProjectStopped,
     PhpTooOld,
     NoAddon,
     /// The add-on is installed, but Jaeger isn't running: a restart is needed.
     JaegerOff,
+    /// Jaeger runs, but doesn't answer.
+    JaegerSilent,
     TracingOff,
     NoRequests,
 }

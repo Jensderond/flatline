@@ -12,7 +12,7 @@ pub struct Snapshot {
     pub open: Option<String>,
     /// Newest first.
     pub requests: Vec<Arc<Analysis>>,
-    /// Why there are no requests.
+    /// What is in the way of new requests. Those that are here already stay.
     pub problem: Option<Problem>,
 }
 
@@ -31,5 +31,19 @@ impl Snapshot {
             .iter()
             .find(|listed| Some(&listed.project.name) == self.open.as_ref());
         listed.map(|listed| &listed.project)
+    }
+
+    /// Whether these requests are the last ones that could be read, because nothing answers any more.
+    pub fn is_old(&self) -> bool {
+        use Problem::{DockerOff, DockerSilent, JaegerOff, JaegerSilent, NoProjects, ProjectStopped};
+        let silent = [
+            DockerOff,
+            DockerSilent,
+            NoProjects,
+            ProjectStopped,
+            JaegerOff,
+            JaegerSilent,
+        ];
+        !self.requests.is_empty() && self.problem.is_some_and(|problem| silent.contains(&problem))
     }
 }
