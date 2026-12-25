@@ -190,6 +190,13 @@ native desktop app. Dark only in this version.
 - Motion: the line draws itself once for a new request. No looping animation;
   follows the system's reduced motion setting.
 
+### App icon
+
+One idea for the macOS app icon and the favicon, chosen by the user from three clearly different
+designs that had one round of improvements. It must work large, in the Dock next to other Mac
+icons, and at 16 and 32 px on light and dark browser tabs. The favicon may be a simplified
+drawing of the same idea.
+
 ## Technology
 
 - Rust with [Rune](https://github.com/anomalyco/rune), pinned to one revision of `dev`:
@@ -251,6 +258,7 @@ or if the only way left breaks a rule in this spec, such as changing a project's
 - The web UI does the same in a browser: findings, detail, requests, trace, compare and copy,
   with new page loads appearing by themselves. Another website can't read its data.
 - Every state in the table above has been seen on screen, in the app and in the browser.
+- The icon the user chose is in the app and in the browser tab.
 - The README explains how to build, install and use it.
 
 ## Working agreements

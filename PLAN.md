@@ -23,6 +23,8 @@ Pieces 2 to 8 follow the mockup and start once the user has approved it.
 - [ ] **7. Web UI.** `flatline web`: the same UI through a local server on 127.0.0.1, `Host` and `Origin`
   checks, shared pins, "server stopped" state. Needs 3; an early version right after 2 to
   catch problems with Safari. Check: Chrome and Safari, a foreign website is refused.
+- [ ] **7b. App icon.** Three different designs, one round of improvements, the user picks; then
+  `.icns` and favicon of the chosen one. Source files in `assets/icon`. Runs next to the rest.
 - [ ] **8. Finish.** `.app` with icon, one install command, README with images from the lab, wording,
   resource use when idle, licence of bundled fonts.
 - [ ] **9. Final walk.** A fresh agent goes through "Done means" in the app and the browser, full test
