@@ -25,6 +25,7 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
         let beside_lights = if lights > 0.0 { lights + 4.0 } else { 14.0 };
         bar = bar
             .pl(beside_lights)
+            .children(state.address.as_ref().map(|_| side::mark()))
             .child(side::side_button("Show the requests"))
             .child(side::project_button(state, layout, true))
             .child(el().w(4.0));

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use flatline_core::{Analysis, Pin, PinError, Pins, Site};
 
@@ -13,7 +14,14 @@ pub struct Pinned {
     refusal: Option<String>,
     /// Why it can't be read.
     damage: Option<String>,
+    version: Version,
 }
+
+/// Tells whether the file has changed since it was read.
+type Version = Option<(u64, SystemTime)>;
+
+/// Said when somebody pinned another request in the app or another tab, and this window didn't know yet.
+pub const OTHER: &str = "Another window just pinned another request, so nothing was changed here";
 
 impl Pinned {
     pub fn problem(self) -> Option<String> {
@@ -38,19 +46,42 @@ impl Keeper {
         }
     }
 
-    /// Reads the pinned request of a project from disk again: the browser version can have changed it.
+    /// Reads the pinned request of a project from disk again.
     pub fn open(&mut self, project: &str) {
+        // The version comes first: what changes after it is read again.
+        let version = self.version(project);
         let pinned = match self.read(project) {
             Ok(pin) => Pinned {
                 request: pin.map(|(_, request)| request),
+                version,
                 ..Pinned::default()
             },
             Err(damage) => Pinned {
                 damage: Some(damage),
+                version,
                 ..Pinned::default()
             },
         };
         self.known.insert(project.to_owned(), pinned);
+    }
+
+    /// Looks whether another Flatline has changed it: the app, or the one of the browser.
+    pub fn look(&mut self, project: &str) -> bool {
+        let version = self.version(project);
+        let Some(pinned) = self.known.get_mut(project) else {
+            return false;
+        };
+        if pinned.version == version {
+            return false;
+        }
+        let refusal = pinned.refusal.take();
+        self.open(project);
+        self.known.entry(project.to_owned()).or_default().refusal = refusal;
+        true
+    }
+
+    fn version(&self, project: &str) -> Version {
+        self.pins.as_ref()?.version(project)
     }
 
     pub fn of(&self, project: &str) -> Pinned {
@@ -63,62 +94,66 @@ impl Keeper {
         pinned.is_some_and(|pinned| pinned.refusal.take().is_some())
     }
 
-    /// Pins this request, as Jaeger sent it, instead of the one that is pinned.
-    pub fn pin(&mut self, site: &Site, trace: Result<Vec<u8>, String>) {
+    /// Pins this request, as Jaeger sent it, instead of the one that was `seen`.
+    pub fn pin(&mut self, site: &Site, trace: Result<Vec<u8>, String>, seen: Option<&str>) {
         let unreadable = || "This request can’t be pinned: its trace can’t be read".to_owned();
         let pin = trace.and_then(|trace| Pin::new(site.clone(), &trace).map_err(|_| unreadable()));
-        let changed = pin.and_then(|pin| self.replace(&site.name, Some(pin)));
+        let changed = pin.and_then(|pin| self.replace(&site.name, Some(pin), seen));
         self.remember(&site.name, changed);
     }
 
     /// Pins the request that the last change replaced, if it is this one. That needs no Jaeger.
-    pub fn restore(&mut self, project: &str, trace_id: &str) -> bool {
+    pub fn restore(&mut self, project: &str, trace_id: &str, seen: Option<&str>) -> bool {
         let replaced = self.replaced.get(project);
         let replaced = replaced.filter(|pin| pin.trace().is_ok_and(|trace| trace.id() == trace_id));
         let Some(pin) = replaced.cloned() else { return false };
-        let changed = self.replace(project, Some(pin));
+        let changed = self.replace(project, Some(pin), seen);
         self.remember(project, changed);
         true
     }
 
-    pub fn unpin(&mut self, project: &str) {
-        let changed = self.replace(project, None);
+    pub fn unpin(&mut self, project: &str, seen: Option<&str>) {
+        let changed = self.replace(project, None, seen);
         self.remember(project, changed);
     }
 
-    fn remember(&mut self, project: &str, changed: Result<Option<Arc<Analysis>>, String>) {
-        let pinned = self.known.entry(project.to_owned()).or_default();
+    /// What is on disk by now is known after this, also when nothing was changed.
+    fn remember(&mut self, project: &str, changed: Result<(), String>) {
         match changed {
-            Ok(request) => {
-                *pinned = Pinned {
-                    request,
-                    ..Pinned::default()
-                }
+            Ok(()) => self.open(project),
+            Err(refusal) => {
+                self.look(project);
+                self.known.entry(project.to_owned()).or_default().refusal = Some(refusal);
             }
-            Err(refusal) => pinned.refusal = Some(refusal),
         }
     }
 
     /// On disk. The one that was there can be restored.
-    fn replace(&mut self, project: &str, new: Option<Pin>) -> Result<Option<Arc<Analysis>>, String> {
-        // A damaged one can't come back, so it isn't in the way of a new one.
-        let old = self.read(project).ok().flatten().map(|(pin, _)| pin);
+    fn replace(&mut self, project: &str, new: Option<Pin>, seen: Option<&str>) -> Result<(), String> {
         let pins = self.pins()?;
-        let request = match new {
-            None => {
-                pins.remove(project).map_err(|error| cannot("changed", &error))?;
-                None
-            }
-            Some(pin) => {
-                let request = pin.analysis().map_err(|error| error.to_string())?;
-                pins.save(&pin).map_err(|error| cannot("saved", &error))?;
-                Some(Arc::new(request))
-            }
+        let _until_done = pins.lock().map_err(|error| cannot("changed", &error))?;
+        // A damaged one can't come back, so it isn't in the way of a new one.
+        let old = self.read(project).ok().flatten();
+        let there = old.as_ref().map(|(_, request)| request.request.trace_id.as_str());
+        let wanted = match &new {
+            Some(pin) => Some(pin.trace().map_err(|error| error.to_string())?.id().to_owned()),
+            None => None,
         };
-        if let Some(old) = old {
+        if there.is_some() && there == wanted.as_deref() {
+            // Asked twice.
+            return Ok(());
+        }
+        if there.is_some() && there != seen {
+            return Err(OTHER.to_owned());
+        }
+        match new {
+            None => pins.remove(project).map_err(|error| cannot("changed", &error))?,
+            Some(pin) => pins.save(&pin).map_err(|error| cannot("saved", &error))?,
+        }
+        if let Some((old, _)) = old {
             self.replaced.insert(project.to_owned(), old);
         }
-        Ok(request)
+        Ok(())
     }
 
     fn read(&self, project: &str) -> Result<Option<(Pin, Arc<Analysis>)>, String> {

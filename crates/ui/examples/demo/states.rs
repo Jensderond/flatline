@@ -8,7 +8,8 @@ use flatline_ui::Snapshot;
 use crate::data;
 use crate::recorder::Recorder;
 
-pub const NAMES: [&str; 24] = [
+pub const NAMES: [&str; 26] = [
+    "server-stopped",
     "docker-off",
     "docker-silent",
     "no-projects",
@@ -24,6 +25,7 @@ pub const NAMES: [&str; 24] = [
     "coming-in-unknown",
     "broken-off",
     "insights-off",
+    "old-server-stopped",
     "old-docker-off",
     "old-project-stopped",
     "old-jaeger-off",
@@ -64,6 +66,7 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
             problem: Some(JaegerSilent),
             ..data::after_a_fix(now_ms)
         },
+        "server-stopped" => nothing(Some(ServerStopped)),
         "docker-off" => nothing(Some(DockerOff)),
         "docker-silent" => nothing(Some(DockerSilent)),
         "no-projects" => nothing(Some(NoProjects)),
@@ -101,6 +104,7 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
             snapshot.projects[0].project.insights = false;
             snapshot
         }
+        "old-server-stopped" => with(ServerStopped),
         "old-docker-off" => with(DockerOff),
         "old-project-stopped" => with(ProjectStopped),
         "old-jaeger-off" => with(JaegerOff),

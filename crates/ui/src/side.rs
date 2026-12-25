@@ -1,7 +1,7 @@
 //! The requests of a project, with the project itself above them.
 
 use flatline_core::{Analysis, Problem, Project, texts};
-use rune::{Cx, El, ScrollSpec, Tx, col, el, row, spacer, text, text_input};
+use rune::{Cx, El, ScrollSpec, Shape, Tx, col, el, row, spacer, text, text_input};
 
 use crate::controls::{Look, button, edge_right, icons, keycap, tile_in};
 use crate::names;
@@ -25,6 +25,7 @@ pub fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
                 .h(BAR)
                 .items_center()
                 .pr(10.0)
+                .children(state.address.as_ref().map(|_| brand()))
                 .child(spacer())
                 .child(side_button("Hide the requests")),
         )
@@ -36,6 +37,32 @@ pub fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
         side = side.child(words.px(12.0).py(10.0));
     }
     side.child(edge_right(line))
+}
+
+/// In a browser, where the window has its buttons on the Mac.
+fn brand() -> El {
+    let name = text("Flatline").font(BOLD).color(color(INK));
+    row().pl(16.0).gap(8.0).items_center().child(mark()).child(name)
+}
+
+/// The face of the app icon, drawn as `assets/icon/README.md` says: in cells of one point.
+pub fn mark() -> El {
+    let cells = [
+        ([2.0, 0.0, 12.0, 16.0], MARK_TILE),
+        ([1.0, 1.0, 14.0, 14.0], MARK_TILE),
+        ([0.0, 2.0, 16.0, 12.0], MARK_TILE),
+        ([1.0, 4.0, 6.0, 2.0], MARK_LID),
+        ([9.0, 4.0, 6.0, 2.0], MARK_LID),
+        ([0.0, 6.0, 16.0, 2.0], ACCENT),
+        ([1.0, 8.0, 6.0, 3.0], MARK_EYE),
+        ([9.0, 8.0, 6.0, 3.0], MARK_EYE),
+        ([5.0, 8.0, 2.0, 2.0], MARK_PUPIL),
+        ([13.0, 8.0, 2.0, 2.0], MARK_PUPIL),
+    ];
+    let face = cells
+        .into_iter()
+        .fold(Shape::new(), |face, (cell, ink)| face.rect(cell, color(ink)));
+    el().key("mark").size(16.0, 16.0).shape(face)
 }
 
 pub fn side_button(help: &'static str) -> El {

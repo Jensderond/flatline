@@ -1,10 +1,11 @@
-//! `flatline` opens the window. `flatline inspect <project> [trace-id] [--json]` prints the analysis of one request.
+//! `flatline` opens the window, `flatline web` shows it in the browser. `flatline inspect <project> [trace-id] [--json]` prints the analysis of one request.
 
 mod awake;
 mod live;
 mod local;
 mod pins;
 mod print;
+mod web;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -12,9 +13,11 @@ use std::time::Duration;
 use flatline_core::{Analysis, Docker, Feed, Jaeger, Problem, Project, Trace, texts};
 
 const USAGE: &str = "Usage: flatline
+       flatline web [--port <port>] [--no-open]
        flatline inspect <project> [trace-id] [--json]
 
 Shows what made a request of a running DDEV project slow, in a window that follows the pages you load.
+`web` shows the same in your browser, at http://127.0.0.1:4170 or another port. Only this Mac can reach it.
 `inspect` prints it instead. Without a trace ID: the last page that was loaded.";
 
 struct Arguments {
@@ -36,6 +39,20 @@ fn main() -> ExitCode {
         awake::stay_awake();
         flatline_ui::app(live::Live::default()).run();
         return ExitCode::SUCCESS;
+    }
+    if words[0] == "web" {
+        let Some(options) = read_web_options(&words[1..]) else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        awake::stay_awake();
+        return match web::run(&options) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("flatline: {message}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let Some(arguments) = read_arguments(&words) else {
         eprintln!("{USAGE}");
@@ -68,6 +85,23 @@ fn read_arguments(words: &[String]) -> Option<Arguments> {
         trace_id,
         json: !options.is_empty(),
     })
+}
+
+fn read_web_options(words: &[String]) -> Option<web::Options> {
+    let mut options = web::Options {
+        port: flatline_ui::PORT,
+        open: true,
+    };
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--no-open" => options.open = false,
+            // Below it are the ports of the system. A browser also leaves 80 out of the address.
+            "--port" => options.port = words.next()?.parse().ok().filter(|port| *port >= 1024)?,
+            _ => return None,
+        }
+    }
+    Some(options)
 }
 
 fn inspect(arguments: &Arguments) -> Result<String, String> {

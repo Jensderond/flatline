@@ -40,7 +40,7 @@ impl Source for Hand {
 
     fn open(&mut self, _: &str) {}
 
-    fn pin(&mut self, project: &str, trace_id: Option<&str>) {
+    fn pin(&mut self, project: &str, trace_id: Option<&str>, _: Option<&str>) {
         assert_eq!(project, "harbour-museum");
         self.0.borrow_mut().asked.push(trace_id.map(str::to_owned));
     }

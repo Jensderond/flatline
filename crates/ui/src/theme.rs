@@ -52,6 +52,12 @@ pub const SECOND_DIM: u32 = 0x83645e;
 /// Around a control that is on.
 pub const EDGE_ON: u32 = 0x7a1f2b;
 
+/// Of the face in the app icon, which are used for nothing else.
+pub const MARK_TILE: u32 = 0x5c121e;
+pub const MARK_LID: u32 = 0xc4283b;
+pub const MARK_EYE: u32 = 0xfbe6e1;
+pub const MARK_PUPIL: u32 = 0x1a070a;
+
 /// What isn't there yet, after the end of a request that is still coming in, and the line of the pinned request.
 pub const PAST: u32 = 0xa07a72;
 /// The button that matters most.

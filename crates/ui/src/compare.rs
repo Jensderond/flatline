@@ -103,7 +103,8 @@ fn ask(state: &mut State, wanted: Option<String>, done: String, before: Option<S
     let Some(project) = state.snapshot.open.clone() else {
         return;
     };
-    state.source.pin(&project, wanted.as_deref());
+    let seen = state.snapshot.pinned.as_ref().map(|pinned| id(pinned));
+    state.source.pin(&project, wanted.as_deref(), seen);
     // Mostly done before anyone sees this. Jaeger can take longer.
     state.compare.toast = wanted.is_some().then(|| Toast::later("Pinning…", tx));
     state.compare.asked = Some(Asked { wanted, done, before });

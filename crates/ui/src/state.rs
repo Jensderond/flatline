@@ -7,6 +7,7 @@ use std::sync::Arc;
 use flatline_core::{Analysis, Finding, ListItem};
 use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 
+use crate::address::{self, Address};
 use crate::compare::{self, Compare};
 use crate::follow::{self, Follow};
 use crate::snapshot::Snapshot;
@@ -15,7 +16,7 @@ use crate::tabs::Tab;
 use crate::theme::Reds;
 use crate::trace::{self, Trace};
 
-/// Where the data comes from: this Mac, or later a server.
+/// Where the data comes from: this Mac, or in a browser the server of the page.
 pub trait Source {
     /// Starts looking. `waker` is called when there is something new.
     fn start(&mut self, waker: Waker);
@@ -25,7 +26,8 @@ pub trait Source {
     fn open(&mut self, project: &str);
     /// Asks to pin this request of a project instead of the one that is pinned, or none. The answer is in the next
     /// data. Of the request that was pinned before it also takes the trace ID, which undoes the change.
-    fn pin(&mut self, project: &str, trace_id: Option<&str>);
+    /// `seen`: which one is pinned as far as the window knows. When that is another one by now, nothing changes.
+    fn pin(&mut self, project: &str, trace_id: Option<&str>, seen: Option<&str>);
 }
 
 /// Which part of the window the arrow keys are for.
@@ -74,6 +76,8 @@ pub struct State {
     pub(crate) peek: Option<String>,
     pub(crate) copied: Copied,
     pub(crate) window: Window,
+    /// Only in a browser.
+    pub(crate) address: Option<Address>,
 }
 
 impl State {
@@ -97,6 +101,15 @@ impl State {
             peek: None,
             copied: Copied::default(),
             window: Window::default(),
+            address: None,
+        }
+    }
+
+    /// In a browser, on a page with this address.
+    pub(crate) fn at(url: &str, source: impl Source + 'static) -> Self {
+        Self {
+            address: Some(Address::new(url)),
+            ..Self::new(source)
         }
     }
 
@@ -124,6 +137,7 @@ impl State {
 
     pub(crate) fn start(&mut self, waker: Waker) {
         self.source.start(waker);
+        address::start(self);
     }
 
     pub(crate) fn first_finding(&self) -> Option<String> {
@@ -184,11 +198,15 @@ impl State {
         self.menu = None;
         self.go_to_main();
         if self.snapshot.open.as_deref() != Some(name) {
-            self.source.open(name);
-            self.follow.switch(&mut self.snapshot, name);
-            self.snapshot.pinned = None;
-            self.leave_project();
+            self.ask_for_project(name);
         }
+    }
+
+    pub(crate) fn ask_for_project(&mut self, name: &str) {
+        self.source.open(name);
+        self.follow.switch(&mut self.snapshot, name);
+        self.snapshot.pinned = None;
+        self.leave_project();
     }
 
     /// Nothing that was selected or typed is about the next project.

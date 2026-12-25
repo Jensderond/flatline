@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 flatline-core = { path = "../core", default-features = false }
 regex.workspace = true
+serde.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rune = { workspace = true, features = ["default"] }

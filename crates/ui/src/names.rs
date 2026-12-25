@@ -123,13 +123,14 @@ pub fn is_coming_in(analysis: &Analysis, now_ms: i64) -> bool {
     analysis.request.partial && now_ms - last < BROKE_OFF_MS
 }
 
-/// `just now`, `12s ago`, and when that will read differently, in milliseconds since 1970.
+/// `just now`, `10s ago`, and when that will read differently, in milliseconds since 1970. In steps of ten seconds:
+/// drawing the window every second, for every row in turn, costs a browser too much.
 pub fn age(started_ms: u64, now_ms: i64) -> (String, i64) {
     let started = started_ms as i64;
     let seconds = (now_ms - started).max(0) / 1000;
     let (text, next) = match seconds {
-        0..5 => ("just now".to_owned(), 5),
-        5..60 => (format!("{seconds}s ago"), seconds + 1),
+        0..10 => ("just now".to_owned(), 10),
+        10..60 => (format!("{}s ago", seconds / 10 * 10), (seconds / 10 + 1) * 10),
         60..3600 => (format!("{}m ago", seconds / 60), (seconds / 60 + 1) * 60),
         _ => (format!("{}h ago", seconds / 3600), (seconds / 3600 + 1) * 3600),
     };
@@ -192,8 +193,10 @@ mod tests {
     #[test]
     fn says_how_old_and_when_that_changes() {
         let at = |seconds: i64| age(1_000_000, 1_000_000 + seconds * 1000);
-        assert_eq!(at(-3), ("just now".into(), 1_005_000));
-        assert_eq!(at(12), ("12s ago".into(), 1_013_000));
+        assert_eq!(at(-3), ("just now".into(), 1_010_000));
+        assert_eq!(at(9), ("just now".into(), 1_010_000));
+        assert_eq!(at(12), ("10s ago".into(), 1_020_000));
+        assert_eq!(at(59), ("50s ago".into(), 1_060_000));
         assert_eq!(at(125), ("2m ago".into(), 1_180_000));
         assert_eq!(at(7300), ("2h ago".into(), 1_000_000 + 10_800_000));
     }

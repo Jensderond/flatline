@@ -9,6 +9,8 @@ mod sql;
 #[path = "../examples/demo/states.rs"]
 mod states;
 
+#[path = "window/address.rs"]
+mod address;
 #[path = "window/following.rs"]
 mod following;
 #[path = "window/in_the_way.rs"]
@@ -48,7 +50,7 @@ impl Source for Hand {
         self.0.borrow_mut().opened.push(project.to_owned());
     }
 
-    fn pin(&mut self, _: &str, trace_id: Option<&str>) {
+    fn pin(&mut self, _: &str, trace_id: Option<&str>, _: Option<&str>) {
         self.0.borrow_mut().pins.push(trace_id.map(str::to_owned));
     }
 }

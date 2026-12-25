@@ -66,13 +66,7 @@ const INSIGHTS: &str = "copy-insights";
 pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
     let Key::Text(letter) = key else { return false };
     let (button, command) = match (letter.as_str(), state.analysis()) {
-        ("c", None) => {
-            let notice = state
-                .snapshot
-                .problem
-                .map(|problem| texts::notice(problem, state.snapshot.project()));
-            (FIRST, notice.and_then(|notice| notice.commands.first().copied()))
-        }
+        ("c", None) => (FIRST, commands(state).first().copied()),
         ("m", Some(analysis)) if can_measure_more(state, analysis) => (INSIGHTS, Some(texts::INSIGHTS_ON)),
         _ => return false,
     };
@@ -82,25 +76,28 @@ pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
     command.is_some()
 }
 
+/// What solves the problem at hand.
+fn commands(state: &State) -> Vec<&'static str> {
+    match (state.snapshot.problem, &state.address) {
+        (Some(Problem::ServerStopped), Some(address)) => vec![address.restart],
+        (Some(problem), _) => texts::notice(problem, state.snapshot.project()).commands,
+        (None, _) => Vec::new(),
+    }
+}
+
 // ---------------------------------------------------------------- without a request
 
 /// Instead of everything under the toolbar.
 pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
-    let (title, words, commands, then) = match (state.snapshot.problem, &state.snapshot.open) {
+    let (title, words, then) = match (state.snapshot.problem, &state.snapshot.open) {
         (Some(problem), _) => {
             let notice = texts::notice(problem, state.snapshot.project());
-            (notice.title, notice.text, notice.commands, notice.then)
+            (notice.title, notice.text, notice.then)
         }
-        (None, Some(project)) => (
-            format!("Opening {project}"),
-            "Looking for its requests.".to_owned(),
-            Vec::new(),
-            "",
-        ),
+        (None, Some(project)) => (format!("Opening {project}"), "Looking for its requests.".to_owned(), ""),
         (None, None) => (
             "Looking for projects".to_owned(),
             "Flatline shows the running project with the newest request.".to_owned(),
-            Vec::new(),
             "",
         ),
     };
@@ -128,7 +125,7 @@ pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
                 .wrap(),
         )
         .child(say(words).key("words").mt(6.0));
-    let mut commands = commands.into_iter();
+    let mut commands = commands(state).into_iter();
     if let Some(first) = commands.next() {
         message = message.child(command(state, FIRST, first).key("first").mt(10.0));
     }
@@ -190,6 +187,10 @@ pub(crate) fn banner(state: &State) -> Option<El> {
     let last = format!("This is the last data, from {:02}:{:02}.", last.hour, last.minute);
     let project = state.snapshot.project();
     let (title, words) = match problem {
+        Problem::ServerStopped => (
+            "Flatline server stopped",
+            format!("{last} Start it again in a terminal:"),
+        ),
         Problem::DockerOff => (
             "Docker isn’t running",
             format!("{last} Flatline continues when it runs again."),
@@ -223,7 +224,7 @@ pub(crate) fn banner(state: &State) -> Option<El> {
     let command = match problem {
         // It starts by itself, or is looked for again.
         Problem::JaegerSilent => None,
-        problem => texts::notice(problem, project).commands.first().copied(),
+        _ => commands(state).first().copied(),
     };
     let command = command.map(|command| {
         let copy = copy_button(state, FIRST, "Copy", "Copy this command", command);

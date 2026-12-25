@@ -50,14 +50,25 @@ pub struct Live {
     /// What the window hasn't seen yet.
     news: Arc<Mutex<Option<Snapshot>>>,
     ask: Option<Sender<Asked>>,
+    /// The project to open first. Without it, the one with the newest request.
+    first: Option<String>,
 }
 
 /// What the window asks for.
 enum Asked {
     /// The name of the project to open.
     Open(String),
-    /// Pin this request of a project, or none.
-    Pin(String, Option<String>),
+    /// Pin this request of a project, or none, instead of the one that the window knows.
+    Pin(String, Option<String>, Option<String>),
+}
+
+impl Live {
+    pub fn of(project: Option<&str>) -> Self {
+        Self {
+            first: project.map(str::to_owned),
+            ..Self::default()
+        }
+    }
 }
 
 impl Source for Live {
@@ -65,11 +76,14 @@ impl Source for Live {
         let (ask, asked) = channel();
         self.ask = Some(ask);
         let news = self.news.clone();
+        let mut following = Following::new(Local::default(), Keeper::new(Pins::of_user()));
+        if let Some(first) = self.first.take() {
+            following.open(first);
+        }
         thread::spawn(move || {
-            let keeper = Keeper::new(Pins::of_user());
-            follow(Following::new(Local::default(), keeper), &asked, |snapshot| {
+            follow(following, &asked, |snapshot| {
                 let mut news = news.lock().unwrap_or_else(PoisonError::into_inner);
-                *news = Some(after(news.take(), snapshot));
+                *news = Some(snapshot.instead_of(news.take()));
                 drop(news);
                 waker();
             });
@@ -84,21 +98,10 @@ impl Source for Live {
         self.send(Asked::Open(project.to_owned()));
     }
 
-    fn pin(&mut self, project: &str, trace_id: Option<&str>) {
-        self.send(Asked::Pin(project.to_owned(), trace_id.map(str::to_owned)));
+    fn pin(&mut self, project: &str, trace_id: Option<&str>, seen: Option<&str>) {
+        let own = |id: Option<&str>| id.map(str::to_owned);
+        self.send(Asked::Pin(project.to_owned(), own(trace_id), own(seen)));
     }
-}
-
-/// The next data for the window, instead of what it hasn't seen yet. Why a request couldn't be pinned is told only once,
-/// so that stays, unless the pin did change after all.
-fn after(unseen: Option<Snapshot>, mut next: Snapshot) -> Snapshot {
-    let pinned = |snapshot: &Snapshot| snapshot.pinned.as_ref().map(|pinned| pinned.request.trace_id.clone());
-    if let Some(unseen) = unseen
-        && (&unseen.open, pinned(&unseen)) == (&next.open, pinned(&next))
-    {
-        next.pin_problem = next.pin_problem.or(unseen.pin_problem);
-    }
-    next
 }
 
 impl Live {
@@ -137,7 +140,7 @@ fn follow(mut following: Following<impl Projects>, asked: &Receiver<Asked>, tell
                 for asked in std::iter::once(first).chain(asked.try_iter()) {
                     match asked {
                         Asked::Open(project) => following.open(project),
-                        Asked::Pin(project, trace_id) => following.pin(&project, trace_id),
+                        Asked::Pin(project, trace_id, seen) => following.pin(&project, trace_id, seen),
                     }
                 }
                 // What is known already can be shown before Jaeger answers.
@@ -192,7 +195,7 @@ struct Following<P> {
     /// Requests to pin, also from threads. Per project the question of which the answer is awaited, and how many were
     /// asked: a late answer to an earlier one doesn't count, not even about the same request.
     traces: Line<Traced>,
-    pinning: HashMap<String, u64>,
+    pinning: HashMap<String, (u64, Option<String>)>,
     pins_asked: u64,
     looked: Option<Instant>,
     open: Option<String>,
@@ -250,6 +253,7 @@ impl<P: Projects> Following<P> {
             self.looked = Some(Instant::now());
             news |= self.look_at_projects();
             news |= self.look_at_others();
+            news |= self.open.as_ref().is_some_and(|open| self.keeper.look(open));
         }
         if self.open.is_none() {
             let rank = |known: &&Known| (known.listed.newest_ms, known.listed.project.problem().is_none());
@@ -280,25 +284,25 @@ impl<P: Projects> Following<P> {
         self.jaeger = Contact::default();
     }
 
-    /// Pins this request of a project, or none.
-    fn pin(&mut self, project: &str, trace_id: Option<String>) {
+    /// Pins this request of a project, or none, instead of the one that was `seen`.
+    fn pin(&mut self, project: &str, trace_id: Option<String>, seen: Option<String>) {
         // What was asked before it doesn't count any more.
         self.pinning.remove(project);
         let Some(trace_id) = trace_id else {
-            return self.keeper.unpin(project);
+            return self.keeper.unpin(project, seen.as_deref());
         };
         let mut projects = self.projects.iter().map(|known| &known.listed.project);
         // It is gone in the meantime, and then nothing of it is on screen any more.
         let Some(running) = projects.find(|running| running.name == project) else {
             return;
         };
-        if self.keeper.restore(project, &trace_id) {
+        if self.keeper.restore(project, &trace_id, seen.as_deref()) {
             return;
         }
         let look_up = self.source.trace(running, &trace_id);
         self.pins_asked += 1;
         let question = self.pins_asked;
-        self.pinning.insert(project.to_owned(), question);
+        self.pinning.insert(project.to_owned(), (question, seen));
         let unreadable = Err("This request can’t be pinned: its trace can’t be read".to_owned());
         ask(
             &self.traces.0,
@@ -319,13 +323,13 @@ impl<P: Projects> Following<P> {
                 .1
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
         {
-            if self.pinning.get(&name) != Some(&question) {
+            if self.pinning.get(&name).is_none_or(|(awaited, _)| *awaited != question) {
                 continue;
             }
-            self.pinning.remove(&name);
+            let seen = self.pinning.remove(&name).and_then(|(_, seen)| seen);
             let mut projects = self.projects.iter().map(|known| &known.listed.project);
             if let Some(project) = projects.find(|project| project.name == name) {
-                self.keeper.pin(&project.site(), trace);
+                self.keeper.pin(&project.site(), trace, seen.as_deref());
                 news = true;
             }
         }

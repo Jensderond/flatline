@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Problem, Project};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -21,7 +22,7 @@ pub struct Snapshot {
 }
 
 /// A project in the menu.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     pub project: Project,
     /// When its newest request started, in milliseconds since 1970.
@@ -29,6 +30,18 @@ pub struct Listed {
 }
 
 impl Snapshot {
+    /// For the window, when it hasn't seen the one before yet. Why a request couldn't be pinned is told only once, so
+    /// that stays, unless the pin did change after all.
+    pub fn instead_of(mut self, unseen: Option<Self>) -> Self {
+        let pinned = |snapshot: &Self| snapshot.pinned.as_ref().map(|pinned| pinned.request.trace_id.clone());
+        if let Some(unseen) = unseen
+            && (&unseen.open, pinned(&unseen)) == (&self.open, pinned(&self))
+        {
+            self.pin_problem = self.pin_problem.or(unseen.pin_problem);
+        }
+        self
+    }
+
     pub fn project(&self) -> Option<&Project> {
         let listed = self
             .projects
@@ -45,8 +58,9 @@ impl Snapshot {
 
     /// Whether these requests are the last ones that could be read, because nothing answers any more.
     pub fn is_old(&self) -> bool {
-        use Problem::{DockerOff, DockerSilent, JaegerOff, JaegerSilent, NoProjects, ProjectStopped};
+        use Problem::{DockerOff, DockerSilent, JaegerOff, JaegerSilent, NoProjects, ProjectStopped, ServerStopped};
         let silent = [
+            ServerStopped,
             DockerOff,
             DockerSilent,
             NoProjects,

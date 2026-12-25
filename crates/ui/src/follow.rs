@@ -5,6 +5,7 @@ use std::time::Duration;
 use flatline_core::{Analysis, Problem, Request, same_page};
 use rune::{El, Key, Tx, el, row, text};
 
+use crate::address;
 use crate::compare;
 use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
@@ -128,6 +129,10 @@ impl Follow {
         };
     }
 
+    pub fn is_switching(&self) -> bool {
+        self.switching
+    }
+
     fn draw_on(&mut self, now: f64, at_once: bool) {
         let since = match self.drawing {
             Drawing::Since(since, _) => since,
@@ -168,11 +173,13 @@ fn show_newest(state: &mut State, tx: &mut Tx) {
 
 /// Runs at the start of every frame. True when there is something else to show.
 pub(crate) fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    address::chosen(state, now, tx);
     let latest = state.source.latest();
     let mut changed = latest.is_some() | states::poll(state, now);
     if let Some(snapshot) = latest {
         receive(state, snapshot, tx);
         compare::answered(state, tx);
+        address::arrived(state, tx);
     }
     if state.follow.drawing != Drawing::Done {
         changed = true;

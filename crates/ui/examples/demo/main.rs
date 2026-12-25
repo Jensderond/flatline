@@ -6,7 +6,8 @@
 //! ```
 //!
 //! The script waits until the line is drawn. It can also press keys and click, and `--help` lists what else there is.
-//! `STATE=jaeger-silent` in front of it shows another situation; `states.rs` has their names.
+//! `STATE=jaeger-silent` in front of it shows another situation; `states.rs` has their names. `ADDRESS=http://127.0.0.1:4170/`
+//! shows the window as it is in a browser on that address.
 
 mod data;
 mod recorder;
@@ -30,7 +31,7 @@ impl Source for MadeUp {
 
     fn open(&mut self, _: &str) {}
 
-    fn pin(&mut self, _: &str, trace_id: Option<&str>) {
+    fn pin(&mut self, _: &str, trace_id: Option<&str>, _: Option<&str>) {
         self.snapshot.pinned = trace_id.and_then(|id| self.snapshot.request(id).cloned());
         self.news = true;
     }
@@ -43,5 +44,9 @@ fn main() {
             .unwrap_or_else(|| panic!("no such state. There are: {}", states::NAMES.join(", "))),
         Err(_) => data::snapshot(now as u64),
     };
-    flatline_ui::app(MadeUp { snapshot, news: true }).run();
+    let source = MadeUp { snapshot, news: true };
+    match std::env::var("ADDRESS") {
+        Ok(address) => flatline_ui::app_at(&address, source).run(),
+        Err(_) => flatline_ui::app(source).run(),
+    }
 }

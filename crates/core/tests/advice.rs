@@ -245,6 +245,7 @@ Check your work with ddev apm analyze and the address of the page in the block, 
 #[test]
 fn every_problem_has_a_title_and_a_text() {
     let problems = [
+        Problem::ServerStopped,
         Problem::DockerOff,
         Problem::DockerSilent,
         Problem::NoProjects,

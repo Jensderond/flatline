@@ -3,6 +3,7 @@
 //! They only show what a [`Source`] gives them: finished [`Snapshot`]s. This crate doesn't know Docker, files or the
 //! network.
 
+mod address;
 mod band;
 mod beat;
 mod compare;
@@ -26,12 +27,23 @@ mod view;
 
 use rune::{App, AppSpec, FontSmoothing, Titlebar};
 
+pub use address::PORT;
 pub use rune::Waker;
 pub use snapshot::{Listed, Snapshot};
 pub use state::{Pane, Source, State};
 
 /// The window, ready to run.
 pub fn app(source: impl Source + 'static) -> App<State> {
+    with(move || State::new(source))
+}
+
+/// The same in a browser, on a page with this address.
+pub fn app_at(url: &str, source: impl Source + 'static) -> App<State> {
+    let url = url.to_owned();
+    with(move || State::at(&url, source)).on_url_change(address::go)
+}
+
+fn with(state: impl FnOnce() -> State + 'static) -> App<State> {
     let spec = AppSpec {
         min_size: Some((900.0, 600.0)),
         fonts: theme::FONTS,
@@ -47,7 +59,7 @@ pub fn app(source: impl Source + 'static) -> App<State> {
         )
     };
     let (x, y) = theme::LIGHTS;
-    App::new_with(spec, move || State::new(source))
+    App::new_with(spec, state)
         .titlebar(Titlebar::new(theme::BAR).traffic_lights(x, y))
         .font_smoothing(FontSmoothing::Off)
 }

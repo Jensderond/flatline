@@ -37,6 +37,8 @@ pub struct JaegerAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Problem {
+    /// Only in the browser: the page has lost the server it came from.
+    ServerStopped,
     DockerOff,
     /// Docker runs, but doesn't answer.
     DockerSilent,

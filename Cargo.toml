@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 flatline-core = { path = "crates/core" }
 flatline-ui = { path = "crates/ui" }
+flatline-web = { path = "crates/web" }
 regex = "1.13"
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -23,3 +24,10 @@ all = "warn"
 
 [profile.release]
 lto = "thin"
+
+# For the page of `flatline web`: smaller, and without the names of functions.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+codegen-units = 1
+strip = "debuginfo"

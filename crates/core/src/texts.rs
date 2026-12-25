@@ -1066,6 +1066,11 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
     let name = project.map_or("This project", |project| &project.name);
     let php = project.map_or("", |project| &project.php);
     let (title, text, commands) = match problem {
+        Problem::ServerStopped => (
+            "Flatline server stopped".to_owned(),
+            "Start it again in a terminal. This page continues by itself.".to_owned(),
+            vec!["flatline web --no-open"],
+        ),
         Problem::DockerOff => (
             "Docker isn’t running".to_owned(),
             "Start Docker or OrbStack. Flatline keeps checking and continues by itself.".to_owned(),

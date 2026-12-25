@@ -164,6 +164,12 @@ fn pinned(following: &Following<Rc<RefCell<Mac>>>) -> Option<String> {
     Some(pinned.request.trace_id.clone())
 }
 
+/// From a window that knows which one is pinned.
+fn pin(following: &mut Following<Rc<RefCell<Mac>>>, trace_id: Option<String>) {
+    let seen = pinned(following);
+    following.pin("shop", trace_id, seen);
+}
+
 fn ids(snapshot: &Snapshot) -> Vec<&str> {
     let requests = snapshot.requests.iter();
     requests.map(|analysis| analysis.request.trace_id.as_str()).collect()
@@ -549,7 +555,7 @@ fn a_question_that_panics_is_asked_again() {
 fn a_pinned_request_survives_quitting_and_a_restart_of_the_project() {
     let folder = tempfile::tempdir().unwrap();
     let (mac, mut following) = start_with_pins(folder.path());
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
 
     following.open("blog".into());
@@ -577,17 +583,17 @@ fn a_pinned_request_survives_quitting_and_a_restart_of_the_project() {
 fn a_replaced_or_unpinned_request_comes_back_without_jaeger() {
     let folder = tempfile::tempdir().unwrap();
     let (mac, mut following) = start_with_pins(folder.path());
-    following.pin("shop", Some("s1".into()));
-    following.pin("shop", Some("s2".into()));
+    pin(&mut following, Some("s1".into()));
+    pin(&mut following, Some("s2".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s2"));
     mac.borrow_mut().traces.clear();
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
 
-    following.pin("shop", None);
+    pin(&mut following, None);
     assert_eq!(pinned(&following), None);
     assert_eq!(pinned(&start_with_pins(folder.path()).1), None, "on disk as well");
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
     assert_eq!(following.snapshot().pin_problem, None);
 }
@@ -596,20 +602,20 @@ fn a_replaced_or_unpinned_request_comes_back_without_jaeger() {
 fn a_change_that_fails_keeps_the_pinned_request() {
     let folder = tempfile::tempdir().unwrap();
     let (_, mut following) = start_with_pins(folder.path());
-    following.pin("shop", Some("s1".into()));
-    following.pin("shop", Some("lost".into()));
+    pin(&mut following, Some("s1".into()));
+    pin(&mut following, Some("lost".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
     assert_eq!(following.snapshot().pin_problem.as_deref(), Some("Jaeger lost it"));
     assert!(following.look(), "with the next answer of Jaeger that is over");
     assert_eq!(following.snapshot().pin_problem, None);
-    following.pin("shop", Some("lost".into()));
-    following.pin("shop", Some("s2".into()));
+    pin(&mut following, Some("lost".into()));
+    pin(&mut following, Some("s2".into()));
     assert_eq!(following.snapshot().pin_problem, None);
 
     let no_folder = folder.path().join("file");
     std::fs::write(&no_folder, "").unwrap();
     let (_, mut following) = start_with_pins(&no_folder);
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert_eq!(pinned(&following), None);
     let problem = following.snapshot().pin_problem.unwrap();
     assert!(problem.starts_with("The pinned request can’t be"), "{problem}");
@@ -618,7 +624,7 @@ fn a_change_that_fails_keeps_the_pinned_request() {
 #[test]
 fn a_damaged_pin_is_told_about_and_can_be_replaced() {
     let folder = tempfile::tempdir().unwrap();
-    start_with_pins(folder.path()).1.pin("shop", Some("s1".into()));
+    pin(&mut start_with_pins(folder.path()).1, Some("s1".into()));
     let file = folder.path().join("shop.json");
     let whole = std::fs::read(&file).unwrap();
     std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
@@ -627,7 +633,7 @@ fn a_damaged_pin_is_told_about_and_can_be_replaced() {
     let snapshot = following.snapshot();
     assert_eq!(ids(&snapshot), ["s2", "s1"], "the rest just works");
     assert!(snapshot.pinned.is_none() && snapshot.pin_problem.unwrap().contains("damaged"));
-    following.pin("shop", Some("s2".into()));
+    pin(&mut following, Some("s2".into()));
     assert_eq!(
         (pinned(&following).as_deref(), following.snapshot().pin_problem),
         (Some("s2"), None)
@@ -639,8 +645,8 @@ fn a_change_of_the_pin_is_told_at_once() {
     let folder = tempfile::tempdir().unwrap();
     let (_, following) = start_with_pins(folder.path());
     let (ask, asked) = channel();
-    ask.send(Asked::Pin("shop".into(), Some("s1".into()))).unwrap();
-    ask.send(Asked::Pin("gone".into(), Some("s2".into()))).unwrap();
+    ask.send(Asked::Pin("shop".into(), Some("s1".into()), None)).unwrap();
+    ask.send(Asked::Pin("gone".into(), Some("s2".into()), None)).unwrap();
     drop(ask);
     let told = RefCell::new(Vec::new());
     follow(following, &asked, |snapshot| {
@@ -654,14 +660,14 @@ fn a_change_of_the_pin_is_told_at_once() {
 fn a_jaeger_that_hangs_does_not_hold_up_pinning_or_leaving() {
     let folder = tempfile::tempdir().unwrap();
     let (mac, mut following) = start_with_pins(folder.path());
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     mac.borrow_mut().hanging.push("shop");
     let begin = Instant::now();
-    following.pin("shop", Some("s2".into()));
+    pin(&mut following, Some("s2".into()));
     assert!(begin.elapsed() < QUICK * 2, "it isn't waited for longer");
     assert_eq!(pinned(&following).as_deref(), Some("s1"), "until the new one is there");
     // Another choice counts, also when the first answer comes later.
-    following.pin("shop", None);
+    pin(&mut following, None);
     assert!(following.pinning.is_empty());
     assert_eq!(pinned(&following), None);
 
@@ -669,7 +675,7 @@ fn a_jaeger_that_hangs_does_not_hold_up_pinning_or_leaving() {
     mac.borrow_mut().hanging.clear();
     let late = ("shop".to_owned(), (following.pins_asked, Err("no answer".to_owned())));
     following.traces.0.send(late).unwrap();
-    following.pin("shop", Some("s2".into()));
+    pin(&mut following, Some("s2".into()));
     assert_eq!(
         (pinned(&following).as_deref(), following.snapshot().pin_problem),
         (Some("s2"), None)
@@ -681,11 +687,11 @@ fn a_question_about_a_pin_that_panics_is_answered_too() {
     let folder = tempfile::tempdir().unwrap();
     let (mac, mut following) = start_with_pins(folder.path());
     mac.borrow_mut().broken.push("shop");
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert!(following.pinning.is_empty(), "nobody waits for it any more");
     assert!(following.snapshot().pin_problem.unwrap().contains("can’t be read"));
     mac.borrow_mut().broken.clear();
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
 }
 
@@ -696,7 +702,7 @@ fn with_docker_hanging_a_request_can_be_pinned() {
     mac.borrow_mut().docker_hangs = true;
     following.looked = None;
     following.look();
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     assert_eq!(pinned(&following).as_deref(), Some("s1"));
 }
 
@@ -708,7 +714,7 @@ fn a_pin_that_is_awaited_does_not_hold_up_a_project_without_jaeger() {
     following.looked = None;
     following.look();
     mac.borrow_mut().hanging.push("shop");
-    following.pin("shop", Some("s1".into()));
+    pin(&mut following, Some("s1".into()));
     following.open("wiki".into());
     assert!(following.look(), "it doesn't wait for the pin of another project");
     assert_eq!(following.snapshot().open.as_deref(), Some("wiki"));
@@ -719,17 +725,102 @@ fn a_pin_that_is_awaited_does_not_hold_up_a_project_without_jaeger() {
 fn why_a_request_was_not_pinned_waits_until_the_window_has_seen_it() {
     let folder = tempfile::tempdir().unwrap();
     let (_, mut following) = start_with_pins(folder.path());
-    following.pin("shop", Some("lost".into()));
+    pin(&mut following, Some("lost".into()));
     let refused = following.snapshot();
     assert!(following.look(), "Jaeger answers again");
     let later = following.snapshot();
     assert_eq!(later.pin_problem, None);
-    let shown = after(Some(refused.clone()), later.clone());
+    let shown = later.clone().instead_of(Some(refused.clone()));
     assert_eq!(shown.pin_problem.as_deref(), Some("Jaeger lost it"));
-    assert_eq!(after(None, later).pin_problem, None, "it was seen");
+    assert_eq!(later.instead_of(None).pin_problem, None, "it was seen");
 
-    following.pin("shop", Some("s1".into()));
-    assert_eq!(after(Some(refused.clone()), following.snapshot()).pin_problem, None);
+    pin(&mut following, Some("s1".into()));
+    assert_eq!(following.snapshot().instead_of(Some(refused.clone())).pin_problem, None);
     following.open("blog".into());
-    assert_eq!(after(Some(refused), following.snapshot()).pin_problem, None);
+    assert_eq!(following.snapshot().instead_of(Some(refused)).pin_problem, None);
+}
+
+/// Two Flatlines with the same pins, such as the app and `flatline web`.
+#[test]
+fn a_pin_of_another_flatline_shows_up_by_itself() {
+    let folder = tempfile::tempdir().unwrap();
+    let [(_, mut app), (_, mut web)] = [(); 2].map(|()| start_with_pins(folder.path()));
+    let news = |following: &mut Following<Rc<RefCell<Mac>>>| {
+        following.looked = None;
+        (following.look(), pinned(following))
+    };
+    news(&mut web);
+    assert!(!news(&mut web).0);
+    pin(&mut app, Some("s1".into()));
+    assert_eq!(news(&mut web), (true, Some("s1".into())));
+    assert_eq!(news(&mut web), (false, Some("s1".into())), "told once");
+    pin(&mut web, Some("s2".into()));
+    assert_eq!(news(&mut app), (true, Some("s2".into())));
+    pin(&mut app, None);
+    assert_eq!(news(&mut web), (true, None));
+}
+
+#[test]
+fn a_pin_that_the_window_has_not_seen_is_never_lost() {
+    // What the other window does, without looking first: replace, unpin, undo.
+    for change in [Some("s1"), None, Some("s0")] {
+        let folder = tempfile::tempdir().unwrap();
+        let [(mac, mut app), (_, mut web)] = [(); 2].map(|()| start_with_pins(folder.path()));
+        mac.borrow_mut().traces.insert("s0".into(), 5);
+        pin(&mut app, Some("s0".into()));
+        pin(&mut app, Some("s1".into()));
+        web.looked = None;
+        web.look();
+        pin(&mut web, Some("s2".into()));
+
+        app.pin("shop", change.map(str::to_owned), Some("s1".into()));
+        assert_eq!(pinned(&app).as_deref(), Some("s2"), "{change:?}: it is shown now");
+        assert_eq!(app.snapshot().pin_problem.as_deref(), Some(crate::pins::OTHER));
+        assert_eq!(
+            pinned(&start_with_pins(folder.path()).1).as_deref(),
+            Some("s2"),
+            "on disk"
+        );
+        // Now that it has been seen, the choice counts.
+        pin(&mut app, change.map(str::to_owned));
+        assert_eq!((pinned(&app).as_deref(), app.snapshot().pin_problem), (change, None));
+    }
+}
+
+#[test]
+fn what_was_pinned_elsewhere_while_jaeger_was_asked_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let [(mac, mut app), (_, mut web)] = [(); 2].map(|()| start_with_pins(folder.path()));
+    mac.borrow_mut().hanging.push("shop");
+    pin(&mut app, Some("s1".into()));
+    pin(&mut web, Some("s2".into()));
+    app.looked = None;
+    app.look();
+    let trace = json("s1", 15);
+    app.traces
+        .0
+        .send(("shop".to_owned(), (app.pins_asked, Ok(trace))))
+        .unwrap();
+    app.look_at_pins(QUICK);
+    assert_eq!(pinned(&app).as_deref(), Some("s2"));
+    assert_eq!(app.snapshot().pin_problem.as_deref(), Some(crate::pins::OTHER));
+}
+
+#[test]
+fn asking_for_the_same_pin_twice_does_nothing_more() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, mut following) = start_with_pins(folder.path());
+    pin(&mut following, Some("s1".into()));
+    pin(&mut following, Some("s2".into()));
+    // Again, by a window that still thinks that the first one is pinned.
+    following.pin("shop", Some("s2".into()), Some("s1".into()));
+    assert_eq!(
+        (pinned(&following).as_deref(), following.snapshot().pin_problem),
+        (Some("s2"), None)
+    );
+    pin(&mut following, Some("s1".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"), "undo still works");
+    pin(&mut following, None);
+    following.pin("shop", None, Some("s1".into()));
+    assert_eq!((pinned(&following), following.snapshot().pin_problem), (None, None));
 }

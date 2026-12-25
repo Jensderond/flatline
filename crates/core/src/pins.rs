@@ -1,8 +1,8 @@
 //! Pinned requests on disk: one for each project, shared by the app and the browser version.
 
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -86,8 +86,7 @@ impl Pins {
     /// Replaces the pinned request of the project. Other readers see the old or the new one, never a half.
     pub fn save(&self, pin: &Pin) -> Result<(), PinError> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        // A trace can hold customer data: for this user only.
-        DirBuilder::new().recursive(true).mode(0o700).create(&self.folder)?;
+        self.make_folder()?;
         let unique = format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let temporary = self.folder.join(unique);
         let json = serde_json::to_vec(pin).map_err(std::io::Error::from)?;
@@ -103,6 +102,27 @@ impl Pins {
             let _ = std::fs::remove_file(&temporary); // the first error is the one that counts
         }
         Ok(written?)
+    }
+
+    /// While this is held, no other Flatline that asks for it changes a pin.
+    pub fn lock(&self) -> Result<File, PinError> {
+        self.make_folder()?;
+        let mut options = OpenOptions::new();
+        let file = options.write(true).create(true).truncate(false).mode(0o600);
+        let file = file.open(self.folder.join(".lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    /// Another one after every change, also by another Flatline: each has a file of its own.
+    pub fn version(&self, project: &str) -> Option<(u64, SystemTime)> {
+        let file = std::fs::metadata(self.file(project)).ok()?;
+        Some((file.ino(), file.modified().ok()?))
+    }
+
+    fn make_folder(&self) -> std::io::Result<()> {
+        // A trace can hold customer data: for this user only.
+        DirBuilder::new().recursive(true).mode(0o700).create(&self.folder)
     }
 
     pub fn remove(&self, project: &str) -> Result<(), PinError> {
