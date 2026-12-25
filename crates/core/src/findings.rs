@@ -23,13 +23,15 @@ pub(crate) struct Found {
     pub has_company: bool,
 }
 
-/// Errors first, then by cost, and what only happens in development last. Texts are still empty.
-pub(crate) fn find(model: &Model, tree_index: &[u32]) -> Vec<Found> {
+/// Errors first, then by cost, and what only happens in development last. Texts are still empty. The second list is
+/// what stayed just under the limits.
+pub(crate) fn find(model: &Model, tree_index: &[u32]) -> (Vec<Found>, Vec<Finding>) {
     let mut finder = Finder {
         model,
         tree_index,
         found: Vec::new(),
         identities: HashMap::new(),
+        near: false,
     };
     finder.errors();
     finder.queries();
@@ -37,9 +39,17 @@ pub(crate) fn find(model: &Model, tree_index: &[u32]) -> Vec<Found> {
     finder.files();
     finder.http();
     finder.unexplained_time();
-    let mut found = finder.found;
+    let mut found = std::mem::take(&mut finder.found);
     found.sort_by(|a, b| rank(&a.finding, &b.finding));
-    found
+
+    finder.near = true;
+    finder.near_queries(&found);
+    finder.templates();
+    finder.files();
+    finder.http();
+    finder.unexplained_time();
+    let near = finder.found.into_iter().map(|found| found.finding).collect();
+    (found, near)
 }
 
 pub(crate) fn rank(a: &Finding, b: &Finding) -> Ordering {
@@ -56,6 +66,8 @@ struct Finder<'a> {
     found: Vec<Found>,
     /// How many findings there are with this identity, so that each gets an id of its own.
     identities: HashMap<(Kind, String), usize>,
+    /// Looking for what stayed just under the limits, instead of what is over them.
+    near: bool,
 }
 
 /// What differs per finding; the rest follows from it.
@@ -80,6 +92,16 @@ struct Draft {
 }
 
 impl Finder<'_> {
+    /// Whether it is over this limit, or in the second round just under it.
+    fn is_wanted(&self, value: f64, limit: f64) -> bool {
+        let over = value >= limit;
+        if self.near {
+            !over && value >= limit * limits::NEAR
+        } else {
+            over
+        }
+    }
+
     fn add(&mut self, draft: Draft) {
         let Draft {
             kind,
@@ -335,6 +357,40 @@ impl Finder<'_> {
         }
     }
 
+    /// Statements without a finding that run nearly often enough or take nearly long enough, and those that run more
+    /// than once and take some time together: a loop of a few slow rounds.
+    fn near_queries(&mut self, found: &[Found]) {
+        let model = self.model;
+        let mut seen: HashSet<(&str, bool)> = HashSet::new();
+        for Found { finding, .. } in found {
+            if let Evidence::Queries(queries) = &finding.evidence {
+                let rows = queries.statements.iter();
+                seen.extend(rows.map(|row| (row.normalized.as_str(), queries.in_called_site)));
+            }
+        }
+        for (i, statement) in model.statements.iter().enumerate().filter(|(_, s)| !s.schema) {
+            for in_called_site in [false, true] {
+                if seen.contains(&(statement.normalized.as_str(), in_called_site)) || sql::is_session(statement.text) {
+                    continue;
+                }
+                let runs = statement.runs.iter().map(|q| &model.queries[*q]);
+                let mut runs: Vec<&Query> = runs
+                    .filter(|q| model.site[q.span].is_some() == in_called_site)
+                    .collect();
+                let time = ms(runs.iter().map(|query| query.time()).sum());
+                let is_loop = runs.len() as f64 >= limits::REPEATED_QUERY as f64 * limits::NEAR;
+                if is_loop || runs.len() > 1 && time >= limits::CHANGED_MS {
+                    self.query_finding(Kind::RepeatedQuery, &[(i, runs)], None);
+                    continue;
+                }
+                runs.retain(|query| self.is_wanted(ms(query.time()), limits::SLOW_QUERY_MS));
+                if !runs.is_empty() {
+                    self.query_finding(Kind::SlowQuery, &[(i, runs)], None);
+                }
+            }
+        }
+    }
+
     fn runs(&self, statement: usize) -> Vec<Interval> {
         let runs = self.model.statements[statement].runs.iter();
         runs.map(|q| (self.model.queries[*q].start, self.model.queries[*q].end))
@@ -356,6 +412,8 @@ impl Finder<'_> {
                 total_ms: ms(times.iter().sum()),
                 slowest_ms: ms(times.iter().copied().max().unwrap_or(0)),
                 identical: statement.identical,
+                all_runs: statement.runs.len(),
+                all_ms: ms(statement.runs.iter().map(|q| model.queries[*q].time()).sum()),
             }
         };
         let mut rows: Vec<StatementRuns> = found.iter().map(row).collect();
@@ -444,9 +502,12 @@ impl Finder<'_> {
             }
         }
         for template in model.templates.iter().flatten() {
-            let Some(kind) = template_problem(template) else {
-                continue;
+            let kind = match template_problem(template, 1.0) {
+                None if self.near => template_problem(template, limits::NEAR),
+                Some(_) if self.near => None,
+                found => found,
             };
+            let Some(kind) = kind else { continue };
             let intervals: Vec<Interval> = template
                 .spans
                 .iter()
@@ -507,7 +568,9 @@ impl Finder<'_> {
         let model = self.model;
         let Some(files) = &model.files else { return };
         let most = files.top_paths.iter().map(|path| path.count).max().unwrap_or(0);
-        if files.count < limits::FILE_LOOKUPS && most < limits::LOOKUPS_OF_ONE_PATH {
+        let part =
+            (files.count as f64 / limits::FILE_LOOKUPS as f64).max(most as f64 / limits::LOOKUPS_OF_ONE_PATH as f64);
+        if !self.is_wanted(part, 1.0) {
             return;
         }
         let mut by: Vec<TemplateLookups> = Vec::new();
@@ -591,7 +654,11 @@ impl Finder<'_> {
         // Calls to one address that all failed, or were all slow, are one problem.
         let mut groups: Vec<Vec<&Call>> = Vec::new();
         for call in &self.model.calls {
-            if call.error.is_none() && ms(call.end - call.start) < limits::SLOW_HTTP_MS {
+            let wanted = match &call.error {
+                Some(_) => !self.near,
+                None => self.is_wanted(ms(call.end - call.start), limits::SLOW_HTTP_MS),
+            };
+            if !wanted {
                 continue;
             }
             let key = |c: &Call| (c.error.is_some(), c.method.clone(), c.host.clone(), c.path.clone());
@@ -651,7 +718,8 @@ impl Finder<'_> {
         }
         for (start, end) in unmeasured(self.model)
             .into_iter()
-            .filter(|(a, b)| ms(b - a) >= limits::UNEXPLAINED_MS)
+            .filter(|(a, b)| self.is_wanted(ms(b - a), limits::UNEXPLAINED_MS))
+            .collect::<Vec<_>>()
         {
             let work = || {
                 self.model
@@ -718,16 +786,17 @@ fn has_company(alone: u64, cost: u64) -> bool {
 }
 
 /// One finding for each template, so that its time isn't counted twice. One slow render is a slow template,
-/// also when there are many quick ones.
-fn template_problem(template: &Template) -> Option<Kind> {
-    let often = matches!(template.kind.as_str(), "render" | "embed") && template.count >= limits::TEMPLATE_RENDERS;
+/// also when there are many quick ones. `part`: of the limits.
+fn template_problem(template: &Template, part: f64) -> Option<Kind> {
+    let often = matches!(template.kind.as_str(), "render" | "embed")
+        && template.count as f64 >= limits::TEMPLATE_RENDERS as f64 * part;
     let average = template.own_ms / template.count.max(1) as f64;
     let slow = if often {
         average.max(template.slowest_ms)
     } else {
         template.own_ms
     };
-    if slow >= limits::SLOW_TEMPLATE_MS {
+    if slow >= limits::SLOW_TEMPLATE_MS * part {
         Some(Kind::SlowTemplate)
     } else {
         often.then_some(Kind::TemplateRenderedOften)

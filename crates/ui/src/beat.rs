@@ -5,13 +5,13 @@ use std::sync::Arc;
 use flatline_core::{Analysis, Finding, Heartbeat, Kind, Layer, ListItem, Place, Range, texts};
 use rune::{El, Shape, TextStyle, Tx, col, el, text};
 
-use crate::names;
 use crate::state::State;
-use crate::tabs;
+use crate::tabs::{self, Tab};
 use crate::theme::*;
+use crate::{compare, lanes, names};
 
 /// Room under the line for the time, and above it for the causes.
-const AXIS: f32 = 24.0;
+pub(crate) const AXIS: f32 = 24.0;
 const HEAD: f32 = 44.0;
 const LINE: f32 = 1.7;
 
@@ -21,41 +21,58 @@ const LINE: f32 = 1.7;
 const REACH: f32 = 4.0;
 const NEAR: f32 = 26.0;
 
+/// How much starts around every point of the width. What repeats close by counts extra, so that an even loop beats as
+/// well. Work that only happens in development is apart.
+pub(crate) struct Busy {
+    starts: Vec<f32>,
+    dev: Vec<f32>,
+}
+
+impl Busy {
+    pub fn new(beat: &Heartbeat, width: f32) -> Self {
+        let points = width as usize;
+        let pieces = beat.starts.len().max(1) as f32;
+        let spread = |starts: &[u32], reach: f32| {
+            let mut sums = vec![0.0_f32; points];
+            for (i, starts) in starts.iter().enumerate().filter(|(_, starts)| **starts > 0) {
+                let at = (i as f32 + 0.5) / pieces * width;
+                let first = (at - reach).ceil().max(0.0) as usize;
+                let last = ((at + reach) as usize + 1).min(points);
+                for (x, sum) in sums.iter_mut().enumerate().take(last).skip(first) {
+                    *sum += *starts as f32 * (1.0 - (x as f32 - at).abs() / reach).max(0.0);
+                }
+            }
+            sums
+        };
+        let near = spread(&beat.starts, NEAR);
+        Self {
+            starts: spread(&beat.starts, REACH)
+                .iter()
+                .zip(near)
+                .map(|(starts, near)| starts * (1.0 + 0.4 * (near - 1.4).max(0.0)))
+                .collect(),
+            dev: spread(&beat.dev_starts, REACH),
+        }
+    }
+
+    pub fn peak(&self) -> f32 {
+        self.starts.iter().copied().fold(2.2, f32::max)
+    }
+}
+
 /// The height of the line at every point of its width, from the bottom, and the height at rest.
 ///
-/// One start is a small wave and a burst is a spike, on the scale of the busiest moment of the request. What repeats
-/// close by counts extra, so that an even loop beats as well. Work that only happens in development stays a ripple.
-/// After a spike the line dips, as on an ECG.
-fn pulse(beat: &Heartbeat, calm: bool, width: f32, height: f32) -> (Vec<f32>, f32) {
-    let points = width as usize;
-    let pieces = beat.starts.len().max(1) as f32;
-    let spread = |starts: &[u32], reach: f32| {
-        let mut sums = vec![0.0_f32; points];
-        for (i, starts) in starts.iter().enumerate().filter(|(_, starts)| **starts > 0) {
-            let at = (i as f32 + 0.5) / pieces * width;
-            let first = (at - reach).ceil().max(0.0) as usize;
-            let last = ((at + reach) as usize + 1).min(points);
-            for (x, sum) in sums.iter_mut().enumerate().take(last).skip(first) {
-                *sum += *starts as f32 * (1.0 - (x as f32 - at).abs() / reach).max(0.0);
-            }
-        }
-        sums
-    };
-    let near = spread(&beat.starts, NEAR);
-    let dev = spread(&beat.dev_starts, REACH);
-    let busy: Vec<f32> = spread(&beat.starts, REACH)
-        .iter()
-        .zip(near)
-        .map(|(starts, near)| starts * (1.0 + 0.4 * (near - 1.4).max(0.0)))
-        .collect();
-    let peak = busy.iter().copied().fold(2.2, f32::max);
-
+/// One start is a small wave and a burst is a spike, on the scale of `peak`, the busiest moment. Work that only happens
+/// in development stays a ripple. After a spike the line dips, as on an ECG.
+fn pulse(busy: &Busy, peak: f32, calm: bool, height: f32) -> (Vec<f32>, f32) {
+    let points = busy.starts.len();
     let rest = (height * 0.13).max(13.0);
     let top = height - rest - 4.0;
     let wave = if calm { 2.0 } else { (height - rest) * 0.1 };
     let line: Vec<f32> = busy
+        .starts
         .iter()
-        .zip(dev)
+        .zip(&busy.dev)
         .map(|(busy, dev)| match *busy {
             busy if busy <= 1.05 => rest + (busy * wave).max(dev.min(1.0) * 2.0),
             _ if calm => rest + 3.0,
@@ -108,16 +125,16 @@ pub(crate) fn flat(width: f32, height: f32, ink: u32) -> Shape {
 // ---------------------------------------------------------------- drawing
 
 /// From where to where, in points.
-type Stretch = [f32; 2];
+pub(crate) type Stretch = [f32; 2];
 
 /// Draws what is left of `until`.
-struct Pen {
-    shape: Shape,
-    until: f32,
+pub(crate) struct Pen {
+    pub shape: Shape,
+    pub until: f32,
 }
 
 impl Pen {
-    fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, ink: u32) {
+    pub fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, ink: u32) {
         let width = width.min(self.until - x);
         if width > 0.0 {
             self.shape = std::mem::take(&mut self.shape).rect([x, y, width, height], color(ink));
@@ -179,13 +196,13 @@ fn part_of(points: &[[f32; 2]], [from, to]: Stretch) -> Vec<[f32; 2]> {
 
 /// Places in the chart for moments of the request.
 #[derive(Clone, Copy)]
-struct Scale {
-    total_ms: f64,
-    width: f32,
+pub(crate) struct Scale {
+    pub total_ms: f64,
+    pub width: f32,
 }
 
 impl Scale {
-    fn x(&self, ms: f64) -> f32 {
+    pub fn x(&self, ms: f64) -> f32 {
         (ms / self.total_ms) as f32 * self.width
     }
 
@@ -212,11 +229,70 @@ impl Scale {
         wide.unwrap_or(self.total_ms)
     }
 
-    fn ticks(&self) -> impl Iterator<Item = f64> {
+    pub fn ticks(self) -> impl Iterator<Item = f64> {
         let (step, total) = (self.step(), self.total_ms);
         (0..)
             .map(move |i| f64::from(i) * step)
             .take_while(move |ms| *ms < total)
+    }
+}
+
+/// The line of one request: solid, with dashes where PHP waits and dots where nothing was measured.
+pub(crate) struct Strip {
+    line: Vec<[f32; 2]>,
+    solid: Vec<Stretch>,
+    waits: Vec<Stretch>,
+    gaps: Vec<Stretch>,
+    base: f32,
+    rest: f32,
+}
+
+impl Strip {
+    /// Stands on `base` and is at most `height` high. `peak`: the busiest moment, if it isn't its own.
+    pub fn new(analysis: &Analysis, busy: &Busy, peak: Option<f32>, scale: Scale, base: f32, height: f32) -> Self {
+        let beat = &analysis.heartbeat;
+        let width = scale.x(analysis.totals.duration_ms);
+        let calm = !analysis.findings.iter().any(|finding| !finding.dev);
+        let (line, rest) = pulse(busy, peak.unwrap_or(busy.peak()), calm, height);
+        let mut line: Vec<[f32; 2]> = (0..).zip(line).map(|(x, y)| [x as f32, base - y]).collect();
+        line.extend(line.last().map(|last| [width, last[1]]));
+        let stretches = |ranges: &[Range]| -> Vec<Stretch> {
+            let points = ranges
+                .iter()
+                .map(|range| [scale.x(range.start_ms), scale.x(range.end_ms)]);
+            points.collect()
+        };
+        let gaps = stretches(&beat.gaps);
+        let waits: Vec<Stretch> = stretches(&beat.waits)
+            .into_iter()
+            .filter(|[from, to]| to - from > 14.0)
+            .map(|[from, to]| [from + 6.0, to])
+            .collect();
+        Self {
+            line,
+            solid: without(width, gaps.iter().chain(&waits).copied().collect()),
+            waits,
+            gaps,
+            base,
+            rest,
+        }
+    }
+
+    pub fn area(&self, pen: &mut Pen, stretch: Stretch, ink: u32) {
+        pen.area(&self.line, stretch, self.base, ink);
+    }
+
+    pub fn trace(&self, pen: &mut Pen, [from, to]: Stretch, ink: u32) {
+        for [start, end] in &self.solid {
+            pen.line(&self.line, [start.max(from), end.min(to)], ink);
+        }
+        let within = |[start, end]: &&Stretch| *start < to && *end > from;
+        for gap in self.gaps.iter().filter(within) {
+            pen.dots([gap[0].max(from), gap[1].min(to)], self.base - self.rest, ink);
+        }
+        for wait in self.waits.iter().filter(within) {
+            pen.dashes([wait[0], wait[1].min(to)], self.base - self.rest, ink);
+        }
     }
 }
 
@@ -252,57 +328,24 @@ impl Picture {
         pen.rect(0.0, base, width, 1.0, HAIR);
         pen.until = until;
 
-        let partial = self.analysis.request.partial;
-        let calm = !self.analysis.findings.iter().any(|finding| !finding.dev);
         let end = scale.x(self.analysis.totals.duration_ms);
-        let (line, rest) = pulse(beat, calm, end, base - HEAD);
-        let mut line: Vec<[f32; 2]> = (0..).zip(line).map(|(x, y)| [x as f32, base - y]).collect();
-        line.extend(line.last().map(|last| [end, last[1]]));
-        let stretches = |ranges: &[Range]| -> Vec<Stretch> {
-            let points = ranges
-                .iter()
-                .map(|range| [scale.x(range.start_ms), scale.x(range.end_ms)]);
-            points.collect()
-        };
-        let gaps = stretches(&beat.gaps);
-        let waits: Vec<Stretch> = stretches(&beat.waits)
-            .into_iter()
-            .filter(|[from, to]| to - from > 14.0)
-            .map(|[from, to]| [from + 6.0, to])
-            .collect();
-        let solid = without(end, gaps.iter().chain(&waits).copied().collect());
-        let trace = |pen: &mut Pen, [from, to]: Stretch, ink: u32| {
-            for [start, end] in &solid {
-                pen.line(&line, [start.max(from), end.min(to)], ink);
-            }
-            let clip = |stretches: &[Stretch]| -> Vec<Stretch> {
-                let within = stretches.iter().filter(|[start, end]| *start < to && *end > from);
-                within.copied().collect()
-            };
-            for gap in clip(&gaps) {
-                pen.dots([gap[0].max(from), gap[1].min(to)], base - rest, ink);
-            }
-            for wait in clip(&waits) {
-                pen.dashes([wait[0], wait[1].min(to)], base - rest, ink);
-            }
-        };
-
-        let reds = self.reds;
+        let strip = Strip::new(&self.analysis, &Busy::new(beat, end), None, scale, base, base - HEAD);
+        let (partial, reds) = (self.analysis.request.partial, self.reds);
         let (ink, dim) = if partial && reds == Reds::LIVE {
             (SECOND, SECOND_DIM)
         } else {
             (reds.ink, reds.dim)
         };
         let whole = [0.0, end];
-        pen.area(&line, whole, base, PANEL);
-        trace(&mut pen, whole, if self.ranges.is_empty() { ink } else { dim });
+        strip.area(&mut pen, whole, PANEL);
+        strip.trace(&mut pen, whole, if self.ranges.is_empty() { ink } else { dim });
         for range in &self.ranges {
             let [x, w] = marked(scale, range);
-            pen.area(&line, [x, x + w], base, UNDER);
-            trace(&mut pen, [x, x + w], ink);
+            strip.area(&mut pen, [x, x + w], UNDER);
+            strip.trace(&mut pen, [x, x + w], ink);
         }
         if partial {
-            pen.dots([end, width], base - rest, PAST);
+            pen.dots([end, width], base - strip.rest, PAST);
         }
 
         for [from, to] in &self.brackets {
@@ -379,10 +422,10 @@ const CAUSE_SHARE: f64 = 0.05;
 const CAUSE_PLACES: usize = 3;
 
 const LABEL: TextStyle = figures(12.5, 15.0, 400.0);
-const LABEL_ON: TextStyle = figures(12.5, 15.0, 500.0);
+pub(crate) const LABEL_ON: TextStyle = figures(12.5, 15.0, 500.0);
 const LABEL_COST: TextStyle = figures(12.5, 15.0, 700.0);
 
-fn width_of(words: &str, style: TextStyle) -> f32 {
+pub(crate) fn width_of(words: &str, style: TextStyle) -> f32 {
     rune::text::measure(words, &[], style, None).0
 }
 
@@ -519,7 +562,7 @@ pub(crate) fn findings_at(analysis: &Analysis, ms: f64, slack: f64) -> Vec<&Find
 }
 
 /// What ran at this moment: the innermost work, and the template it is in.
-fn running(analysis: &Analysis, ms: f64) -> (Option<&str>, Option<&str>) {
+pub(crate) fn running(analysis: &Analysis, ms: f64) -> (Option<&str>, Option<&str>) {
     let tree = &analysis.tree;
     let (mut inner, mut template) = (None, None);
     let mut candidates = 0..tree.tops().len() as u32;
@@ -559,20 +602,15 @@ fn slack(scale: Scale) -> f64 {
 pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     let [x, y] = state.pointer.filter(|_| state.follow.drawn() == 1.0)?;
     let analysis = state.analysis()?;
+    if let Some(pinned) = compare::beside(state) {
+        return Some(tip(lanes::tell(analysis, pinned, x, layout), [x, y], layout));
+    }
     let scale = Scale {
         total_ms: total_ms(analysis),
         width: layout.right,
     };
     let ms = f64::from(x / scale.width) * scale.total_ms;
-    let left = layout.side + layout.left;
-    let hair = el()
-        .key("beat-hair")
-        .absolute(left + x, layout.top)
-        .size(1.0, layout.band - 1.0 - AXIS)
-        .fill(color(SECOND).alpha(0.75));
-
-    let plain = |words: String| (words, ui(13.5, 17.0, 400.0), INK);
-    let mut lines = vec![(texts::time(ms), figures(13.5, 17.0, 700.0), INK)];
+    let mut lines = vec![(texts::time(ms), TIP_TIME, INK)];
     let unmeasured = analysis.heartbeat.gaps.iter();
     let (inner, template) = running(analysis, ms);
     if ms > analysis.totals.duration_ms {
@@ -582,11 +620,11 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     } else if unmeasured.into_iter().any(|gap| gap.start_ms <= ms && ms <= gap.end_ms) {
         lines.push(plain("nothing measured".to_owned()));
     } else if let Some(inner) = inner {
-        lines.push((inner.to_owned(), mono(11.5, 17.0, 400.0), INK));
+        lines.push((inner.to_owned(), TIP_WORK, INK));
     } else {
         lines.push(plain("PHP, outside templates".to_owned()));
     }
-    lines.extend(template.map(|name| (format!("in {name}"), mono(11.5, 17.0, 400.0), SOFT_ON)));
+    lines.extend(template.map(|name| (format!("in {name}"), TIP_WORK, SOFT_ON)));
     for finding in findings_at(analysis, ms, slack(scale)).into_iter().take(3) {
         lines.push(plain(match finding.kind {
             Kind::Error => finding.kind.label().to_owned(),
@@ -594,6 +632,25 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
         }));
     }
 
+    Some(tip(lines, [x, y], layout))
+}
+
+/// A line of the tooltip, with how it looks.
+pub(crate) type TipLine = (String, TextStyle, u32);
+pub(crate) const TIP_TIME: TextStyle = figures(13.5, 17.0, 700.0);
+pub(crate) const TIP_WORK: TextStyle = mono(11.5, 17.0, 400.0);
+
+pub(crate) fn plain(words: String) -> TipLine {
+    (words, ui(13.5, 17.0, 400.0), INK)
+}
+
+fn tip(lines: Vec<TipLine>, [x, y]: [f32; 2], layout: &Layout) -> [El; 2] {
+    let left = layout.side + layout.left;
+    let hair = el()
+        .key("beat-hair")
+        .absolute(left + x, layout.top)
+        .size(1.0, layout.band - 1.0 - AXIS)
+        .fill(color(SECOND).alpha(0.75));
     let widest = lines.iter().map(|(words, style, _)| width_of(words, *style));
     let width = (widest.fold(0.0, f32::max).ceil() + 20.0).min(380.0);
     let height = lines.len() as f32 * 17.0 + 14.0;
@@ -617,7 +674,7 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
         .fill(color(TIP))
         .border(1.0, color(EDGE))
         .children(lines);
-    Some([hair, tip])
+    [hair, tip]
 }
 
 // ---------------------------------------------------------------- the chart
@@ -635,14 +692,51 @@ fn tick(ms: f64) -> String {
 const WHAT_IT_IS: &str = "The higher the line, the more queries, templates and calls start around that moment. \
 Dashes: PHP waits for one query or call. Dots: nothing was measured.";
 
+/// Text in the chart.
+pub(crate) fn small(words: &str, ink: u32) -> El {
+    text(words.to_owned())
+        .font(figures(12.5, 16.0, 400.0))
+        .color(color(ink))
+}
+
+/// The figures under the line.
+pub(crate) fn axis(scale: Scale, layout: &Layout) -> impl Iterator<Item = El> {
+    scale.ticks().filter_map(move |ms| {
+        let words = tick(ms);
+        let x = scale.x(ms).round() + 6.0;
+        let fits = x + width_of(&words, LABEL_ON) < scale.width;
+        fits.then(|| small(&words, SOFT).absolute(x, layout.band - 21.0))
+    })
+}
+
+/// Remembers where the pointer is on the chart.
+fn track(chart: El) -> El {
+    chart
+        .key("beat")
+        .role("image")
+        .on_pointer_move_local(|state: &mut State, at, tx: &mut Tx| {
+            state.pointer = Some([at.x, at.y]);
+            tx.instant();
+        })
+        .on_hover_change(|state: &mut State, inside, tx: &mut Tx| {
+            if !inside {
+                state.pointer = None;
+                tx.instant();
+            }
+        })
+}
+
 pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
+    let drawn = state.follow.drawn();
+    if let Some(pinned) = compare::beside(state) {
+        return track(lanes::view(analysis, pinned, drawn, state.reds(), layout));
+    }
     let (width, height) = (layout.right, layout.band - 1.0);
     let scale = Scale {
         total_ms: total_ms(analysis),
         width,
     };
-    let drawn = state.follow.drawn();
-    let selected = state.finding();
+    let selected = state.finding().filter(|_| state.tab != Tab::Compare);
     let wrong = analysis.findings.iter().find(|finding| finding.kind == Kind::Error);
     let error = wrong.and_then(|finding| Some(scale.x(finding.ranges.first()?.end_ms)));
     let tile = error.map(|x| (x - 21.0).clamp(4.0, width - 46.0));
@@ -663,22 +757,10 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         reds: state.reds(),
     };
 
-    let mut chart = el()
-        .key("beat")
-        .role("image")
+    let mut chart = track(el())
         .label("Heartbeat")
         .size(width, height)
         .shape(picture.draw(height, drawn))
-        .on_pointer_move_local(|state: &mut State, at, tx: &mut Tx| {
-            state.pointer = Some([at.x, at.y]);
-            tx.instant();
-        })
-        .on_hover_change(|state: &mut State, inside, tx: &mut Tx| {
-            if !inside {
-                state.pointer = None;
-                tx.instant();
-            }
-        })
         .on_press(move |state: &mut State, tx: &mut Tx| {
             if let Some([x, _]) = state.pointer {
                 state.select_finding_at(f64::from(x / scale.width) * scale.total_ms, slack(scale));
@@ -688,21 +770,14 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
             }
             tx.instant();
         });
-    let small = |words: String, ink: u32| text(words).font(figures(12.5, 16.0, 400.0)).color(color(ink));
-    for ms in scale.ticks() {
-        let words = tick(ms);
-        let x = scale.x(ms).round() + 6.0;
-        if x + width_of(&words, LABEL_ON) < width {
-            chart = chart.child(small(words, SOFT).absolute(x, layout.band - 21.0));
-        }
-    }
+    chart = chart.children(axis(scale, layout));
     if drawn < 1.0 {
         return chart;
     }
 
     let first = causes.iter().filter_map(|cause| cause.text).map(|text| text[0]);
     if first.chain(tile).all(|x| x >= 74.0) {
-        chart = chart.child(small("Heartbeat".to_owned(), SOFT).absolute(8.0, 6.0).help(WHAT_IT_IS));
+        chart = chart.child(small("Heartbeat", SOFT).absolute(8.0, 6.0).help(WHAT_IT_IS));
     }
     if let Some(x) = tile {
         chart = chart.child(
@@ -732,7 +807,7 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         } else {
             "nothing more came"
         };
-        let words = small(words.to_owned(), SOFT);
+        let words = small(words, SOFT);
         chart = chart.child(words.absolute((end + 8.0).round(), layout.band - AXIS - 58.0));
     }
     for wait in &analysis.heartbeat.waits {

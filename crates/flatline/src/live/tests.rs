@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use flatline_core::{Framework, JaegerAddress, Site, Trace};
@@ -25,6 +26,8 @@ struct Mac {
     newest: HashMap<String, u64>,
     /// Which projects were asked for their newest request.
     asked: Vec<String>,
+    /// The seconds of the requests that Jaeger can still give, by trace ID.
+    traces: HashMap<String, u64>,
 }
 
 impl Projects for Rc<RefCell<Mac>> {
@@ -65,6 +68,21 @@ impl Projects for Rc<RefCell<Mac>> {
         })
     }
 
+    fn trace(&mut self, project: &Project, trace_id: &str) -> Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send> {
+        let mac = self.borrow();
+        let hangs = mac.hanging.contains(&project.name.as_str());
+        let second = mac.traces.get(trace_id).copied();
+        let trace_id = trace_id.to_owned();
+        Box::new(move || {
+            if hangs {
+                thread::sleep(Duration::from_secs(60));
+            }
+            second
+                .map(|second| json(&trace_id, second))
+                .ok_or_else(|| "Jaeger lost it".to_owned())
+        })
+    }
+
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
         let mut mac = self.borrow_mut();
         mac.asked.push(project.name.clone());
@@ -98,17 +116,21 @@ fn project(name: &str) -> Project {
     }
 }
 
-/// A request that started at this second.
-fn request(id: &str, second: u64) -> Analysis {
+/// The trace of a request that started at this second.
+fn json(id: &str, second: u64) -> Vec<u8> {
     let trace = json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": [{
         "traceId": id, "spanId": "1", "flags": 0x100, "name": "GET", "kind": 2,
         "startTimeUnixNano": second * 1_000_000_000, "endTimeUnixNano": second * 1_000_000_000 + 1_000_000,
     }] }] }] } });
+    trace.to_string().into_bytes()
+}
+
+fn request(id: &str, second: u64) -> Analysis {
     let site = Site {
         name: "shop".into(),
         framework: Framework::Laravel,
     };
-    Analysis::new(&Trace::from_json(trace.to_string().as_bytes()).unwrap(), &site)
+    Analysis::new(&Trace::from_json(&json(id, second)).unwrap(), &site)
 }
 
 /// With two projects, of which `shop` had the newest request.
@@ -120,9 +142,24 @@ fn start() -> (Rc<RefCell<Mac>>, Following<Rc<RefCell<Mac>>>) {
             ("blog".into(), vec![request("b1", 10)]),
             ("shop".into(), vec![request("s1", 15), request("s2", 20)]),
         ]),
+        traces: HashMap::from([("b1".into(), 10), ("s1".into(), 15), ("s2".into(), 20)]),
         ..Default::default()
     }));
-    (mac.clone(), Following::new(mac))
+    (mac.clone(), Following::new(mac, Keeper::new(None)))
+}
+
+/// The same, with the pins in this folder.
+fn start_with_pins(folder: &Path) -> (Rc<RefCell<Mac>>, Following<Rc<RefCell<Mac>>>) {
+    let (mac, mut following) = start();
+    following.keeper = Keeper::new(Some(Pins::at(folder)));
+    following.look();
+    (mac, following)
+}
+
+/// The trace ID of the pinned request.
+fn pinned(following: &Following<Rc<RefCell<Mac>>>) -> Option<String> {
+    let pinned = following.snapshot().pinned?;
+    Some(pinned.request.trace_id.clone())
 }
 
 fn ids(snapshot: &Snapshot) -> Vec<&str> {
@@ -424,7 +461,7 @@ fn of_several_projects_asked_for_the_last_one_opens() {
     let (_, following) = start();
     let (open, asked) = channel();
     for name in ["blog", "wiki", "blog"] {
-        open.send(name.to_owned()).unwrap();
+        open.send(Asked::Open(name.to_owned())).unwrap();
     }
     drop(open);
     let told = RefCell::new(Vec::new());
@@ -445,7 +482,7 @@ fn a_project_whose_jaeger_hangs_can_be_left_at_once() {
     let (open, asked) = channel();
     let told = RefCell::new(Vec::new());
     let begin = Instant::now();
-    open.send("blog".to_owned()).unwrap();
+    open.send(Asked::Open("blog".to_owned())).unwrap();
     drop(open);
     follow(following, &asked, |snapshot| {
         told.borrow_mut().push((
@@ -504,4 +541,128 @@ fn a_question_that_panics_is_asked_again() {
     mac.borrow_mut().jaeger.insert("shop".into(), vec![request("s3", 30)]);
     assert!(following.look());
     assert_eq!(ids(&following.snapshot())[0], "s3");
+}
+
+#[test]
+fn a_pinned_request_survives_quitting_and_a_restart_of_the_project() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mac, mut following) = start_with_pins(folder.path());
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+
+    following.open("blog".into());
+    assert_eq!(pinned(&following), None, "each project has its own");
+    following.open("shop".into());
+
+    // `ddev restart`: the project is gone for a while, and Jaeger has lost everything.
+    let shop = mac.borrow_mut().projects.remove(1);
+    following.looked = None;
+    following.look();
+    assert_eq!(following.snapshot().problem, Some(Problem::ProjectStopped));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+    mac.borrow_mut().projects.push(shop);
+    mac.borrow_mut().traces.clear();
+    following.looked = None;
+    following.look();
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+
+    let (_, later) = start_with_pins(folder.path());
+    assert_eq!(pinned(&later).as_deref(), Some("s1"), "after quitting");
+    assert_eq!(later.snapshot().pinned.unwrap().request.started_at_ms, 15_000);
+}
+
+#[test]
+fn a_replaced_or_unpinned_request_comes_back_without_jaeger() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mac, mut following) = start_with_pins(folder.path());
+    following.pin("shop", Some("s1".into()));
+    following.pin("shop", Some("s2".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s2"));
+    mac.borrow_mut().traces.clear();
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+
+    following.pin("shop", None);
+    assert_eq!(pinned(&following), None);
+    assert_eq!(pinned(&start_with_pins(folder.path()).1), None, "on disk as well");
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+    assert_eq!(following.snapshot().pin_problem, None);
+}
+
+#[test]
+fn a_change_that_fails_keeps_the_pinned_request() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, mut following) = start_with_pins(folder.path());
+    following.pin("shop", Some("s1".into()));
+    following.pin("shop", Some("lost".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+    assert_eq!(following.snapshot().pin_problem.as_deref(), Some("Jaeger lost it"));
+    following.pin("shop", Some("s2".into()));
+    assert_eq!(following.snapshot().pin_problem, None);
+
+    let no_folder = folder.path().join("file");
+    std::fs::write(&no_folder, "").unwrap();
+    let (_, mut following) = start_with_pins(&no_folder);
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(pinned(&following), None);
+    let problem = following.snapshot().pin_problem.unwrap();
+    assert!(problem.starts_with("The pinned request can’t be"), "{problem}");
+}
+
+#[test]
+fn a_damaged_pin_is_told_about_and_can_be_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    start_with_pins(folder.path()).1.pin("shop", Some("s1".into()));
+    let file = folder.path().join("shop.json");
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+
+    let (_, mut following) = start_with_pins(folder.path());
+    let snapshot = following.snapshot();
+    assert_eq!(ids(&snapshot), ["s2", "s1"], "the rest just works");
+    assert!(snapshot.pinned.is_none() && snapshot.pin_problem.unwrap().contains("damaged"));
+    following.pin("shop", Some("s2".into()));
+    assert_eq!(
+        (pinned(&following).as_deref(), following.snapshot().pin_problem),
+        (Some("s2"), None)
+    );
+}
+
+#[test]
+fn a_change_of_the_pin_is_told_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, following) = start_with_pins(folder.path());
+    let (ask, asked) = channel();
+    ask.send(Asked::Pin("shop".into(), Some("s1".into()))).unwrap();
+    ask.send(Asked::Pin("gone".into(), Some("s2".into()))).unwrap();
+    drop(ask);
+    let told = RefCell::new(Vec::new());
+    follow(following, &asked, |snapshot| {
+        told.borrow_mut()
+            .push(snapshot.pinned.map(|pinned| pinned.request.trace_id.clone()));
+    });
+    assert_eq!(told.into_inner(), [Some("s1".to_owned())]);
+}
+
+#[test]
+fn a_jaeger_that_hangs_does_not_hold_up_pinning_or_leaving() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mac, mut following) = start_with_pins(folder.path());
+    following.pin("shop", Some("s1".into()));
+    mac.borrow_mut().hanging.push("shop");
+    let begin = Instant::now();
+    following.pin("shop", Some("s2".into()));
+    assert!(begin.elapsed() < QUICK * 2, "it isn't waited for longer");
+    assert_eq!(pinned(&following).as_deref(), Some("s1"), "until the new one is there");
+    // Another choice counts, also when the first answer comes later.
+    following.pin("shop", None);
+    assert!(following.pinning.is_empty());
+    following
+        .traces
+        .0
+        .send(("shop".into(), ("s2".into(), Ok(json("s2", 20)))))
+        .unwrap();
+    following.look_at_pins(Duration::ZERO);
+    assert_eq!(pinned(&following), None);
 }

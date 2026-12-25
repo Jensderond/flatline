@@ -5,6 +5,7 @@ use std::time::Duration;
 use flatline_core::{Analysis, Problem, Request, same_page};
 use rune::{El, Key, Tx, el, row, text};
 
+use crate::compare;
 use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
 use crate::snapshot::Snapshot;
@@ -44,8 +45,7 @@ impl Use {
 
     fn now(state: &State) -> Self {
         let scrolled = state.finding().is_some() && state.window.scrolled.get();
-        // The pinned request isn't here yet; until then the tab can't be opened.
-        let compared = true;
+        let compared = compare::is_read(state);
         Self::of(state.follow.on, state.tab, compared, state.picked, scrolled)
     }
 
@@ -172,6 +172,7 @@ pub(crate) fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = latest.is_some() | states::poll(state, now);
     if let Some(snapshot) = latest {
         receive(state, snapshot, tx);
+        compare::answered(state, tx);
     }
     if state.follow.drawing != Drawing::Done {
         changed = true;

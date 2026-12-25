@@ -59,14 +59,40 @@ fn small_steps_count_as_the_same() {
     assert_eq!(change(100.0, 125.0), (What::Worse, false));
     assert_eq!(change(100.0, 150.0), (What::Worse, true));
     assert_eq!(change(100.0, 75.0), (What::Better, false));
-    // A quarter more, but not even 5 ms.
+    // Twice as much, but not 20 ms. What is gone or new always shows.
     let small = |ms: f64| page(Some(ms), 1.0);
-    assert_eq!(rows(&compare(&small(1.0), &small(1.3))), [(What::Same, false)]);
+    assert_eq!(rows(&compare(&small(1.5), &small(3.0))), [(What::Same, false)]);
+    assert_eq!(rows(&compare(&small(1.5), &small(3.2))), [(What::Worse, false)]);
+    assert_eq!(rows(&compare(&small(0.1), &page(None, 1.0))), [(What::Gone, false)]);
+    assert_eq!(rows(&compare(&page(None, 1.0), &small(0.1))), [(What::New, false)]);
     let result = compare(&page(None, 100.0), &page(None, 105.0));
     assert_eq!(
         (result.headline.as_str(), result.summary.as_str()),
         ("About as fast", "The same findings as before.")
     );
+}
+
+#[test]
+fn a_difference_that_no_finding_explains_has_to_be_larger() {
+    let play = |php: f64, loops: usize| {
+        request(|r| {
+            r.php(php);
+            for _ in 0..loops {
+                r.query(IMAGE, 1.0);
+            }
+        })
+        .analyze()
+    };
+    let headline = |was: &Analysis, now: &Analysis| compare(was, now).headline;
+    assert_eq!(headline(&play(80.0, 0), &play(99.0, 0)), "About as fast");
+    assert_eq!(headline(&play(60.0, 0), &play(84.0, 0)), "About as fast");
+    assert_eq!(headline(&play(60.0, 0), &play(86.0, 0)), "26 ms slower");
+    assert_eq!(headline(&play(80.0, 12), &play(80.0, 0)), "12 ms faster");
+    // A loop that is gone doesn't make a page slower.
+    assert_eq!(headline(&play(60.0, 12), &play(88.0, 0)), "About as fast");
+    // With a finding that explains it 5 ms is enough.
+    assert_eq!(headline(&play(6.0, 12), &play(14.0, 0)), "About as fast");
+    assert_eq!(headline(&play(6.0, 12), &play(12.0, 0)), "6.0 ms faster");
 }
 
 #[test]
@@ -108,6 +134,9 @@ fn only_the_same_page_can_be_compared() {
     assert!(same_page(&one, &other));
     other.path = "/cart".into();
     assert!(!same_page(&one, &other));
+    let mut sent = one.clone();
+    sent.method = "POST".into();
+    assert!(!same_page(&one, &sent));
 }
 
 #[test]
@@ -179,6 +208,18 @@ fn pins_are_private_and_stay_in_their_folder() {
         .collect();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let inside = folder.path().join("pins").metadata().unwrap();
+    assert_eq!(inside.permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn a_pin_that_cannot_be_saved_leaves_nothing_behind() {
+    let folder = tempfile::tempdir().unwrap();
+    // Something else is where the file should be.
+    std::fs::create_dir(folder.path().join("loom.json")).unwrap();
+    let pin = Pin::new(site(Framework::Craft), &request(|r| r.php(5.0)).json()).unwrap();
+    assert!(matches!(Pins::at(folder.path()).save(&pin), Err(PinError::Disk(_))));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
 }
 
 #[test]

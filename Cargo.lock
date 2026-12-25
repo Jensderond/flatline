@@ -59,6 +59,7 @@ dependencies = [
  "flatline-ui",
  "objc2-foundation",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

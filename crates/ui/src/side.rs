@@ -233,13 +233,17 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     let time = texts::time(totals.duration_ms);
     let time_style = figures(14.0, 18.0, 700.0);
     let path_style = mono(12.5, 18.0, 400.0);
-    let room = width - 55.0 - rune::text::measure(&time, &[], ui(14.0, 18.0, 700.0), None).0;
+    let pinned = state.snapshot.pinned.as_ref();
+    let pinned = pinned.is_some_and(|pinned| pinned.request.trace_id == request.trace_id);
+    let room =
+        width - if pinned { 77.0 } else { 55.0 } - rune::text::measure(&time, &[], ui(14.0, 18.0, 700.0), None).0;
     let path = names::middle(names::page(request), |path| {
         rune::text::measure(path, &[], path_style, None).0 <= room
     });
     let cut = path != names::page(request);
     let path = text(path).font(path_style).color(color(INK));
     let path = if cut { path.help(&request.path) } else { path };
+    let pin = pinned.then(|| rune::icon(&icons::PIN, 13.0).color(color(SECOND)).help("Pinned"));
     let status = match request.status {
         _ if request.partial => small("…".to_owned()),
         Some(status) if status >= 400 => tile_in(reds, &status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
@@ -280,11 +284,18 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
             }
         })
         .child(
-            row().h(18.0).gap(8.0).items_center().child(path).child(spacer()).child(
-                text(time)
-                    .font(time_style)
-                    .color(color(if request.partial { SECOND } else { INK })),
-            ),
+            row()
+                .h(18.0)
+                .gap(8.0)
+                .items_center()
+                .child(path)
+                .children(pin)
+                .child(spacer())
+                .child(
+                    text(time)
+                        .font(time_style)
+                        .color(color(if request.partial { SECOND } else { INK })),
+                ),
         )
         .child(
             row()

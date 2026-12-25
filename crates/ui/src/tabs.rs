@@ -43,13 +43,16 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                 }),
             ],
         ))
+        .children(compare::back_button(state))
         .child(spacer())
         .children(measuring.into_iter().flatten())
+        .children(compare::unpin_button(state))
         .child(edge_below(HAIR))
 }
 
-fn open(state: &mut State, tab: Tab) {
+pub(crate) fn open(state: &mut State, tab: Tab) {
     state.tab = tab;
+    state.compare.leave();
     state.go_to_main();
 }
 

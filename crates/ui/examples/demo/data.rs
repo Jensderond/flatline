@@ -68,7 +68,20 @@ pub fn snapshot_in(now_ms: u64, way: fn(Recorder) -> Recorder) -> Snapshot {
         open: Some("harbour-museum".to_owned()),
         requests: requests.map(Arc::new).into(),
         problem: None,
+        pinned: None,
+        pin_problem: None,
     }
+}
+
+/// The newest page is pinned, and was loaded again after its loop was fixed.
+#[allow(dead_code, reason = "not every test that has this file uses it")]
+pub fn after_a_fix(now_ms: u64) -> Snapshot {
+    let mut snapshot = snapshot(now_ms);
+    snapshot.pinned = snapshot.requests.first().cloned();
+    snapshot
+        .requests
+        .insert(0, Arc::new(exhibitions_fixed(500_000, now_ms)));
+    snapshot
 }
 
 fn analyze(recorder: Recorder, path: &str, status: u16) -> Analysis {
@@ -134,7 +147,25 @@ pub fn exhibitions(seed: u32, at: u64) -> Analysis {
     exhibitions_in(Recorder::new(seed, at))
 }
 
-pub fn exhibitions_in(mut r: Recorder) -> Analysis {
+pub fn exhibitions_in(r: Recorder) -> Analysis {
+    cards(r, false)
+}
+
+/// The same page when those are asked for at once.
+pub fn exhibitions_fixed(seed: u32, at: u64) -> Analysis {
+    cards(Recorder::new(seed, at), true)
+}
+
+/// The same page with a mistake in the fix.
+pub fn exhibitions_failed(at: u64) -> Analysis {
+    let mut r = Recorder::new(5, at);
+    boot(&mut r, 2.1);
+    r.php(42.0);
+    analyze(r, "/exhibitions", 500)
+}
+
+/// The page before or after the fix.
+pub fn cards(mut r: Recorder, fixed: bool) -> Analysis {
     boot(&mut r, 2.1);
     for table in TABLES.split(',') {
         r.query(&format!("SHOW FULL COLUMNS FROM `{table}`"), 1.7);
@@ -142,6 +173,18 @@ pub fn exhibitions_in(mut r: Recorder) -> Analysis {
     r.php(42.0);
     r.query(sql::LISTING, 186.0);
     r.php(22.0);
+    if fixed {
+        r.query_exactly(
+            &sql::RELATED.replace("`sourceId` = :qp0", "`sourceId` IN (:qp0, :qp1)"),
+            61.4,
+        );
+        r.php(14.0);
+        let assets = sql::ASSET.replace("= :qp0", "IN (:qp0, :qp1, :qp2, :qp3)");
+        r.query(&assets.replace(" LIMIT 1", ""), 11.2);
+        r.php(5.0);
+        r.query(sql::TRANSFORMS, 7.6);
+        r.php(9.0);
+    }
     r.template("_layouts/base.twig", |r| {
         r.php(7.0);
         head(r);
@@ -157,15 +200,18 @@ pub fn exhibitions_in(mut r: Recorder) -> Analysis {
             for i in 0..22 {
                 r.template("_components/exhibition-card.twig", |r| {
                     r.php(2.4);
-                    r.query(sql::RELATED, 5.9);
-                    r.query(sql::VENUE, 5.2);
-                    r.query(sql::ASSET, 3.6);
-                    r.query(sql::TRANSFORM, 2.2);
-                    r.query(sql::TRANSFORM, 2.1);
+                    if !fixed {
+                        r.query(sql::RELATED, 5.9);
+                        r.query(sql::VENUE, 5.2);
+                        r.query(sql::ASSET, 3.6);
+                        r.query(sql::TRANSFORM, 2.2);
+                        r.query(sql::TRANSFORM, 2.1);
+                    }
                     let small = format!("/var/www/html/web/uploads/_card/exhibition-{}.webp", i + 1);
                     let large = format!("/var/www/html/web/uploads/_card@2x/exhibition-{}.webp", i + 1);
-                    r.lookups(19, 8.2, &[(TRANSFORMS, 1), (&small, 6), (&large, 6)]);
-                    r.php(11.0 + if i % 5 == 3 { 9.0 } else { 0.0 });
+                    let (lookups, ms, each) = if fixed { (4, 1.1, 1) } else { (19, 8.2, 6) };
+                    r.lookups(lookups, ms, &[(TRANSFORMS, 1), (&small, each), (&large, each)]);
+                    r.php(if fixed { 4.2 } else { 11.0 } + if i % 5 == 3 { 9.0 } else { 0.0 });
                 });
                 r.php(0.8);
             }

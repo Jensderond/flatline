@@ -3,6 +3,7 @@
 mod awake;
 mod live;
 mod local;
+mod pins;
 mod print;
 
 use std::process::ExitCode;

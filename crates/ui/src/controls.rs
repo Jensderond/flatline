@@ -32,6 +32,7 @@ pub mod icons {
         CLOSE "M4.5 4.5l7 7M11.5 4.5l-7 7"
         COPY "M5.5 5.5h7v7h-7zM10.5 5.5v-2h-7v7h2"
         HELP "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM6.4 6.4c0-2.1 3.3-2 3.3 0 0 1.3-1.7 1.3-1.7 2.6M8 11.2v.1"
+        BACK "M9.5 4.5 6 8l3.5 3.5"
         TRACE "M2.5 4h6M5 8h6M8.5 12h5"
         UP "M8 12.5v-9M4.5 7 8 3.5 11.5 7"
         DONE "M3.5 8.5l3 3 6-7"
@@ -49,13 +50,15 @@ pub enum Look {
     Plain,
     /// Light: the one that matters most.
     Main,
+    /// Of something that is on.
+    On,
 }
 
 impl Look {
     /// At rest, and under the pointer.
     fn inks(self) -> (Color, Color) {
         let (ink, hovered) = match self {
-            Self::Normal => (INK, INK),
+            Self::Normal | Self::On => (INK, INK),
             Self::Plain => (SOFT, INK),
             Self::Main => (GROUND, GROUND),
         };
@@ -68,7 +71,7 @@ pub fn button(
     key: &'static str,
     icon: Option<&'static Icon>,
     label: &str,
-    help: &'static str,
+    help: &str,
     look: Look,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
@@ -82,7 +85,7 @@ pub fn button_led(
     key: &'static str,
     lead: Option<El>,
     label: &str,
-    help: &'static str,
+    help: &str,
     look: Look,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
@@ -108,20 +111,26 @@ pub fn button_led(
             .fill(color(INK))
             .hover_fill(color(BONE_HOVER))
             .press_fill(color(SECOND)),
+        Look::On => button.fill(color(SELECTED)).border(1.0, color(EDGE_ON)),
     }
 }
 
 /// The place of a button that a later version makes work.
-pub fn later(key: &'static str, icon: Option<&'static Icon>, label: &'static str, name: &str, look: Look) -> El {
+pub fn later(key: &'static str, icon: Option<&'static Icon>, label: &str, name: &str, look: Look) -> El {
+    disabled(key, icon, label, &format!("{name}: {}", LATER.to_lowercase()), look).label(name)
+}
+
+/// A button that can't be used now. `why` says so.
+pub fn disabled(key: &'static str, icon: Option<&'static Icon>, label: &str, why: &str, look: Look) -> El {
     let icon = icon.map(|icon| rune::icon(icon, 16.0).color(color(DISABLED)));
     let button = shape(icon, label, color(DISABLED), color(DISABLED))
         .key(key)
-        .label(name)
-        .help(format!("{name}: {}", LATER.to_lowercase()))
+        .label(label)
+        .help(why)
         .disabled(true);
     match look {
-        Look::Normal | Look::Main => button.border(1.0, color(HAIR)),
         Look::Plain => button,
+        _ => button.border(1.0, color(HAIR)),
     }
 }
 

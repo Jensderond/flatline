@@ -21,6 +21,8 @@ pub struct Analysis {
     pub heartbeat: Heartbeat,
     /// Most important first.
     pub findings: Vec<Finding>,
+    /// What stayed just under the limits, by `limits::NEAR`. Only to compare with: it has no texts.
+    pub near: Vec<Finding>,
     /// Findings to show together. Empty when `limits::GROUP_BY_TEMPLATE` is off.
     pub groups: Vec<Group>,
     /// What was checked, for a request without findings.
@@ -129,7 +131,7 @@ impl Analysis {
     pub fn new(trace: &Trace, site: &Site) -> Self {
         let model = Model::new(trace);
         let (tree, tree_index) = tree::build(&model);
-        let found = findings::find(&model, &tree_index);
+        let (found, near) = findings::find(&model, &tree_index);
         let groups = groups::find(&model, &found);
         let company: Vec<bool> = found.iter().map(|found| found.has_company).collect();
         let mut findings: Vec<Finding> = found.into_iter().map(|found| found.finding).collect();
@@ -153,6 +155,7 @@ impl Analysis {
             request,
             totals,
             findings,
+            near,
             groups,
             tree,
         }

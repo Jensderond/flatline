@@ -39,12 +39,22 @@ pub const WAITING_MS: f64 = 50.0;
 /// Points of the heartbeat over the length of the request.
 pub const HEARTBEAT_POINTS: usize = 1000;
 
+/// What reaches this part of a limit is remembered, so that comparing doesn't take noise around a limit for a problem
+/// that is gone or new.
+pub const NEAR: f64 = 0.75;
+/// In compare, a loop that became too short to be a finding is still there when it kept this part of its time.
+pub const STILL_THERE: f64 = 0.5;
+
 /// In compare, a finding changed when its cost moved by at least this share and this much time.
 pub const CHANGED_SHARE: f64 = 0.25;
-pub const CHANGED_MS: f64 = 5.0;
+pub const CHANGED_MS: f64 = 20.0;
 /// A finding that got this much worse asks for attention.
 pub const MUCH_WORSE_SHARE: f64 = 0.5;
-/// Below this difference two requests are "about as fast".
+/// Below this share or this much time two requests are "about as fast", when a finding explains the difference.
 pub const ABOUT_AS_FAST: f64 = 0.1;
+pub const ABOUT_AS_FAST_MS: f64 = 5.0;
+/// The same when no finding explains it: then it is more likely to be noise.
+pub const UNEXPLAINED_SHARE: f64 = 0.25;
+pub const UNEXPLAINED_DIFFERENCE_MS: f64 = 25.0;
 /// Below this difference a figure in the comparison is "the same".
 pub const SAME_FIGURE: f64 = 0.01;

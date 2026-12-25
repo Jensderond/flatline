@@ -190,6 +190,29 @@ pub(crate) fn main_table(sql: &str) -> Option<&str> {
     tables.iter().find(|t| t.1 == depth).map(|t| t.0)
 }
 
+/// What a statement does with which rows: without the columns it asks for, their order and a limit.
+pub(crate) fn core(normalized: &str) -> &str {
+    let mut depth = 0;
+    let (mut from, mut to) = (0, normalized.len());
+    for word in pattern!(r"(?i)[()]|\b(?:FROM|ORDER BY|LIMIT)\b").find_iter(normalized) {
+        match word.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ if depth > 0 => {}
+            name if name.eq_ignore_ascii_case("from") => {
+                if from == 0 {
+                    from = word.start();
+                }
+            }
+            _ => {
+                to = word.start();
+                break;
+            }
+        }
+    }
+    normalized[from.min(to)..to].trim_end()
+}
+
 /// What a query does and with which tables: `SELECT elements, relations`.
 pub(crate) fn brief(sql: &str) -> String {
     const SHOWN: usize = 3;

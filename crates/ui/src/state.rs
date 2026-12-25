@@ -23,6 +23,9 @@ pub trait Source {
     fn latest(&mut self) -> Option<Snapshot>;
     /// Asks for the requests of another project.
     fn open(&mut self, project: &str);
+    /// Asks to pin this request of a project instead of the one that is pinned, or none. The answer is in the next
+    /// data. Of the request that was pinned before it also takes the trace ID, which undoes the change.
+    fn pin(&mut self, project: &str, trace_id: Option<&str>);
 }
 
 /// Which part of the window the arrow keys are for.
@@ -59,7 +62,6 @@ pub struct State {
     pub(crate) tab: Tab,
     #[expect(dead_code, reason = "the trace isn't built yet")]
     pub(crate) trace: Trace,
-    #[expect(dead_code, reason = "the comparison isn't built yet")]
     pub(crate) compare: Compare,
     pub(crate) pane: Pane,
     pub(crate) filter: TextEdit,
@@ -133,6 +135,7 @@ impl State {
 
     pub(crate) fn select_request(&mut self, trace_id: &str, tx: &mut Tx) {
         self.pane = Pane::Requests;
+        self.compare.leave();
         if self.request.as_deref() == Some(trace_id) {
             return;
         }
@@ -163,6 +166,9 @@ impl State {
 
     /// Of the findings at this moment the first one, or the next one if it was selected already.
     pub(crate) fn select_finding_at(&mut self, ms: f64, slack: f64) {
+        if self.tab == Tab::Compare {
+            return;
+        }
         let Some(analysis) = self.analysis() else { return };
         let here: Vec<&Finding> = crate::beat::findings_at(analysis, ms, slack);
         let now = here
@@ -180,6 +186,7 @@ impl State {
         if self.snapshot.open.as_deref() != Some(name) {
             self.source.open(name);
             self.follow.switch(&mut self.snapshot, name);
+            self.snapshot.pinned = None;
             self.leave_project();
         }
     }
@@ -191,6 +198,7 @@ impl State {
         self.picked = false;
         self.pointer = None;
         self.peek = None;
+        self.compare = Compare::default();
         self.filter = TextEdit::new("");
     }
 

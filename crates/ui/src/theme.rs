@@ -47,8 +47,10 @@ pub const WASH: u32 = 0x240a0f;
 pub const UNDER: u32 = 0x40101a;
 /// The line of a request that is still coming in, where it isn't in focus.
 pub const SECOND_DIM: u32 = 0x83645e;
+/// Around a control that is on.
+pub const EDGE_ON: u32 = 0x7a1f2b;
 
-/// What isn't there yet: after the end of a request that is still coming in.
+/// What isn't there yet, after the end of a request that is still coming in, and the line of the pinned request.
 pub const PAST: u32 = 0xa07a72;
 /// The button that matters most.
 pub const BONE_HOVER: u32 = 0xffece7;

@@ -29,6 +29,8 @@ const NOW: u64 = 1_790_000_000_000;
 struct Wire {
     news: Option<Snapshot>,
     opened: Vec<String>,
+    /// The trace IDs that had to be pinned, and `None` for none.
+    pins: Vec<Option<String>>,
 }
 
 struct Hand(Rc<RefCell<Wire>>);
@@ -42,6 +44,10 @@ impl Source for Hand {
 
     fn open(&mut self, project: &str) {
         self.0.borrow_mut().opened.push(project.to_owned());
+    }
+
+    fn pin(&mut self, _: &str, trace_id: Option<&str>) {
+        self.0.borrow_mut().pins.push(trace_id.map(str::to_owned));
     }
 }
 

@@ -5,7 +5,7 @@ use rune::{Cx, El, Tx, col, el, row};
 use crate::controls::edge_below;
 use crate::state::State;
 use crate::theme::*;
-use crate::{band, beat, side, states, tabs, toolbar};
+use crate::{band, beat, compare, side, states, tabs, toolbar};
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(tooltips());
@@ -76,5 +76,5 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             });
         window = window.child(behind).children(side::menu(state, cx));
     }
-    window
+    window.children(compare::message(state, cx))
 }

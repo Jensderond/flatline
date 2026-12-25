@@ -3,16 +3,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Layer, Request};
-use crate::finding::{Evidence, Finding, Kind};
+use crate::finding::{Finding, Kind};
 use crate::limits;
+use crate::matching::{self, Link, Match};
 use crate::texts::time;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
-    /// `0.58 s faster` or `About as fast`.
+    /// `0.58 s faster` or `About as fast`. When the two had another outcome: which one failed.
     pub headline: String,
     /// `N+1 query is gone. 1 new finding.`
     pub summary: String,
+    /// One of the two failed or redirected, so a difference says nothing about the code: `changes` holds only the
+    /// errors that this request has.
+    pub other_outcome: bool,
     /// That a difference between two runs can be noise.
     pub note: String,
     pub figures: Vec<Figure>,
@@ -31,14 +35,18 @@ pub struct Figure {
     pub change: Option<f64>,
 }
 
+/// What became of one problem. Loops that became one, or one that was split, are one change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     pub what: What,
-    /// Index in the findings of the pinned request, and of the current one.
-    pub pinned: Option<usize>,
-    pub current: Option<usize>,
+    /// Indexes in the findings of the pinned request and of the current one, most expensive first. Never both empty.
+    pub pinned: Vec<usize>,
+    pub current: Vec<usize>,
+    /// What it cost in each, also when it stayed just under the limits there. `None` when it wasn't there.
+    pub pinned_ms: Option<f64>,
+    pub current_ms: Option<f64>,
     pub dev: bool,
-    /// Asks for attention: new or much worse, and expensive.
+    /// Asks for attention: new, failed or much worse, and expensive.
     pub alarm: bool,
 }
 
@@ -49,33 +57,117 @@ pub enum What {
     Better,
     New,
     Worse,
+    /// It isn't sure that both are the same problem.
+    Changed,
     Same,
 }
 
 const NOTE: &str =
     "These are two single runs, so a small difference can be noise. Load the page a few times to be sure.";
+const OTHER_OUTCOME: &str = "So the figures don’t say whether a change in the code helped. Load the page again until both have the same status.";
 
 /// Only requests of the same page can be compared.
 pub fn same_page(a: &Request, b: &Request) -> bool {
     a.method == b.method && a.path == b.path
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Page,
+    Redirect,
+    /// Such as 404.
+    Refused,
+    Failed,
+}
+
+/// `None` when the trace doesn't say.
+fn outcome(request: &Request) -> Option<Outcome> {
+    Some(match request.status? {
+        // The page was made, but the browser had it already.
+        304 => Outcome::Page,
+        status => match status / 100 {
+            3 => Outcome::Redirect,
+            4 => Outcome::Refused,
+            5.. => Outcome::Failed,
+            _ => Outcome::Page,
+        },
+    })
+}
+
 pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
+    let (was, now) = (outcome(&pinned.request), outcome(&current.request));
+    if let (Some(was), Some(now)) = (was, now)
+        && was != now
+    {
+        return with_other_outcome(pinned, current, was, now);
+    }
     let changes = changes(pinned, current);
-    let (was, now) = (pinned.totals.duration_ms, current.totals.duration_ms);
-    let headline = if (now - was).abs() < was * limits::ABOUT_AS_FAST {
-        "About as fast".to_owned()
-    } else {
-        let word = if now < was { "faster" } else { "slower" };
-        format!("{} {word}", difference(was, now))
-    };
     Comparison {
-        headline,
-        summary: summary(&changes, pinned),
+        headline: headline(&changes, pinned.totals.duration_ms, current.totals.duration_ms),
+        summary: summary(&changes, pinned, current),
+        other_outcome: false,
         note: NOTE.to_owned(),
         figures: figures(pinned, current),
         changes,
     }
+}
+
+/// A page that fails is quick and has few findings, but that is no improvement.
+fn with_other_outcome(pinned: &Analysis, current: &Analysis, was: Outcome, now: Outcome) -> Comparison {
+    let headline = match (was, now) {
+        (_, Outcome::Failed) => "This request failed, the pinned one didn’t",
+        (_, Outcome::Redirect) => "This request redirects, the pinned one didn’t",
+        (_, Outcome::Refused) => "This request was refused, the pinned one wasn’t",
+        (Outcome::Failed, _) => "The pinned request failed, this one didn’t",
+        (Outcome::Redirect, _) => "The pinned request redirected, this one didn’t",
+        _ => "The pinned request was refused, this one wasn’t",
+    };
+    let status = |analysis: &Analysis| {
+        analysis
+            .request
+            .status
+            .map_or(String::new(), |status| status.to_string())
+    };
+    let mut changes = changes(pinned, current);
+    changes.retain(|change| {
+        let mut current = change.current.iter().map(|i| &current.findings[*i]);
+        change.what == What::New && current.any(|finding| finding.kind == Kind::Error)
+    });
+    let mut figures = figures(pinned, current);
+    for figure in &mut figures {
+        figure.change = None;
+    }
+    Comparison {
+        headline: headline.to_owned(),
+        summary: format!("Status {} instead of {}.", status(current), status(pinned)),
+        other_outcome: true,
+        note: OTHER_OUTCOME.to_owned(),
+        figures,
+        changes,
+    }
+}
+
+fn headline(changes: &[Change], was: f64, now: f64) -> String {
+    // A difference that no finding explains is more likely to be noise.
+    let explains = if now < was {
+        [What::Gone, What::Better]
+    } else {
+        [What::New, What::Worse]
+    };
+    let explained = changes
+        .iter()
+        .any(|change| explains.contains(&change.what) && !change.dev);
+    let (share, least_ms) = if explained {
+        (limits::ABOUT_AS_FAST, limits::ABOUT_AS_FAST_MS)
+    } else {
+        (limits::UNEXPLAINED_SHARE, limits::UNEXPLAINED_DIFFERENCE_MS)
+    };
+    let moved = (now - was).abs();
+    if moved < was * share || moved < least_ms {
+        return "About as fast".to_owned();
+    }
+    let word = if now < was { "faster" } else { "slower" };
+    format!("{} {word}", difference(was, now))
 }
 
 /// From the figures as they are shown, so that the sum is right on screen.
@@ -87,27 +179,35 @@ fn difference(a: f64, b: f64) -> String {
     }
 }
 
-fn summary(changes: &[Change], pinned: &Analysis) -> String {
-    let count = |what| {
-        changes
-            .iter()
-            .filter(|change| change.what == what && !change.dev)
-            .count()
+/// What is gone and new. Without those, what got better or worse.
+fn summary(changes: &[Change], pinned: &Analysis, current: &Analysis) -> String {
+    let real = |what| changes.iter().filter(move |change| change.what == what && !change.dev);
+    let label = |change: &Change| {
+        let now = change.current.first().map(|i| &current.findings[*i]);
+        let finding = now.or(change.pinned.first().map(|i| &pinned.findings[*i]));
+        finding.map_or("", |finding| finding.kind.label())
     };
-    let mut out = Vec::new();
-    let gone = changes
-        .iter()
-        .find(|change| change.what == What::Gone && !change.dev)
-        .and_then(|change| change.pinned);
-    match (count(What::Gone), gone) {
-        (1, Some(finding)) => out.push(format!("{} is gone.", pinned.findings[finding].kind.label())),
-        (0, _) => {}
-        (n, _) => out.push(format!("{n} findings are gone.")),
-    }
-    match count(What::New) {
-        0 => {}
-        1 => out.push("1 new finding.".to_owned()),
-        n => out.push(format!("{n} new findings.")),
+    let say = |what, one: &str, many: &str| match (real(what).count(), real(what).next()) {
+        (1, Some(change)) => Some(format!("{} {one}.", label(change))),
+        (0, _) => None,
+        (n, _) => Some(format!("{n} findings {many}.")),
+    };
+    let new = match real(What::New).count() {
+        0 => None,
+        1 => Some("1 new finding.".to_owned()),
+        n => Some(format!("{n} new findings.")),
+    };
+    let mut out: Vec<String> = [say(What::Gone, "is gone", "are gone"), new]
+        .into_iter()
+        .flatten()
+        .collect();
+    if out.is_empty() {
+        let moved = [
+            say(What::Worse, "got worse", "got worse"),
+            say(What::Better, "got better", "got better"),
+            say(What::Changed, "changed", "changed"),
+        ];
+        out.extend(moved.into_iter().flatten());
     }
     if out.is_empty() {
         "The same findings as before.".to_owned()
@@ -145,102 +245,113 @@ fn figures(pinned: &Analysis, current: &Analysis) -> Vec<Figure> {
 }
 
 fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
-    let mut rest: Vec<usize> = (0..pinned.findings.len()).collect();
     let mut rows: Vec<(Change, f64)> = Vec::new();
-    let mut match_up = |matches: fn(&Finding, &Finding) -> bool, open: &mut Vec<usize>| {
-        open.retain(|i| {
-            let finding = &current.findings[*i];
-            let Some(at) = rest.iter().position(|old| matches(&pinned.findings[*old], finding)) else {
-                return true;
-            };
-            let old = rest.remove(at);
-            rows.push(changed(&pinned.findings[old], finding, old, *i));
-            false
-        });
-    };
-    let mut open: Vec<usize> = (0..current.findings.len()).collect();
-    match_up(|old, new| old.id == new.id, &mut open);
-    match_up(same_statements, &mut open);
-
-    for i in open {
-        // What the pinned request didn't measure isn't new.
-        let finding = &current.findings[i];
-        if measured(pinned, finding.kind) {
-            let change = Change {
-                what: What::New,
-                pinned: None,
-                current: Some(i),
-                dev: finding.dev,
-                alarm: finding.alarm,
-            };
-            rows.push((change, finding.cost_ms));
+    for found in matching::find(pinned, current) {
+        let over = |some: &[&Finding], analysis: &Analysis| -> Vec<usize> {
+            let index = |finding: &&Finding| analysis.findings.iter().position(|other| std::ptr::eq(other, *finding));
+            some.iter().filter_map(index).collect()
+        };
+        let (was, now) = (over(&found.pinned, pinned), over(&found.current, current));
+        // Both stayed under the limits, or one of the two couldn't have had it.
+        if was.is_empty() && now.is_empty() || !can_be_compared(&found, pinned, current) {
+            continue;
         }
-    }
-    for i in rest {
-        let finding = &pinned.findings[i];
-        if measured(current, finding.kind) {
-            let change = Change {
-                what: What::Gone,
-                pinned: Some(i),
-                current: None,
-                dev: finding.dev,
-                alarm: false,
+        let cost = |some: &[&Finding]| (!some.is_empty()).then(|| some.iter().map(|finding| finding.cost_ms).sum());
+        let (was_ms, now_ms): (Option<f64>, Option<f64>) = (cost(&found.pinned), cost(&found.current));
+        let what = what(&found, was_ms, now_ms, pinned, current);
+        let any = |indexes: &[usize], is: fn(&Finding) -> bool, analysis: &Analysis| {
+            indexes.iter().any(|i| is(&analysis.findings[*i]))
+        };
+        let alarm = any(&now, |finding| finding.alarm, current)
+            && match what {
+                What::New => true,
+                What::Worse => now_ms.unwrap_or(0.0) >= was_ms.unwrap_or(0.0) * (1.0 + limits::MUCH_WORSE_SHARE),
+                // It was only slow, and now it fails.
+                What::Changed => {
+                    let failed = |finding: &Finding| finding.kind == Kind::FailedHttpCall;
+                    any(&now, failed, current) && !any(&was, failed, pinned)
+                }
+                _ => false,
             };
-            rows.push((change, finding.cost_ms));
-        }
+        let dev = if now.is_empty() {
+            any(&was, |finding| finding.dev, pinned)
+        } else {
+            any(&now, |finding| finding.dev, current)
+        };
+        let size = (now_ms.unwrap_or(0.0) - was_ms.unwrap_or(0.0)).abs();
+        let change = Change {
+            what,
+            pinned: was,
+            current: now,
+            pinned_ms: was_ms,
+            current_ms: now_ms,
+            dev,
+            alarm,
+        };
+        rows.push((change, size));
     }
     rows.sort_by(|(a, a_size), (b, b_size)| (a.dev, a.what).cmp(&(b.dev, b.what)).then(b_size.total_cmp(a_size)));
     rows.into_iter().map(|(change, _)| change).collect()
 }
 
-fn changed(old: &Finding, new: &Finding, pinned: usize, current: usize) -> (Change, f64) {
-    let difference = new.cost_ms - old.cost_ms;
-    let share = if old.cost_ms > 0.0 {
-        difference.abs() / old.cost_ms
-    } else {
-        f64::INFINITY
+fn what(found: &Match, was: Option<f64>, now: Option<f64>, pinned: &Analysis, current: &Analysis) -> What {
+    let finding = found.current.first().or(found.pinned.first());
+    let kind = finding.map(|finding| finding.kind);
+    let (Some(was), Some(now)) = (was, now) else {
+        let gone = now.is_none();
+        let cost = was.or(now).unwrap_or(0.0);
+        // Queries that come or go cut such a stretch in pieces or join them, and then PHP still does the same work.
+        if kind == Some(Kind::UnexplainedPhpTime) {
+            let moved = if gone {
+                php_ms(pinned) - php_ms(current)
+            } else {
+                php_ms(current) - php_ms(pinned)
+            };
+            if moved < cost * limits::STILL_THERE {
+                return What::Changed;
+            }
+        }
+        return if gone { What::Gone } else { What::New };
     };
-    let what = if new.kind == Kind::Error || share < limits::CHANGED_SHARE || difference.abs() < limits::CHANGED_MS {
-        What::Same
-    } else if difference < 0.0 {
-        What::Better
-    } else {
-        What::Worse
-    };
-    let alarm = new.alarm && what == What::Worse && share >= limits::MUCH_WORSE_SHARE;
-    (
-        Change {
-            what,
-            pinned: Some(pinned),
-            current: Some(current),
-            dev: new.dev,
-            alarm,
-        },
-        difference.abs(),
-    )
-}
-
-/// A loop stays the same problem when one of its statements is still repeated.
-fn same_statements(old: &Finding, new: &Finding) -> bool {
-    let repeats = |kind| matches!(kind, Kind::NPlusOne | Kind::RepeatedQuery | Kind::DuplicateQuery);
-    match (&old.evidence, &new.evidence) {
-        (Evidence::Queries(a), Evidence::Queries(b)) if repeats(old.kind) && repeats(new.kind) => a
-            .statements
-            .iter()
-            .any(|a| b.statements.iter().any(|b| a.normalized == b.normalized)),
-        _ => false,
+    let difference = now - was;
+    let moved = difference.abs() >= was * limits::CHANGED_SHARE && difference.abs() >= limits::CHANGED_MS;
+    match found.link {
+        Link::Unsure => What::Changed,
+        Link::IfEqual if moved => What::Changed,
+        _ if !moved => What::Same,
+        _ if difference < 0.0 => What::Better,
+        _ => What::Worse,
     }
 }
 
-/// Whether this request could have had a finding of this kind.
-fn measured(analysis: &Analysis, kind: Kind) -> bool {
-    let layer = match kind {
-        Kind::SlowTemplate | Kind::TemplateRenderedOften => Layer::Templates,
-        Kind::ManyFileLookups => Layer::Files,
-        _ => return true,
+/// PHP outside queries, templates, files and calls.
+fn php_ms(analysis: &Analysis) -> f64 {
+    let php = analysis.layers.iter().find(|row| row.layer == Layer::Php);
+    php.and_then(|row| row.time).map_or(0.0, |time| time.ms)
+}
+
+/// Whether the request that doesn't have it could have had it. What wasn't measured is neither gone nor new.
+fn can_be_compared(found: &Match, pinned: &Analysis, current: &Analysis) -> bool {
+    let (one, other) = match (found.pinned.first(), found.current.first()) {
+        (Some(_), Some(_)) | (None, None) => return true,
+        (Some(finding), None) => ((finding, pinned), current),
+        (None, Some(finding)) => ((finding, current), pinned),
     };
-    analysis
-        .layers
-        .iter()
-        .any(|row| row.layer == layer && row.time.is_some())
+    let (finding, own) = one;
+    let measured = |analysis: &Analysis, layer: Layer| {
+        let mut rows = analysis.layers.iter();
+        rows.any(|row| row.layer == layer && row.time.is_some())
+    };
+    match finding.kind {
+        Kind::SlowTemplate | Kind::TemplateRenderedOften => {
+            let unmeasured = |analysis: &Analysis| analysis.totals.templates.as_ref().map(|t| t.unmeasured);
+            measured(other, Layer::Templates) && unmeasured(other) <= unmeasured(own)
+        }
+        Kind::ManyFileLookups => measured(other, Layer::Files),
+        // Without templates and files, their time has no name.
+        Kind::UnexplainedPhpTime => [Layer::Templates, Layer::Files]
+            .iter()
+            .all(|layer| measured(own, *layer) == measured(other, *layer)),
+        _ => true,
+    }
 }

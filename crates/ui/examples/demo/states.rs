@@ -8,7 +8,7 @@ use flatline_ui::Snapshot;
 use crate::data;
 use crate::recorder::Recorder;
 
-pub const NAMES: [&str; 21] = [
+pub const NAMES: [&str; 24] = [
     "docker-off",
     "docker-silent",
     "no-projects",
@@ -30,6 +30,9 @@ pub const NAMES: [&str; 21] = [
     "old-jaeger-silent",
     "old-tracing-off",
     "looking-for-projects",
+    "fixed",
+    "old-fixed",
+    "failed-after-pin",
 ];
 
 pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
@@ -51,6 +54,16 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
     };
     let part = |started_ms: u64| data::exhibitions_in(Recorder::new(17, started_ms).until(0.7));
     let snapshot = match name {
+        "fixed" => data::after_a_fix(now_ms),
+        "failed-after-pin" => {
+            let mut snapshot = data::after_a_fix(now_ms);
+            snapshot.requests[0] = Arc::new(data::exhibitions_failed(now_ms));
+            snapshot
+        }
+        "old-fixed" => Snapshot {
+            problem: Some(JaegerSilent),
+            ..data::after_a_fix(now_ms)
+        },
         "docker-off" => nothing(Some(DockerOff)),
         "docker-silent" => nothing(Some(DockerSilent)),
         "no-projects" => nothing(Some(NoProjects)),

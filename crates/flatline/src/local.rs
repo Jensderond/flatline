@@ -49,6 +49,16 @@ impl Projects for Local {
         })
     }
 
+    fn trace(&mut self, project: &Project, trace_id: &str) -> Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send> {
+        let (jaeger, trace_id) = (Jaeger::of(project), trace_id.to_owned());
+        Box::new(move || {
+            let jaeger = jaeger.ok_or("This request can’t be pinned: Jaeger is off")?;
+            let trace = jaeger.trace(&trace_id);
+            let trace = trace.map_err(|_| "This request can’t be pinned: Jaeger doesn’t answer")?;
+            trace.ok_or_else(|| "This request can’t be pinned: Jaeger doesn’t have it any more".to_owned())
+        })
+    }
+
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
         let jaeger = Jaeger::of(project);
         Box::new(move || newest(&jaeger?, known))

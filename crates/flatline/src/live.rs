@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flatline_core::{Analysis, DockerError, JaegerError, Problem, Project};
+use flatline_core::{Analysis, DockerError, JaegerError, Pins, Problem, Project};
 use flatline_ui::{Listed, Snapshot, Source, Waker};
 
 use crate::local::Local;
+use crate::pins::Keeper;
 
 /// Between two questions to Docker and to Jaeger of the open project.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -30,12 +31,16 @@ type Running = Result<Vec<Project>, DockerError>;
 type Arrivals = Result<Vec<Analysis>, JaegerError>;
 /// For answers from threads, with the name of the project.
 type Line<T> = (Sender<(String, T)>, Receiver<(String, T)>);
+/// A request to pin: its trace ID, and the request as Jaeger sent it.
+type Traced = (String, Result<Vec<u8>, String>);
 
 /// What is asked about the projects on this Mac.
 pub trait Projects {
     fn running(&mut self) -> Box<dyn FnOnce() -> Running + Send>;
     /// Requests that are new, or that have grown, since the last time.
     fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Arrivals + Send>;
+    /// Looks up one request as Jaeger sent it, or why it isn't there.
+    fn trace(&mut self, project: &Project, trace_id: &str) -> Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
     /// Looks up when the newest request started, if there is one after `known`. Both in milliseconds since 1970.
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send>;
 }
@@ -44,17 +49,25 @@ pub trait Projects {
 pub struct Live {
     /// What the window hasn't seen yet.
     news: Arc<Mutex<Option<Snapshot>>>,
+    ask: Option<Sender<Asked>>,
+}
+
+/// What the window asks for.
+enum Asked {
     /// The name of the project to open.
-    open: Option<Sender<String>>,
+    Open(String),
+    /// Pin this request of a project, or none.
+    Pin(String, Option<String>),
 }
 
 impl Source for Live {
     fn start(&mut self, waker: Waker) {
-        let (open, asked) = channel();
-        self.open = Some(open);
+        let (ask, asked) = channel();
+        self.ask = Some(ask);
         let news = self.news.clone();
         thread::spawn(move || {
-            follow(Following::new(Local::default()), &asked, |snapshot| {
+            let keeper = Keeper::new(Pins::of_user());
+            follow(Following::new(Local::default(), keeper), &asked, |snapshot| {
                 *news.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
                 waker();
             });
@@ -66,9 +79,19 @@ impl Source for Live {
     }
 
     fn open(&mut self, project: &str) {
-        if let Some(open) = &self.open {
+        self.send(Asked::Open(project.to_owned()));
+    }
+
+    fn pin(&mut self, project: &str, trace_id: Option<&str>) {
+        self.send(Asked::Pin(project.to_owned(), trace_id.map(str::to_owned)));
+    }
+}
+
+impl Live {
+    fn send(&self, asked: Asked) {
+        if let Some(ask) = &self.ask {
             // Without a listener the window is closing.
-            open.send(project.to_owned()).ok();
+            ask.send(asked).ok();
         }
     }
 }
@@ -89,15 +112,20 @@ fn ask<T: Send + 'static>(
 }
 
 /// Runs until the window is gone.
-fn follow(mut following: Following<impl Projects>, asked: &Receiver<String>, tell: impl Fn(Snapshot)) {
+fn follow(mut following: Following<impl Projects>, asked: &Receiver<Asked>, tell: impl Fn(Snapshot)) {
     loop {
         if following.look() {
             tell(following.snapshot());
         }
         let pause = if following.is_waiting() { QUICK / 2 } else { PAUSE };
         match asked.recv_timeout(pause) {
-            Ok(project) => {
-                following.open(asked.try_iter().last().unwrap_or(project));
+            Ok(first) => {
+                for asked in std::iter::once(first).chain(asked.try_iter()) {
+                    match asked {
+                        Asked::Open(project) => following.open(project),
+                        Asked::Pin(project, trace_id) => following.pin(&project, trace_id),
+                    }
+                }
                 // What is known already can be shown before Jaeger answers.
                 if !following.requests().is_empty() {
                     tell(following.snapshot());
@@ -136,6 +164,7 @@ impl Contact {
 
 struct Following<P> {
     source: P,
+    keeper: Keeper,
     docker_off: bool,
     docker: Contact,
     /// The running projects, from a thread, and whether that answer isn't there yet.
@@ -146,6 +175,9 @@ struct Following<P> {
     answers: Line<Option<u64>>,
     /// New requests per project, also from threads.
     arrivals: Line<Arrivals>,
+    /// Requests to pin, also from threads, and per project which one is awaited.
+    traces: Line<Traced>,
+    pinning: HashMap<String, String>,
     looked: Option<Instant>,
     open: Option<String>,
     /// The open project doesn't run any more. It stays open until another one is chosen.
@@ -170,9 +202,10 @@ struct Known {
 }
 
 impl<P: Projects> Following<P> {
-    fn new(source: P) -> Self {
+    fn new(source: P, keeper: Keeper) -> Self {
         Self {
             source,
+            keeper,
             docker_off: false,
             docker: Contact::default(),
             running: channel(),
@@ -180,6 +213,8 @@ impl<P: Projects> Following<P> {
             projects: Vec::new(),
             answers: channel(),
             arrivals: channel(),
+            traces: channel(),
+            pinning: HashMap::new(),
             looked: None,
             open: None,
             stopped: false,
@@ -207,7 +242,8 @@ impl<P: Projects> Following<P> {
             }
         }
         news |= self.look_at_requests();
-        if self.switched && self.requests().is_empty() && self.is_waiting() && self.jaeger.is_unheard() {
+        news |= self.look_at_pins(Duration::ZERO);
+        if self.switched && self.requests().is_empty() && self.is_fetching() && self.jaeger.is_unheard() {
             // The window says already that the project is opening.
             return false;
         }
@@ -219,11 +255,58 @@ impl<P: Projects> Following<P> {
     }
 
     fn open(&mut self, project: String) {
+        self.keeper.open(&project);
         self.open = Some(project);
         self.switched = true;
         self.stopped = false;
         self.problem = None;
         self.jaeger = Contact::default();
+    }
+
+    /// Pins this request of a project, or none.
+    fn pin(&mut self, project: &str, trace_id: Option<String>) {
+        // What was asked before it doesn't count any more.
+        self.pinning.remove(project);
+        let Some(trace_id) = trace_id else {
+            return self.keeper.unpin(project);
+        };
+        let mut projects = self.projects.iter().map(|known| &known.listed.project);
+        // It is gone in the meantime, and then nothing of it is on screen any more.
+        let Some(running) = projects.find(|running| running.name == project) else {
+            return;
+        };
+        if self.keeper.restore(project, &trace_id) {
+            return;
+        }
+        let look_up = self.source.trace(running, &trace_id);
+        self.pinning.insert(project.to_owned(), trace_id.clone());
+        let unreadable = Err("This request can’t be pinned: its trace can’t be read".to_owned());
+        let otherwise = (trace_id.clone(), unreadable);
+        ask(&self.traces.0, project, move || (trace_id, look_up()), otherwise);
+        self.look_at_pins(QUICK);
+    }
+
+    /// Pins the requests that Jaeger gave. Waits at most this long for them.
+    fn look_at_pins(&mut self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        let mut news = false;
+        while !self.pinning.is_empty()
+            && let Ok((name, (trace_id, trace))) = self
+                .traces
+                .1
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if self.pinning.get(&name) != Some(&trace_id) {
+                continue;
+            }
+            self.pinning.remove(&name);
+            let mut projects = self.projects.iter().map(|known| &known.listed.project);
+            if let Some(project) = projects.find(|project| project.name == name) {
+                self.keeper.pin(&project.site(), trace);
+                news = true;
+            }
+        }
+        news
     }
 
     /// Of the open project.
@@ -331,8 +414,12 @@ impl<P: Projects> Following<P> {
         }
     }
 
-    /// Whether Jaeger of the open project still has to answer.
+    /// Whether Jaeger of the open project still has to answer, or a request to pin isn't there yet.
     fn is_waiting(&self) -> bool {
+        !self.pinning.is_empty() || self.is_fetching()
+    }
+
+    fn is_fetching(&self) -> bool {
         let mut projects = self.projects.iter();
         projects.any(|known| known.fetching && Some(&known.listed.project.name) == self.open.as_ref())
     }
@@ -352,7 +439,7 @@ impl<P: Projects> Following<P> {
         }
         let until = Instant::now() + QUICK;
         let mut news = false;
-        while let Some((name, arrivals)) = if self.is_waiting() {
+        while let Some((name, arrivals)) = if self.is_fetching() {
             let left = until.saturating_duration_since(Instant::now());
             self.arrivals.1.recv_timeout(left).ok()
         } else {
@@ -415,7 +502,10 @@ impl<P: Projects> Following<P> {
     }
 
     fn snapshot(&self) -> Snapshot {
+        let pinned = self.open.as_ref().map(|open| self.keeper.of(open)).unwrap_or_default();
         Snapshot {
+            pinned: pinned.request,
+            pin_problem: pinned.problem,
             projects: self.projects.iter().map(|known| known.listed.clone()).collect(),
             open: self.open.clone(),
             requests: self.requests().to_vec(),

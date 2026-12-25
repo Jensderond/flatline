@@ -14,6 +14,10 @@ pub struct Snapshot {
     pub requests: Vec<Arc<Analysis>>,
     /// What is in the way of new requests. Those that are here already stay.
     pub problem: Option<Problem>,
+    /// The pinned request of the open project. It can be older than all `requests`.
+    pub pinned: Option<Arc<Analysis>>,
+    /// Why the pinned request can't be read, or couldn't be changed.
+    pub pin_problem: Option<String>,
 }
 
 /// A project in the menu.
@@ -33,11 +37,10 @@ impl Snapshot {
         listed.map(|listed| &listed.project)
     }
 
-    /// One of the requests.
+    /// One of the requests, or the pinned one.
     pub fn request(&self, trace_id: &str) -> Option<&Arc<Analysis>> {
-        self.requests
-            .iter()
-            .find(|analysis| analysis.request.trace_id == trace_id)
+        let mut all = self.requests.iter().chain(&self.pinned);
+        all.find(|analysis| analysis.request.trace_id == trace_id)
     }
 
     /// Whether these requests are the last ones that could be read, because nothing answers any more.

@@ -136,6 +136,9 @@ pub struct StatementRuns {
     pub slowest_ms: f64,
     /// Every run had exactly the same text, without placeholders.
     pub identical: bool,
+    /// In the whole request, so also the quick runs of a slow query.
+    pub all_runs: usize,
+    pub all_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

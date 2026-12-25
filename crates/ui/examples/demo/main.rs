@@ -15,17 +15,25 @@ mod states;
 
 use flatline_ui::{Snapshot, Source, Waker};
 
-/// Has its data at once, and never anything new.
-struct MadeUp(Option<Snapshot>);
+/// Has its data at once, and after that only news about pinning.
+struct MadeUp {
+    snapshot: Snapshot,
+    news: bool,
+}
 
 impl Source for MadeUp {
     fn start(&mut self, _: Waker) {}
 
     fn latest(&mut self) -> Option<Snapshot> {
-        self.0.take()
+        std::mem::take(&mut self.news).then(|| self.snapshot.clone())
     }
 
     fn open(&mut self, _: &str) {}
+
+    fn pin(&mut self, _: &str, trace_id: Option<&str>) {
+        self.snapshot.pinned = trace_id.and_then(|id| self.snapshot.request(id).cloned());
+        self.news = true;
+    }
 }
 
 fn main() {
@@ -35,5 +43,5 @@ fn main() {
             .unwrap_or_else(|| panic!("no such state. There are: {}", states::NAMES.join(", "))),
         Err(_) => data::snapshot(now as u64),
     };
-    flatline_ui::app(MadeUp(Some(snapshot))).run();
+    flatline_ui::app(MadeUp { snapshot, news: true }).run();
 }

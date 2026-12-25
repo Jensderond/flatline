@@ -1,8 +1,9 @@
 //! How long the request took, and which layers that time went to.
 
-use flatline_core::{Analysis, Layer, LayerTime, texts};
+use flatline_core::{Analysis, Framework, Layer, LayerTime, texts};
 use rune::{El, col, el, row, text};
 
+use crate::compare;
 use crate::controls::edge_right;
 use crate::names;
 use crate::state::State;
@@ -11,6 +12,7 @@ use crate::theme::*;
 pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let reds = state.reds();
     let coming_in = names::is_coming_in(analysis, state.window.now_ms.get());
+    let pinned = compare::beside(state).map(AsRef::as_ref);
     let (side, top) = layout.pick((18.0, 12.0), (20.0, 18.0));
     el().w(layout.left)
         .h(layout.band - 1.0)
@@ -20,9 +22,12 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                 .w(layout.left - 1.0 - 2.0 * side)
                 .justify_between()
                 .child(figure(analysis, layout, reds, coming_in))
-                .child(counts(analysis, layout)),
+                .child(counts(analysis, pinned, layout)),
         )
-        .child(layers(analysis, layout, reds, coming_in))
+        .child(match pinned {
+            Some(pinned) => pairs(state, analysis, pinned, layout),
+            None => layers(analysis, layout, reds, coming_in),
+        })
         .child(edge_right(HAIR))
 }
 
@@ -59,14 +64,17 @@ fn figure(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> 
         .children(so_far)
 }
 
-fn counts(analysis: &Analysis, layout: &Layout) -> El {
+fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El {
     let (height, size, line) = match layout.size {
         Size::Small => (56.0, 13.0, 15.0),
         Size::Medium | Size::Large => (66.0, 13.5, 17.0),
         Size::Huge => (78.0, 13.5, 19.0),
     };
     let totals = &analysis.totals;
-    let mut rows = vec![(totals.queries, "query", "queries"), (totals.spans, "span", "spans")];
+    let mut rows = vec![(totals.queries, "query", "queries")];
+    if pinned.is_none() {
+        rows.push((totals.spans, "span", "spans"));
+    }
     rows.extend(totals.templates.as_ref().map(|t| (t.renders, "template", "templates")));
     rows.extend(
         totals
@@ -74,16 +82,13 @@ fn counts(analysis: &Analysis, layout: &Layout) -> El {
             .as_ref()
             .map(|f| (f.lookups, "file lookup", "file lookups")),
     );
-    let numbers = rows.iter().map(|(n, ..)| {
-        text(texts::count(*n))
-            .font(figures(size, line, 700.0))
-            .color(color(INK))
-    });
-    let words = rows.iter().map(|(n, one, many)| {
-        text(if *n == 1 { *one } else { *many })
-            .font(ui(size, line, 400.0))
-            .color(color(SOFT))
-    });
+    let number = |words: String, ink: u32| text(words).font(figures(size, line, 700.0)).color(color(ink));
+    let word = |words: &'static str| text(words).font(ui(size, line, 400.0)).color(color(SOFT));
+    let before = pinned.map(|pinned| number(texts::time(pinned.totals.duration_ms), SECOND));
+    let numbers = rows.iter().map(|(n, ..)| number(texts::count(*n), INK));
+    let numbers: Vec<El> = before.into_iter().chain(numbers).collect();
+    let words = rows.iter().map(|(n, one, many)| word(if *n == 1 { one } else { many }));
+    let words: Vec<El> = pinned.map(|_| word("pinned")).into_iter().chain(words).collect();
     row()
         .key("counts")
         .min_h(height)
@@ -95,24 +100,38 @@ fn counts(analysis: &Analysis, layout: &Layout) -> El {
 
 /// A bar with a drip for every layer, as long as its share of the time.
 fn layers(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> El {
-    let (side, top, bottom) = match layout.size {
-        Size::Small => (18.0, 80.0, 8.0),
-        Size::Medium | Size::Large => (20.0, 102.0, 14.0),
-        Size::Huge => (20.0, 116.0, 14.0),
-    };
-    let room = layout.band - top - bottom - 4.0;
     let times = analysis.layers.iter().filter_map(|layer| layer.time);
     let most = times.map(|time| time.ms).fold(0.0, f64::max);
     let measured = analysis.layers.iter().all(|layer| layer.time.is_some());
     let layers = analysis.layers.iter().map(|row| {
-        let ms = row.time.map_or(0.0, |time| time.ms);
-        let long = if ms > 0.0 {
-            ((ms / most) as f32 * room).round().max(3.0)
-        } else {
-            0.0
-        };
+        let long = drip_length(row.time.map_or(0.0, |time| time.ms), most, layout);
         layer(row, long, measured, analysis, layout, reds, coming_in)
     });
+    bar(layers, layout, reds)
+}
+
+/// `most`: the time of the longest drip.
+fn drip_length(ms: f64, most: f64, layout: &Layout) -> f32 {
+    let (_, top, bottom) = room(layout);
+    let long = layout.band - top - bottom - 4.0;
+    if ms > 0.0 {
+        ((ms / most) as f32 * long).round().max(3.0)
+    } else {
+        0.0
+    }
+}
+
+/// Around the layers: at both sides, above and below.
+fn room(layout: &Layout) -> (f32, f32, f32) {
+    match layout.size {
+        Size::Small => (18.0, 80.0, 8.0),
+        Size::Medium | Size::Large => (20.0, 102.0, 14.0),
+        Size::Huge => (20.0, 116.0, 14.0),
+    }
+}
+
+fn bar(layers: impl Iterator<Item = El>, layout: &Layout, reds: Reds) -> El {
+    let (side, top, _) = room(layout);
     el().key("layers")
         .absolute(side, top)
         .w(layout.left - 1.0 - 2.0 * side)
@@ -122,6 +141,127 @@ fn layers(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> 
                 .fill(color(reds.bar)),
         )
         .child(row().w_full().pt(3.0).justify_between().children(layers))
+}
+
+/// Starts behind the bar, so that a short drip has a round end too.
+fn drip(x: f32, width: f32, long: f32, ink: u32) -> Option<El> {
+    let drip = el()
+        .absolute(x, -3.0)
+        .size(width, long + 3.0)
+        .corners([0.0, 0.0, 3.0, 3.0])
+        .fill(color(ink));
+    (long > 0.0).then_some(drip)
+}
+
+fn ms_or_none(ms: f64) -> String {
+    if ms > 0.0 { texts::time(ms) } else { "none".to_owned() }
+}
+
+/// Two drips for every layer, this request and the pinned one. Their length is time, on one scale for all.
+fn pairs(state: &State, now: &Analysis, pinned: &Analysis, layout: &Layout) -> El {
+    // A layer that one of the two didn't measure is part of its PHP time there, so it has to be in both.
+    let both = |i: usize| Some([now.layers[i].time?.ms, pinned.layers[i].time?.ms]);
+    let all = |analysis: &Analysis| -> f64 { analysis.layers.iter().filter_map(|row| row.time).map(|t| t.ms).sum() };
+    let shown: Vec<Option<[f64; 2]>> = (0..now.layers.len()).map(both).collect();
+    let complete = shown.iter().all(Option::is_some);
+    let other = |i: usize| now.layers[i].layer != Layer::Php;
+    let times = |i: usize| {
+        if complete || other(i) {
+            return shown[i];
+        }
+        let apart = (0..shown.len()).filter(|i| other(*i)).filter_map(|i| shown[i]);
+        let rest = [all(now), all(pinned)];
+        Some(apart.fold(rest, |rest, ms| [rest[0] - ms[0], rest[1] - ms[1]]))
+    };
+    let times: Vec<Option<[f64; 2]>> = (0..shown.len()).map(times).collect();
+    let most = times.iter().flatten().flatten().copied().fold(0.0, f64::max);
+    let laravel = state
+        .snapshot
+        .project()
+        .is_some_and(|project| project.site().framework == Framework::Laravel);
+    let look = Pair {
+        most,
+        complete,
+        reds: state.reds(),
+    };
+    let columns = now.layers.iter().zip(times).map(|(row, times)| {
+        let name = match row.layer {
+            Layer::Templates if layout.small() => ["Twig", "Blade"][usize::from(laravel)],
+            Layer::Php if complete && layout.left < 440.0 => "PHP",
+            layer => name_of(layer, complete, layout),
+        };
+        pair(row.layer, name, times, look, layout)
+    });
+    bar(columns, layout, look.reds)
+}
+
+/// What all pairs of drips have in common.
+#[derive(Clone, Copy)]
+struct Pair {
+    /// The time of the longest drip.
+    most: f64,
+    /// Whether both requests measured all layers.
+    complete: bool,
+    reds: Reds,
+}
+
+fn pair(layer: Layer, name: &'static str, times: Option<[f64; 2]>, look: Pair, layout: &Layout) -> El {
+    let (small, big) = match layout.size {
+        Size::Small => (ui(11.2, 14.0, 400.0), ui(12.0, 16.0, 700.0)),
+        Size::Medium => (ui(11.5, 15.0, 400.0), ui(12.5, 19.0, 700.0)),
+        _ => (ui(11.5, 15.0, 400.0), ui(13.5, 19.0, 700.0)),
+    };
+    let (width, second) = if layout.size < Size::Large {
+        (5.0, 7.0)
+    } else {
+        (6.0, 8.0)
+    };
+    let soft = |words: String, style| text(words).font(style).color(color(SOFT));
+    let column = col()
+        .key(name)
+        .pt(layout.pick(6.0, 7.0))
+        .pl(if layout.left < 440.0 { 17.0 } else { 20.0 });
+    let Some([now, pinned]) = times else {
+        let style = ui(11.0, 14.0, 400.0);
+        return column
+            .help(format!("{name}: not measured in both requests"))
+            .child(soft(name.to_owned(), style))
+            .child(soft("not".to_owned(), style))
+            .child(soft("measured".to_owned(), style));
+    };
+    column
+        .help(format!(
+            "{name}: {}, pinned {}.{} Each moment counts for one layer only.",
+            ms_or_none(now),
+            ms_or_none(pinned),
+            about(layer, look.complete)
+        ))
+        .children(drip(0.0, width, drip_length(now, look.most, layout), look.reds.bar))
+        .children(drip(second, width, drip_length(pinned, look.most, layout), SECOND_DIM))
+        .child(soft(name.to_owned(), small))
+        .child(text(ms_or_none(now)).font(big).color(color(INK)))
+        .child(soft(ms_or_none(pinned), small.features("'tnum' 1")))
+}
+
+/// `measured`: whether all layers are.
+fn name_of(layer: Layer, measured: bool, layout: &Layout) -> &'static str {
+    match layer {
+        Layer::Database => "Database",
+        Layer::Templates => "Templates",
+        Layer::Files => "Files",
+        Layer::Http => "HTTP",
+        Layer::Php if !measured => layout.pick("Rest", "The rest"),
+        Layer::Php if layout.left < 400.0 => "PHP",
+        Layer::Php => "PHP/other",
+    }
+}
+
+fn about(layer: Layer, measured: bool) -> &'static str {
+    match layer {
+        Layer::Php if measured => " PHP code outside the other four.",
+        Layer::Php => " Everything else, templates and files included.",
+        _ => "",
+    }
 }
 
 /// `long`: the drip. `measured`: whether all layers are.
@@ -134,15 +274,7 @@ fn layer(
     reds: Reds,
     coming_in: bool,
 ) -> El {
-    let name = match row.layer {
-        Layer::Database => "Database",
-        Layer::Templates => "Templates",
-        Layer::Files => "Files",
-        Layer::Http => "HTTP",
-        Layer::Php if !measured => layout.pick("Rest", "The rest"),
-        Layer::Php if layout.left < 400.0 => "PHP",
-        Layer::Php => "PHP/other",
-    };
+    let name = name_of(row.layer, measured, layout);
     let (indent, top, width) = layout.pick((11.0, 6.0, 5.0), (13.0, 7.0, 6.0));
     let small = layout.pick(ui(12.0, 14.0, 400.0), ui(13.0, 15.0, 400.0));
     let big = match layout.size {
@@ -170,27 +302,12 @@ fn layer(
         _ if time.ms > 0.0 && time.ms < analysis.totals.duration_ms * 0.01 => "<1%".to_owned(),
         percent => format!("{percent}%"),
     };
-    let ms = if time.ms > 0.0 {
-        texts::time(time.ms)
-    } else {
-        "none".to_owned()
-    };
-    let what = match row.layer {
-        Layer::Php if measured => " PHP code outside the other four.",
-        Layer::Php => " Everything else, templates and files included.",
-        _ => "",
-    };
-    // Starts behind the bar, so that a short drip has a round end too.
-    let drip = el()
-        .absolute(0.0, -3.0)
-        .size(width, long + 3.0)
-        .corners([0.0, 0.0, 3.0, 3.0])
-        .fill(color(reds.bar));
+    let (ms, what) = (ms_or_none(time.ms), about(row.layer, measured));
     column
         .help(format!(
             "{name}: {ms}, {share} of the request.{what} Each moment counts for one layer only."
         ))
-        .children((long > 0.0).then_some(drip))
+        .children(drip(0.0, width, long, reds.bar))
         .child(soft(name, small))
         .child(text(share).font(big).color(color(INK)))
         .child(soft(&ms, small.features("'tnum' 1")))
