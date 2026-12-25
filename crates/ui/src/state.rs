@@ -53,6 +53,8 @@ pub struct State {
     pub(crate) request: Option<String>,
     /// The ID of the selected finding.
     pub(crate) finding: Option<String>,
+    /// It was selected by hand, and not because it is the first.
+    pub(crate) picked: bool,
     pub(crate) follow: Follow,
     pub(crate) tab: Tab,
     #[expect(dead_code, reason = "the trace isn't built yet")]
@@ -80,6 +82,7 @@ impl State {
             snapshot: Snapshot::default(),
             request: None,
             finding: None,
+            picked: false,
             follow: Follow::default(),
             tab: Tab::Findings,
             trace: Trace::default(),
@@ -135,6 +138,7 @@ impl State {
         }
         self.request = Some(trace_id.to_owned());
         self.finding = self.first_finding();
+        self.picked = false;
         self.pointer = None;
         self.peek = None;
         self.follow.selected(&self.snapshot, trace_id);
@@ -145,6 +149,7 @@ impl State {
     pub(crate) fn select_finding(&mut self, id: &str) {
         self.pane = Pane::Main;
         self.finding = Some(id.to_owned());
+        self.picked = true;
         self.peek = None;
     }
 
@@ -175,6 +180,7 @@ impl State {
     pub(crate) fn leave_project(&mut self) {
         self.request = None;
         self.finding = None;
+        self.picked = false;
         self.pointer = None;
         self.peek = None;
         self.filter = TextEdit::new("");

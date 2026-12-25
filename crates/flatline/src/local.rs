@@ -1,6 +1,7 @@
 //! The projects on this Mac: Docker says which run, and each has its own Jaeger.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flatline_core::{Analysis, Docker, DockerError, Feed, Jaeger, JaegerError, Project};
@@ -14,7 +15,7 @@ const PERIOD: Duration = Duration::from_secs(3600);
 pub struct Local {
     docker: Docker,
     /// What was seen already, per project.
-    feeds: HashMap<String, Feed>,
+    feeds: HashMap<String, Arc<Mutex<Feed>>>,
 }
 
 impl Projects for Local {
@@ -25,17 +26,16 @@ impl Projects for Local {
         Ok(projects)
     }
 
-    fn arrivals(&mut self, project: &Project) -> Result<Vec<Analysis>, JaegerError> {
-        // Without a Jaeger there is nothing to answer; the project says so itself.
-        let Some(jaeger) = Jaeger::of(project) else {
-            return Ok(Vec::new());
-        };
-        let feed = self.feeds.entry(project.name.clone()).or_default();
-        let arrivals = feed.poll(&jaeger)?;
-        let analyses = arrivals
-            .iter()
-            .map(|arrival| Analysis::new(&arrival.trace, &project.site()));
-        Ok(analyses.collect())
+    fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Result<Vec<Analysis>, JaegerError> + Send> {
+        let (jaeger, site) = (Jaeger::of(project), project.site());
+        let feed = self.feeds.entry(project.name.clone()).or_default().clone();
+        Box::new(move || {
+            // Without a Jaeger there is nothing to answer; the project says so itself.
+            let Some(jaeger) = jaeger else { return Ok(Vec::new()) };
+            let arrivals = feed.lock().unwrap_or_else(PoisonError::into_inner).poll(&jaeger)?;
+            let analyses = arrivals.iter().map(|arrival| Analysis::new(&arrival.trace, &site));
+            Ok(analyses.collect())
+        })
     }
 
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {

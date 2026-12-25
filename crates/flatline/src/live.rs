@@ -19,14 +19,21 @@ const PAUSE_OTHERS: Duration = Duration::from_secs(5);
 const WAIT_FOR_OTHERS: Duration = Duration::from_secs(2);
 /// Without an answer for this long, Docker or Jaeger is silent. A single missed answer is no news.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// Most answers of Jaeger are there within this time. After it, what the window asks for goes first.
+const QUICK: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 100 });
 /// Per project, as many as Jaeger keeps.
 const MOST_REQUESTS: usize = 100;
+
+type Arrivals = Result<Vec<Analysis>, JaegerError>;
+/// Those of the project with this name.
+type Fetched = (String, Arrivals);
 
 /// What is asked about the projects on this Mac.
 pub trait Projects {
     fn running(&mut self) -> Result<Vec<Project>, DockerError>;
     /// Requests that are new, or that have grown, since the last time.
-    fn arrivals(&mut self, project: &Project) -> Result<Vec<Analysis>, JaegerError>;
+    /// Runs on a thread of its own as well, so that a project can be left while its Jaeger hangs.
+    fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Arrivals + Send>;
     /// Looks up when the newest request started, if there is one after `known`. Both in milliseconds since 1970.
     /// It runs on a thread of its own, so that a Jaeger that hangs doesn't hold up the open project.
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send>;
@@ -71,7 +78,8 @@ fn follow(mut following: Following<impl Projects>, asked: &Receiver<String>, tel
         if following.look() {
             tell(following.snapshot());
         }
-        match asked.recv_timeout(PAUSE) {
+        let pause = if following.is_waiting() { QUICK / 2 } else { PAUSE };
+        match asked.recv_timeout(pause) {
             Ok(project) => {
                 following.open(asked.try_iter().last().unwrap_or(project));
                 // What is known already can be shown before Jaeger answers.
@@ -100,6 +108,11 @@ impl Contact {
         }
     }
 
+    /// Nothing was asked yet, or the first answer isn't there.
+    fn is_unheard(&self) -> bool {
+        self.answered.is_none() && !self.failing
+    }
+
     fn is_silent(&self) -> bool {
         self.failing && self.answered.is_none_or(|answered| answered.elapsed() >= PATIENCE)
     }
@@ -112,6 +125,9 @@ struct Following<P> {
     projects: Vec<Known>,
     /// The newest request per project, from the threads that looked it up.
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// New requests per project, also from threads.
+    arrivals: (Sender<Fetched>, Receiver<Fetched>),
+    looked: Option<Instant>,
     open: Option<String>,
     /// The open project doesn't run any more. It stays open until another one is chosen.
     stopped: bool,
@@ -133,6 +149,8 @@ struct Known {
     asked: Option<Instant>,
     /// The answer isn't there yet.
     waiting: bool,
+    /// The same for its new requests.
+    fetching: bool,
 }
 
 impl<P: Projects> Following<P> {
@@ -143,6 +161,8 @@ impl<P: Projects> Following<P> {
             docker: Contact::default(),
             projects: Vec::new(),
             answers: channel(),
+            arrivals: channel(),
+            looked: None,
             open: None,
             stopped: false,
             jaeger: Contact::default(),
@@ -154,8 +174,13 @@ impl<P: Projects> Following<P> {
 
     /// Looks for something new. True when there is.
     fn look(&mut self) -> bool {
-        let mut news = self.look_at_projects();
-        news |= self.look_at_others();
+        let mut news = false;
+        // While an answer is awaited this runs more often than Docker has to be asked.
+        if !self.is_waiting() || self.looked.is_none_or(|looked| looked.elapsed() >= PAUSE) {
+            self.looked = Some(Instant::now());
+            news |= self.look_at_projects();
+            news |= self.look_at_others();
+        }
         if self.open.is_none() {
             let rank = |known: &&Known| (known.listed.newest_ms, known.listed.project.problem().is_none());
             let newest = self.projects.iter().max_by_key(rank);
@@ -164,6 +189,10 @@ impl<P: Projects> Following<P> {
             }
         }
         news |= self.look_at_requests();
+        if self.switched && self.requests().is_empty() && self.is_waiting() && self.jaeger.is_unheard() {
+            // The window says already that the project is opening.
+            return false;
+        }
         news |= std::mem::take(&mut self.switched);
         let problem = self.find_problem();
         news |= self.problem != problem;
@@ -214,6 +243,7 @@ impl<P: Projects> Following<P> {
             self.projects.push(Known {
                 asked: known.as_ref().and_then(|known| known.asked),
                 waiting: known.as_ref().is_some_and(|known| known.waiting),
+                fetching: known.as_ref().is_some_and(|known| known.fetching),
                 listed: Listed {
                     newest_ms: known.and_then(|known| known.listed.newest_ms),
                     project,
@@ -277,26 +307,55 @@ impl<P: Projects> Following<P> {
         }
     }
 
+    /// Whether Jaeger of the open project still has to answer.
+    fn is_waiting(&self) -> bool {
+        let mut projects = self.projects.iter();
+        projects.any(|known| known.fetching && Some(&known.listed.project.name) == self.open.as_ref())
+    }
+
     fn look_at_requests(&mut self) -> bool {
-        if self.stopped {
-            return false;
+        let mut projects = self.projects.iter_mut();
+        let open = projects.find(|known| Some(&known.listed.project.name) == self.open.as_ref());
+        if let Some(known) = open.filter(|_| !self.stopped) {
+            if known.listed.project.jaeger.is_none() {
+                // Once it runs again, its first answer counts.
+                self.jaeger = Contact::default();
+            } else if !known.fetching {
+                known.fetching = true;
+                let look_up = self.source.arrivals(&known.listed.project);
+                let (name, arrivals) = (known.listed.project.name.clone(), self.arrivals.0.clone());
+                thread::spawn(move || arrivals.send((name, look_up())).ok());
+            }
         }
-        let mut projects = self.projects.iter_mut().map(|known| &mut known.listed);
-        let Some(listed) = projects.find(|listed| Some(&listed.project.name) == self.open.as_ref()) else {
+        let until = Instant::now() + QUICK;
+        let mut news = false;
+        while let Some((name, arrivals)) = if self.is_waiting() {
+            let left = until.saturating_duration_since(Instant::now());
+            self.arrivals.1.recv_timeout(left).ok()
+        } else {
+            self.arrivals.1.try_recv().ok()
+        } {
+            news |= self.receive(&name, arrivals);
+        }
+        news
+    }
+
+    /// Also of a project that was left in the meantime: its requests are told only once.
+    fn receive(&mut self, name: &str, arrivals: Arrivals) -> bool {
+        let is_open = self.open.as_deref() == Some(name);
+        let mut projects = self.projects.iter_mut();
+        let Some(known) = projects.find(|known| known.listed.project.name == name) else {
             return false;
         };
-        if listed.project.jaeger.is_none() {
-            // Once it runs again, its first answer counts.
-            self.jaeger = Contact::default();
-            return false;
+        known.fetching = false;
+        if is_open && !self.stopped {
+            self.jaeger.heard(arrivals.is_ok());
         }
-        let arrivals = self.source.arrivals(&listed.project);
-        self.jaeger.heard(arrivals.is_ok());
         let arrivals = arrivals.unwrap_or_default();
         if arrivals.is_empty() {
             return false;
         }
-        let requests = self.requests.entry(listed.project.name.clone()).or_default();
+        let requests = self.requests.entry(name.to_owned()).or_default();
         for analysis in arrivals {
             // A trace that was still coming in arrives again.
             requests.retain(|known| known.request.trace_id != analysis.request.trace_id);
@@ -304,7 +363,7 @@ impl<P: Projects> Following<P> {
         }
         requests.sort_by_key(|analysis| std::cmp::Reverse(analysis.request.started_at_ms));
         requests.truncate(MOST_REQUESTS);
-        listed.newest_ms = requests.first().map(|analysis| analysis.request.started_at_ms);
+        known.listed.newest_ms = requests.first().map(|analysis| analysis.request.started_at_ms);
         true
     }
 
@@ -323,6 +382,8 @@ impl<P: Projects> Following<P> {
         };
         match project.problem() {
             _ if self.stopped => self.docker_problem().or(Some(Problem::ProjectStopped)),
+            // Until its first answer nothing is known, so what was the matter still is.
+            None | Some(Problem::TracingOff) if self.jaeger.is_unheard() => self.problem,
             // With tracing off, the requests of before can still be read.
             None | Some(Problem::TracingOff) if self.jaeger.is_silent() => Some(Problem::JaegerSilent),
             None if self.requests().is_empty() => Some(Problem::NoRequests),

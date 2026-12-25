@@ -27,8 +27,8 @@ enum Use {
 }
 
 impl Use {
-    /// `on`: no older request was selected. `compared`: there is something to compare with. `picked`: another finding
-    /// than the first is selected. `scrolled`: its detail isn't at the top.
+    /// `on`: no older request was selected. `compared`: there is something to compare with. `picked`: the finding
+    /// was selected by hand. `scrolled`: its detail isn't at the top.
     fn of(on: bool, tab: Tab, compared: bool, picked: bool, scrolled: bool) -> Self {
         let reading = match tab {
             Tab::Findings => picked || scrolled,
@@ -43,12 +43,10 @@ impl Use {
     }
 
     fn now(state: &State) -> Self {
-        let first = state.first_finding();
-        let picked = first.is_some() && state.finding != first;
-        let scrolled = first.is_some() && state.window.scrolled.get();
+        let scrolled = state.finding().is_some() && state.window.scrolled.get();
         // The pinned request isn't here yet; until then the tab can't be opened.
         let compared = true;
-        Self::of(state.follow.on, state.tab, compared, picked, scrolled)
+        Self::of(state.follow.on, state.tab, compared, state.picked, scrolled)
     }
 
     /// Whether a new request takes the place of the one on screen.
@@ -219,6 +217,7 @@ fn receive(state: &mut State, snapshot: Snapshot, tx: &mut Tx) {
     }
     if state.finding().is_none() {
         state.finding = state.first_finding();
+        state.picked = false;
     }
 }
 

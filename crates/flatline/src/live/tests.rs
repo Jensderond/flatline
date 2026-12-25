@@ -36,12 +36,21 @@ impl Projects for Rc<RefCell<Mac>> {
         }
     }
 
-    fn arrivals(&mut self, project: &Project) -> Result<Vec<Analysis>, JaegerError> {
+    fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Arrivals + Send> {
         let mut mac = self.borrow_mut();
-        if mac.silent.contains(&project.name.as_str()) {
-            return Err(JaegerError::Unreachable("refused".into()));
-        }
-        Ok(mac.jaeger.remove(&project.name).unwrap_or_default())
+        let name = project.name.as_str();
+        let hangs = mac.hanging.contains(&name);
+        let answer = if mac.silent.contains(&name) {
+            Err(JaegerError::Unreachable("refused".into()))
+        } else {
+            Ok(mac.jaeger.remove(name).unwrap_or_default())
+        };
+        Box::new(move || {
+            if hangs {
+                thread::sleep(Duration::from_secs(60));
+            }
+            answer
+        })
     }
 
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
@@ -410,4 +419,49 @@ fn of_several_projects_asked_for_the_last_one_opens() {
         told.borrow_mut().push(snapshot.open.unwrap())
     });
     assert_eq!(told.into_inner(), ["shop", "blog"]);
+}
+
+#[test]
+fn a_project_whose_jaeger_hangs_can_be_left_at_once() {
+    let (mac, mut following) = start();
+    mac.borrow_mut().hanging.push("shop");
+    mac.borrow_mut().newest.remove("blog");
+    following.look();
+    following.open("shop".into());
+    assert!(!following.look(), "it is still opening, and not without requests");
+    let (open, asked) = channel();
+    let told = RefCell::new(Vec::new());
+    let begin = Instant::now();
+    open.send("blog".to_owned()).unwrap();
+    drop(open);
+    follow(following, &asked, |snapshot| {
+        told.borrow_mut().push((
+            snapshot.open.clone().unwrap(),
+            snapshot.requests.len(),
+            snapshot.problem,
+        ));
+    });
+    assert_eq!(told.into_inner(), [("blog".to_owned(), 1, None)]);
+    assert!(begin.elapsed() < 3 * QUICK, "{:?}", begin.elapsed());
+}
+
+#[test]
+fn a_project_that_restarts_with_a_hanging_jaeger_stays_old() {
+    let (mac, mut following) = start();
+    following.look();
+    let shop = mac.borrow_mut().projects.remove(1);
+    following.look();
+    mac.borrow_mut().projects.insert(1, shop);
+    mac.borrow_mut().hanging.push("shop");
+    following.look();
+    assert!(following.snapshot().is_old());
+
+    // Another project doesn't wait for that answer.
+    following.open("blog".into());
+    following.look();
+    let begin = Instant::now();
+    for _ in 0..3 {
+        following.look();
+    }
+    assert!(begin.elapsed() < QUICK);
 }

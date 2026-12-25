@@ -41,11 +41,30 @@ fn reading_a_picked_finding_is_only_ended_by_the_same_page() {
     assert_eq!(window.app.state.finding().unwrap().id, picked);
     assert!(window.shows("Live"));
 
-    // Back on the first finding nobody is reading any more.
+    // The first finding is picked as well when it is reached with the keys.
     window.press(Key::Up);
     window.press(Key::Up);
+    assert_eq!(window.kind(), Kind::NPlusOne);
     window.arrives(other_page(5));
-    assert_eq!(window.path(), "/about");
+    assert_eq!(window.path(), "/exhibitions");
+    window.click("newest");
+    window.arrives(same_page(9));
+    assert_eq!(window.path(), "/exhibitions", "the button ends reading");
+}
+
+#[test]
+fn a_click_on_the_first_finding_picks_it() {
+    let mut window = Window::open(LARGE);
+    window.arrives(other_page(1));
+    window.arrives(same_page(2));
+    assert_eq!(window.path(), "/exhibitions", "selected by itself it isn't picked");
+    window.click(&window.id_of(Kind::NPlusOne));
+    window.arrives(other_page(4));
+    assert_eq!(window.path(), "/exhibitions");
+    assert!(window.shows("1 newer request"));
+    window.arrives(same_page(6));
+    window.arrives(other_page(8));
+    assert_eq!(window.path(), "/exhibitions", "also after the same page came again");
 }
 
 #[test]
@@ -124,7 +143,8 @@ fn the_button_and_its_key_go_back_to_following() {
         // The arrow keys are for the findings, not for the requests.
         window.press(Key::Down);
         assert_eq!(window.on_screen(), window.trace_id(0));
-        window.press(Key::Up);
+        window.click(&window.trace_id(1));
+        window.click("newest");
         window.arrives(other_page(1));
         assert_eq!(window.path(), "/about");
         window.press(Key::Text("n".into()));
