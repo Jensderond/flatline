@@ -13,6 +13,8 @@ mod states;
 mod following;
 #[path = "window/in_the_way.rs"]
 mod in_the_way;
+#[path = "window/trace.rs"]
+mod trace;
 
 use std::cell::RefCell;
 use std::rc::Rc;

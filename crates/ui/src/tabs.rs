@@ -1,6 +1,6 @@
 //! What is under the heartbeat: the findings, the trace or the comparison.
 
-use flatline_core::{Analysis, Range, texts};
+use flatline_core::{Analysis, Finding, Range, texts};
 use rune::{El, row, spacer};
 
 use crate::controls::{Choice, choices, edge_below};
@@ -37,13 +37,13 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
             "tabs",
             [
                 choice(Tab::Findings, "Findings", true, |state| open(state, Tab::Findings)),
-                choice(Tab::Trace, "Trace", trace::READY, |state| open(state, Tab::Trace)),
+                choice(Tab::Trace, "Trace", true, trace::open),
                 choice(Tab::Compare, "Compare", compare::READY, |state| {
                     open(state, Tab::Compare)
                 }),
             ],
         ))
-        .children(compare::back_button(state))
+        .children(trace::back_button(state).or_else(|| compare::back_button(state)))
         .child(spacer())
         .children(measuring.into_iter().flatten())
         .children(compare::unpin_button(state))
@@ -65,6 +65,15 @@ pub(crate) fn pane(state: &State, analysis: &Analysis, layout: &Layout) -> El {
             .child(findings::view(state, analysis, layout))
             .child(detail::view(state, analysis, finding, layout)),
         (Tab::Findings, None) => pane.child(states::without_findings(analysis, layout)),
+    }
+}
+
+/// The finding that has its name above the heartbeat.
+pub(crate) fn finding(state: &State) -> Option<&Finding> {
+    match state.tab {
+        Tab::Findings => state.finding(),
+        Tab::Trace => trace::finding(state),
+        Tab::Compare => None,
     }
 }
 

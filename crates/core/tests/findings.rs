@@ -1469,3 +1469,52 @@ fn schema_lookups_outside_craft_promise_no_cache() {
     assert!(play(flatline_core::Framework::Craft).contains("cache"));
     assert!(!play(flatline_core::Framework::Laravel).contains("cache"));
 }
+
+#[test]
+fn a_span_keeps_its_own_values() {
+    let analysis = request(|r| {
+        for id in [7, 7, 8] {
+            r.query(&format!("select * from `posts` where `id` = {id}"), 1.0);
+        }
+        r.http("https://prices.test/all?page=1", 5.0, Some(200));
+        r.http("https://prices.test/all?page=2", 5.0, Some(200));
+    })
+    .analyze();
+    let tree = &analysis.tree;
+    let own: Vec<_> = tree
+        .fold(&tree.tops())
+        .iter()
+        .flat_map(|row| row.spans.clone())
+        .collect();
+    let own: Vec<_> = own
+        .iter()
+        .map(|span| tree.spans[*span as usize].detail.as_deref())
+        .collect();
+    let other = Some("select * from `posts` where `id` = 8");
+    assert_eq!(own, [None, None, other, None, Some("https://prices.test/all?page=2")]);
+}
+
+#[test]
+fn rows_say_the_same_as_the_finding_about_them() {
+    let analysis = request(|r| {
+        for i in 0..12 {
+            r.prepared(AUTHOR, 0.3, 1.0, 0.4);
+            // PHP works between executing and fetching.
+            let fetch = r.spans().len() - 2;
+            r.php(2.0);
+            r.edit(fetch)["endTimeUnixNano"] = json!(common::nanoseconds(r.now()));
+            r.edit(fetch)["startTimeUnixNano"] = json!(common::nanoseconds(r.now() - 0.2));
+            r.php(f64::from(i % 2));
+        }
+    })
+    .analyze();
+    let row = &analysis.tree.fold(&analysis.tree.tops())[0];
+    let finding = only(&analysis);
+    assert_eq!((finding.kind, finding.count), (Kind::NPlusOne, row.count));
+    assert!(
+        close(finding.cost_ms, row.ms) && close(row.ms, 18.0),
+        "{} {}",
+        finding.cost_ms,
+        row.ms
+    );
+}

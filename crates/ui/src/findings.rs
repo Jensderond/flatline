@@ -93,6 +93,10 @@ fn pressable(shape: El, finding: &Finding, look: Look) -> El {
             tx.instant();
             state.select_finding(&id);
         })
+        .on_double_press(|state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            crate::trace::open(state);
+        })
         .on_hover_change(move |state: &mut State, inside, tx: &mut Tx| {
             tx.instant();
             if inside {

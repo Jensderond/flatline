@@ -38,6 +38,8 @@ pub const SOFT_ON: u32 = 0xd6a5a2;
 pub const EDGE: u32 = 0x5c2128;
 pub const DISABLED: u32 = 0x7b5553;
 pub const TIP: u32 = 0x3a141b;
+/// Small icons before a name.
+pub const ICON: u32 = 0x8f5f5d;
 /// The line and bars that aren't in focus.
 pub const DIM: u32 = 0x8c2430;
 /// The track of a share on a selected row.

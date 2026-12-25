@@ -29,5 +29,9 @@ rune = { workspace = true, features = [
 [dev-dependencies]
 serde_json.workspace = true
 
+[[bench]]
+name = "trace"
+harness = false
+
 [lints]
 workspace = true

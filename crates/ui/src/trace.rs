@@ -1,47 +1,293 @@
-//! The nested timeline of the request, and the way to it in Jaeger. Not built yet: these are its places in the window.
+//! The nested timeline of the request, under the same time axis as the heartbeat, and the way to it in Jaeger.
 
-use flatline_core::{Analysis, Range};
-use rune::{El, Key, Tx, el};
+mod rows;
+mod view;
 
-use crate::controls::{Look, icons, later};
-use crate::state::State;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use flatline_core::{Analysis, Finding, Kind, Range, texts};
+use rune::{El, Key, Tx};
+
+use crate::controls::{Look, button, disabled, icons};
+use crate::state::{Pane, State};
+use crate::tabs::Tab;
 use crate::theme::Layout;
 
-/// Whether its tab can be opened.
-pub(crate) const READY: bool = false;
+use rows::{REQUEST, Rows, What};
+pub(crate) use view::{inspector_height, view};
 
-/// What is selected and unfolded in it.
+/// What is selected and unfolded in it. Starts anew for another request.
 #[derive(Default)]
-pub(crate) struct Trace {}
-
-/// Under the tabs.
-pub(crate) fn view(_: &State, _: &Analysis, _: &Layout) -> El {
-    el()
+pub(crate) struct Trace {
+    /// The ID of the finding that it was opened from. Its rows are marked.
+    finding: Option<String>,
+    /// The key of the selected row, or `None` for the row to start on.
+    row: Option<u64>,
+    /// The key of the row that a click selected: that one doesn't have to be brought into sight.
+    clicked: Option<u64>,
+    /// What was folded and unfolded by hand, by the key of the row.
+    open: HashMap<u64, bool>,
+    /// The key of the row under the pointer.
+    over: Option<u64>,
+    /// The key of the row whose SQL was copied.
+    copied: Option<u64>,
+    /// Goes up when other rows have to be made.
+    version: u64,
+    made: RefCell<Option<Made>>,
 }
+
+/// The rows, kept until something changes them.
+struct Made {
+    analysis: Arc<Analysis>,
+    version: u64,
+    rows: Rc<Rows>,
+}
+
+impl Trace {
+    fn fold(&mut self, key: u64, open: bool) {
+        self.open.insert(key, open);
+        self.version += 1;
+    }
+}
+
+impl State {
+    fn rows(&self) -> Option<Rc<Rows>> {
+        let analysis = self.analysis()?;
+        let trace = &self.trace;
+        let mut made = trace.made.borrow_mut();
+        if let Some(made) = &*made
+            && Arc::ptr_eq(&made.analysis, analysis)
+            && made.version == trace.version
+        {
+            return Some(made.rows.clone());
+        }
+        let rows = Rc::new(Rows::new(analysis, finding(self), &trace.open));
+        *made = Some(Made {
+            analysis: analysis.clone(),
+            version: trace.version,
+            rows: rows.clone(),
+        });
+        Some(rows)
+    }
+
+    /// Where the selected row is. When a new load of the page doesn't have it: the first one of the finding.
+    fn row(&self, rows: &Rows) -> usize {
+        let selected = self.trace.row.and_then(|key| rows.position(key));
+        let first = || rows.first_marked(finding(self)?.kind);
+        selected.or_else(first).unwrap_or(0)
+    }
+}
+
+/// The finding that is marked in the trace.
+pub(crate) fn finding(state: &State) -> Option<&Finding> {
+    let id = state.trace.finding.as_ref()?;
+    state.analysis()?.findings.iter().find(|finding| finding.id == *id)
+}
+
+/// Its tab was chosen. From a finding that shows where in the request it happens.
+pub(crate) fn open(state: &mut State) {
+    if state.tab == Tab::Findings {
+        state.trace.finding = state.finding().map(|finding| finding.id.clone());
+        // What was folded by hand can hide it.
+        state.trace.open.retain(|_, open| *open);
+        state.trace.row = None;
+        state.trace.clicked = None;
+        state.trace.version += 1;
+    }
+    state.trace.over = None;
+    state.tab = Tab::Trace;
+    state.go_to_main();
+}
+
+/// To the finding that it was opened from.
+fn back(state: &mut State, tx: &mut Tx) {
+    if let Some(id) = finding(state).map(|finding| finding.id.clone()) {
+        tx.scroll_into_view_in("findings", id.clone());
+        state.select_finding(&id);
+    }
+    state.trace.finding = None;
+    state.trace.version += 1;
+    state.tab = Tab::Findings;
+    state.pointer = None;
+}
+
+/// For another request, which has nothing to do with what was selected.
+pub(crate) fn reset(state: &mut State, tx: &mut Tx) {
+    state.trace = Trace::default();
+    tx.scroll_to_instant("trace", 0.0, 0.0);
+}
+
+/// Selects what ran at this moment.
+pub(crate) fn select_at(state: &mut State, ms: f64) {
+    let Some((rows, analysis)) = state.rows().zip(state.analysis()) else {
+        return;
+    };
+    let at = rows.at(&analysis.tree, ms);
+    state.trace.row = Some(rows.lines[at].key);
+    state.trace.clicked = None;
+    state.pane = Pane::Main;
+}
+
+// ------------------------------------------------------------ in the heartbeat
 
 /// What is marked in the heartbeat while this tab is open.
-pub(crate) fn marked(_: &State, _: &Analysis) -> Vec<Range> {
-    Vec::new()
+pub(crate) fn marked(state: &State, analysis: &Analysis) -> Vec<Range> {
+    let Some(rows) = state.rows() else { return Vec::new() };
+    ranges(state, analysis, &rows, state.row(&rows))
 }
 
+/// The part of the request that is under the pointer in the rows.
+pub(crate) fn peek(state: &State, analysis: &Analysis) -> Vec<Range> {
+    let over = || {
+        let rows = state.rows()?;
+        let at = rows.position(state.trace.over?)?;
+        let is_new = at != 0 && at != state.row(&rows);
+        is_new.then(|| ranges(state, analysis, &rows, at))
+    };
+    over().unwrap_or_default()
+}
+
+fn ranges(state: &State, analysis: &Analysis, rows: &Rows, at: usize) -> Vec<Range> {
+    let line = &rows.lines[at];
+    match line.what {
+        _ if line.marked || line.what == What::Request => {
+            let finding = finding(state);
+            finding.map(|finding| finding.ranges.clone()).unwrap_or_default()
+        }
+        What::NothingMeasured => vec![Range {
+            start_ms: line.from_ms,
+            end_ms: line.to_ms,
+        }],
+        _ => analysis.tree.stretches(&line.spans),
+    }
+}
+
+/// What stands above the marked part of the heartbeat, when that isn't the name of a finding.
+pub(crate) fn label(state: &State) -> Option<String> {
+    let rows = state.rows()?;
+    let line = &rows.lines[state.row(&rows)];
+    let is_named = finding(state).is_some_and(|finding| finding.kind != Kind::Error);
+    (!is_named && line.key != REQUEST).then(|| stretch(line))
+}
+
+/// `706 ms to 1.65 s`.
+fn stretch(line: &rows::Line) -> String {
+    format!("{} to {}", texts::time(line.from_ms), texts::time(line.to_ms))
+}
+
+// ------------------------------------------------------------ keys and buttons
+
 /// Called for every key, whichever tab is open. True when it did something with it.
-pub(crate) fn key(_: &mut State, _: &Key, _: &mut Tx) -> bool {
-    false
+pub(crate) fn key(state: &mut State, key: &Key, tx: &mut Tx) -> bool {
+    if state.pane != Pane::Main || state.analysis().is_none() {
+        return false;
+    }
+    match (state.tab, key) {
+        (Tab::Findings, Key::Enter) if state.finding().is_some() => open(state),
+        (Tab::Trace, Key::Escape) if state.trace.finding.is_some() => back(state, tx),
+        (Tab::Trace, Key::Text(text)) if text == "e" => toggle_text(state, tx),
+        (Tab::Trace, Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter) => return key_in_rows(state, key),
+        _ => return false,
+    }
+    true
+}
+
+/// Shows all that is known about the selected row, or one line of it.
+fn toggle_text(state: &mut State, tx: &mut Tx) {
+    state.whole_sql = !state.whole_sql;
+    // That takes room from the rows.
+    if let Some(rows) = state.rows() {
+        let selected = &rows.lines[state.row(&rows)];
+        tx.scroll_into_view_in("trace", view::element_key(selected.key));
+    }
+}
+
+fn key_in_rows(state: &mut State, key: &Key) -> bool {
+    let Some(rows) = state.rows() else { return false };
+    let at = state.row(&rows);
+    let line = &rows.lines[at];
+    let mut next = at;
+    // The request itself can't be folded.
+    let open = if line.what == What::Request {
+        Some(true)
+    } else {
+        line.open
+    };
+    match (key, open) {
+        (Key::Up, _) => next = at.saturating_sub(1),
+        (Key::Down, _) | (Key::Right, Some(true)) => next = (at + 1).min(rows.lines.len() - 1),
+        (Key::Right, Some(false)) => state.trace.fold(line.key, true),
+        (Key::Left | Key::Enter, _) if line.what == What::Request => return *key == Key::Enter,
+        (Key::Left, Some(true)) => state.trace.fold(line.key, false),
+        (Key::Left, _) => {
+            let around = rows.lines[..at].iter().rposition(|other| other.depth < line.depth);
+            next = around.unwrap_or(at);
+        }
+        (Key::Enter, Some(open)) => state.trace.fold(line.key, !open),
+        _ => {}
+    }
+    state.trace.row = Some(rows.lines[next].key);
+    state.trace.clicked = None;
+    true
+}
+
+/// Beside the tabs.
+pub(crate) fn back_button(state: &State) -> Option<El> {
+    let is_here = state.tab == Tab::Trace && state.trace.finding.is_some();
+    is_here.then(|| {
+        button(
+            "back",
+            Some(&icons::BACK),
+            "Back to the finding",
+            "Back",
+            Look::Plain,
+            back,
+        )
+    })
 }
 
 /// In the toolbar.
-pub(crate) fn jaeger_button(_: &State, layout: &Layout) -> El {
+pub(crate) fn jaeger_button(state: &State, layout: &Layout) -> El {
     let label = layout.pick("", "Jaeger");
-    later("jaeger", Some(&icons::OUT), label, "Opening in Jaeger", Look::Normal)
+    let icon = Some(&icons::OUT);
+    if url(state).is_none() {
+        return disabled("jaeger", icon, label, "Jaeger isn’t running", Look::Normal);
+    }
+    button(
+        "jaeger",
+        icon,
+        label,
+        "Open this trace in Jaeger",
+        Look::Normal,
+        open_in_jaeger,
+    )
+}
+
+fn url(state: &State) -> Option<String> {
+    let request = &state.analysis()?.request;
+    state.snapshot.project()?.trace_url(&request.trace_id)
+}
+
+/// The only place that leaves the window: the browser may have to do this in another way.
+fn open_in_jaeger(state: &mut State, tx: &mut Tx) {
+    if let Some(url) = url(state) {
+        // Only refuses what is no web address, and this always is one.
+        let _ = tx.open_url(&url);
+    }
 }
 
 /// Beside a finding.
 pub(crate) fn show_button() -> El {
-    later(
+    let help = "Mark this finding in the trace";
+    button(
         "to-trace",
         Some(&icons::TRACE),
         "Show in trace",
-        "The trace",
+        help,
         Look::Normal,
+        |state, _| open(state),
     )
 }

@@ -237,3 +237,46 @@ fn ten_thousand_spans_flat_and_deep() {
     assert_eq!(analysis.tree.spans.len(), 10_000);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn what_runs_at_the_same_time_or_after_the_end_counts_once_in_a_row() {
+    let mut r = request(|r| {
+        r.php(10.0);
+        for _ in 0..3 {
+            r.http("https://prices.test/all", 300.0, Some(200));
+        }
+        r.php(10.0);
+    });
+    for (call, start) in [(0, 10.0), (1, 60.0), (2, 800.0)] {
+        r.edit(call)["startTimeUnixNano"] = json!(common::nanoseconds(start));
+        r.edit(call)["endTimeUnixNano"] = json!(common::nanoseconds(start + 300.0));
+    }
+    let analysis = analyze(&r.spans());
+    let row = &analysis.tree.fold(&analysis.tree.tops())[0];
+    // From 10 to 360, and from 800 until the end at 920.
+    assert!(row.count == 3 && close(row.ms, 470.0), "{row:?}");
+    let call = &analysis.findings[0];
+    assert_eq!((call.kind, call.count), (Kind::SlowHttpCall, 3));
+    assert!(close(call.cost_ms, row.ms), "{} {}", call.cost_ms, row.ms);
+    let stretches = analysis.tree.stretches(&row.spans);
+    assert_eq!(stretches.len(), 2);
+    assert!(close(stretches[0].start_ms, 10.0) && close(stretches[0].end_ms, 360.0));
+}
+
+#[test]
+fn a_query_of_no_time_stays_where_it_was() {
+    let mut r = request(|r| {
+        r.php(40.0);
+        r.query("select * from `a` where `id` = ?", 0.0);
+        r.php(10.0);
+    });
+    let analysis = analyze(&r.spans());
+    let tree = &analysis.tree;
+    assert_eq!(tree.request, Some(0));
+    assert!(close(tree.spans[1].start_ms, 40.0) && tree.spans[1].ms == 0.0);
+    // Without the request's own span nothing is taken for it.
+    r.edit(0)["parentSpanId"] = json!("00000000000000aa");
+    let spans = r.spans();
+    let analysis = analyze(&spans[..1]);
+    assert_eq!((analysis.tree.request, analysis.tree.tops().len()), (None, 1));
+}

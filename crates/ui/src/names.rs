@@ -1,6 +1,6 @@
 //! Shorter names for where there is little room.
 
-use flatline_core::{Analysis, Finding, Kind, Place, Request};
+use flatline_core::{Analysis, Finding, Kind, Layer, Place, Request, Work};
 
 /// The name of a template or file without its folders, unless the name says too little by itself.
 pub fn short(path: &str) -> &str {
@@ -47,6 +47,30 @@ pub fn about(finding: &Finding) -> String {
         (subject, Place::Unknown) => subject.to_owned(),
         (subject, other) if place_is_code => format!("{subject} {}", place(other)),
         (subject, other) => format!("{subject}, {}", place(other)),
+    }
+}
+
+/// What a row of the trace did. Beside its icon a query starts with its tables, and says what it does with them only
+/// when that isn't just reading rows: `users, posts`, `count of posts`, `insert queue`.
+pub fn work(work: &Work) -> String {
+    let label = work.label.as_str();
+    let (first, rest) = label.split_once(' ').unwrap_or((label, ""));
+    let is_verb = first.bytes().all(|letter| letter.is_ascii_uppercase());
+    match work.layer {
+        Layer::Templates => short(label).to_owned(),
+        Layer::Http => label.replacen("https://", "", 1).replacen("http://", "", 1),
+        // Some queries come without their text.
+        Layer::Database if label == "STATEMENT" => "statement not recorded".to_owned(),
+        Layer::Database if is_verb && !rest.is_empty() => {
+            let total = rest.split_once(' ');
+            let total = total.filter(|(name, _)| ["COUNT", "SUM", "MIN", "MAX", "AVG"].contains(name));
+            match (first, total) {
+                ("SELECT", Some((name, tables))) => format!("{} of {tables}", name.to_lowercase()),
+                ("SELECT", None) => rest.to_owned(),
+                _ => format!("{} {rest}", first.to_lowercase()),
+            }
+        }
+        _ => label.to_owned(),
     }
 }
 
@@ -118,6 +142,31 @@ mod tests {
         assert_eq!(short("exhibitions/_index.twig"), "exhibitions/_index.twig");
         assert_eq!(short("shop/index.twig"), "shop/index.twig");
         assert_eq!(shorter("components.product-card"), "product-card");
+    }
+
+    #[test]
+    fn names_what_a_row_did() {
+        let named = |layer: Layer, label: &str| {
+            work(&Work {
+                label: label.into(),
+                layer,
+                detail: String::new(),
+                schema: false,
+            })
+        };
+        for (label, name) in [
+            ("SELECT users, posts +2", "users, posts +2"),
+            ("SELECT COUNT posts", "count of posts"),
+            ("INSERT queue", "insert queue"),
+            ("SELECT", "SELECT"),
+            ("PDO::connect", "PDO::connect"),
+            ("STATEMENT", "statement not recorded"),
+        ] {
+            assert_eq!(named(Layer::Database, label), name);
+        }
+        assert_eq!(named(Layer::Http, "GET https://a.test/b"), "GET a.test/b");
+        assert_eq!(named(Layer::Templates, "_parts/card.twig"), "card.twig");
+        assert_eq!(named(Layer::Php, "SELECT something"), "SELECT something");
     }
 
     #[test]

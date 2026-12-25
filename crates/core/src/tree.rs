@@ -6,8 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Layer;
+use crate::finding::Range;
 use crate::findings::since;
-use crate::intervals::{Interval, covered, hull, ms};
+use crate::intervals::{Interval, burst_intervals, clip, covered, hull, merge, ms};
+use crate::limits::REPEATED_QUERY;
 use crate::model::{Model, Role, calls_of};
 use crate::sql;
 
@@ -16,12 +18,19 @@ pub struct Tree {
     /// Parents before children, and the children of one span next to each other.
     pub spans: Vec<TreeSpan>,
     pub works: Vec<Work>,
+    /// The request's own span. `None` while the trace is still coming in, because that span ends last.
+    pub request: Option<u32>,
+    /// Of the request. A span can run on after it.
+    pub duration_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreeSpan {
     /// Index in `Tree::works`.
     pub work: u32,
+    /// Its own SQL or URL, when that differs from the one in `Work`: other values in the same statement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub parent: Option<u32>,
     pub first_child: u32,
     pub children: u32,
@@ -41,7 +50,7 @@ pub struct TreeSpan {
 pub struct Work {
     pub label: String,
     pub layer: Layer,
-    /// The SQL, URL or template name in full.
+    /// The SQL, URL or template name in full, of the first span that did it.
     pub detail: String,
     pub schema: bool,
 }
@@ -51,8 +60,11 @@ pub struct Work {
 pub struct Row {
     pub work: u32,
     pub count: usize,
+    /// In order of their start.
     pub spans: Vec<u32>,
     pub start_ms: f64,
+    /// How long at least one of them ran within the request, as findings count it. Of queries only the time that the
+    /// database worked, without the PHP work between executing and fetching.
     pub ms: f64,
     pub own_ms: f64,
 }
@@ -102,13 +114,65 @@ impl Tree {
             let row = &mut rows[*slot];
             row.count += span.calls as usize;
             row.spans.push(i);
-            row.start_ms = row.start_ms.min(span.start_ms);
-            row.ms += span.ms;
             row.own_ms += span.own_ms;
+        }
+        let start = |i: &u32| self.spans[*i as usize].start_ms;
+        for row in &mut rows {
+            row.spans.sort_by(|a, b| start(a).total_cmp(&start(b)));
+            row.start_ms = start(&row.spans[0]);
+            row.ms = self.time(&row.spans);
         }
         rows.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
         rows
     }
+
+    /// How long at least one of these spans ran within the request: `Row::ms`.
+    pub fn time(&self, spans: &[u32]) -> f64 {
+        let (mut runs, mut idle, mut longest) = (Vec::new(), 0.0, 0.0_f64);
+        for span in spans.iter().map(|i| &self.spans[*i as usize]) {
+            let run = clip([span.interval()], self.window());
+            if self.works[span.work as usize].layer == Layer::Database {
+                idle += (ms(covered(run.clone())) - span.own_ms).max(0.0);
+            }
+            longest = longest.max(span.own_ms);
+            runs.extend(run);
+        }
+        let once = ms(covered(runs));
+        (once - idle).max(longest.min(once))
+    }
+
+    /// The stretches of the request in which these spans ran. Those of a loop are joined where it went on.
+    pub fn stretches(&self, spans: &[u32]) -> Vec<Range> {
+        let spans = spans.iter().map(|i| &self.spans[*i as usize]);
+        let mut runs: Vec<Interval> = spans.map(TreeSpan::interval).collect();
+        runs.sort_unstable();
+        let stretches = if runs.len() < REPEATED_QUERY {
+            merge(runs)
+        } else {
+            burst_intervals(&runs)
+        };
+        let stretches = stretches.into_iter();
+        let range = |(start, end): Interval| Range {
+            start_ms: ms(start),
+            end_ms: ms(end),
+        };
+        stretches.map(range).collect()
+    }
+
+    fn window(&self) -> Interval {
+        (0, nanoseconds(self.duration_ms))
+    }
+}
+
+impl TreeSpan {
+    /// Since the start of the request. What a clock that is behind puts before it starts with it.
+    fn interval(&self) -> Interval {
+        (nanoseconds(self.start_ms), nanoseconds(self.start_ms + self.ms))
+    }
+}
+
+fn nanoseconds(ms: f64) -> u64 {
+    (ms.max(0.0) * 1e6).round() as u64
 }
 
 /// The tree, and per span of the trace its index in there.
@@ -168,7 +232,10 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
             };
             let own = match model.roles[*i] {
                 Role::Query(query) => {
-                    interval = hull(&model.queries[query].parts);
+                    // A query of no time at all, or outside the request, has no parts.
+                    if !model.queries[query].parts.is_empty() {
+                        interval = hull(&model.queries[query].parts);
+                    }
                     ms(model.queries[query].time())
                 }
                 Role::Template => {
@@ -179,8 +246,10 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
                     ms(span.end - span.start) - ms(covered(crate::intervals::clip(inside, span.interval()))) - files.1
                 }
             };
+            let (work, detail) = works.index(model, *i);
             TreeSpan {
-                work: works.index(model, *i),
+                work,
+                detail: (detail != works.list[work as usize].detail).then(|| detail.to_owned()),
                 parent,
                 first_child,
                 children: children[*i].len() as u32,
@@ -197,6 +266,8 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
         Tree {
             spans: tree_spans.collect(),
             works: works.list,
+            request: model.trace.root.map(|root| index[root]),
+            duration_ms: ms(model.duration()),
         },
         index,
     )
@@ -224,12 +295,14 @@ struct Works {
 }
 
 impl Works {
-    fn index(&mut self, model: &Model, i: usize) -> u32 {
+    /// The index of what this span did, and that in full.
+    fn index<'a>(&mut self, model: &Model<'a>, i: usize) -> (u32, &'a str) {
         let span = &model.trace.spans[i];
         let (layer, key, detail) = match model.roles[i] {
             Role::Query(query) => {
                 let statement = &model.statements[model.queries[query].statement];
-                (Layer::Database, &statement.normalized, statement.text)
+                let text = span.first_text(&["db.query.text", "db.statement"]);
+                (Layer::Database, &statement.normalized, text.unwrap_or(statement.text))
             }
             Role::Database => (
                 Layer::Database,
@@ -256,7 +329,7 @@ impl Works {
             key.as_str()
         };
         if let Some(known) = self.known.get(&(layer, key.to_owned())) {
-            return *known;
+            return (*known, detail);
         }
         let schema = matches!(model.roles[i], Role::Query(q) if model.statements[model.queries[q].statement].schema);
         let label = match model.roles[i] {
@@ -275,6 +348,6 @@ impl Works {
             detail: detail.to_owned(),
             schema,
         });
-        index
+        (index, detail)
     }
 }

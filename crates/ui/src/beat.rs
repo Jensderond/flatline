@@ -8,7 +8,7 @@ use rune::{El, Shape, TextStyle, Tx, col, el, text};
 use crate::state::State;
 use crate::tabs::{self, Tab};
 use crate::theme::*;
-use crate::{compare, lanes, names};
+use crate::{compare, lanes, names, trace};
 
 /// Room under the line for the time, and above it for the causes.
 pub(crate) const AXIS: f32 = 24.0;
@@ -168,10 +168,12 @@ impl Pen {
         }
     }
 
-    fn dashes(&mut self, [from, to]: Stretch, y: f32, ink: u32) {
-        let mut x = from + 4.0;
-        while x < to - 2.0 {
-            self.rect(x, y - LINE / 2.0, (to - 2.0 - x).min(9.0), LINE, ink);
+    /// Those of `wait` that are in the stretch.
+    fn dashes(&mut self, wait: Stretch, [from, to]: Stretch, y: f32, ink: u32) {
+        let mut x = wait[0] + 4.0;
+        while x < wait[1] - 2.0 {
+            let (start, end) = (x.max(from), (x + 9.0).min(wait[1] - 2.0).min(to));
+            self.rect(start, y - LINE / 2.0, end - start, LINE, ink);
             x += 14.0;
         }
     }
@@ -202,8 +204,20 @@ pub(crate) struct Scale {
 }
 
 impl Scale {
+    /// The heartbeat, and the trace under it.
+    pub fn of(analysis: &Analysis, layout: &Layout) -> Self {
+        Self {
+            total_ms: total_ms(analysis),
+            width: layout.right,
+        }
+    }
+
     pub fn x(&self, ms: f64) -> f32 {
         (ms / self.total_ms) as f32 * self.width
+    }
+
+    pub fn ms(&self, x: f32) -> f64 {
+        f64::from(x / self.width) * self.total_ms
     }
 
     /// Ranges with almost no room between them become one.
@@ -291,7 +305,7 @@ impl Strip {
             pen.dots([gap[0].max(from), gap[1].min(to)], self.base - self.rest, ink);
         }
         for wait in self.waits.iter().filter(within) {
-            pen.dashes([wait[0], wait[1].min(to)], self.base - self.rest, ink);
+            pen.dashes(*wait, [from, to], self.base - self.rest, ink);
         }
     }
 }
@@ -354,7 +368,11 @@ impl Picture {
             pen.rect(x, HEAD - 6.0, 1.0, 5.0, SECOND);
             pen.rect(x + w - 1.0, HEAD - 6.0, 1.0, 5.0, SECOND);
         }
-        for (ranges, ink) in [(&self.ranges, reds.ink), (&self.peek, SECOND)] {
+        let long = |ranges: &[Range]| ranges.iter().map(|range| range.end_ms - range.start_ms).sum::<f64>();
+        let mut marks = [(&self.ranges, reds.ink), (&self.peek, SECOND)];
+        // The longest first, so that what is inside it stays in sight.
+        marks.sort_by(|a, b| long(b.0).total_cmp(&long(a.0)));
+        for (ranges, ink) in marks {
             for [from, to] in scale.joined(ranges) {
                 pen.rect(from - 1.0, HEAD - 6.0, (to - from - 1.0).max(4.0), 2.0, ink);
             }
@@ -429,9 +447,24 @@ pub(crate) fn width_of(words: &str, style: TextStyle) -> f32 {
     rune::text::measure(words, &[], style, None).0
 }
 
-/// The few causes that cost most, and always the selected finding.
-fn causes(analysis: &Analysis, selected: Option<&Finding>, scale: Scale, taken: Option<Stretch>) -> Vec<Cause> {
+/// The few causes that cost most, and always the selected finding, or the selected row of the trace.
+fn causes(
+    analysis: &Analysis,
+    selected: Option<&Finding>,
+    row: Option<(String, &[Range])>,
+    scale: Scale,
+    taken: Option<Stretch>,
+) -> Vec<Cause> {
     let mut all = Vec::new();
+    all.extend(row.map(|(name, ranges)| Cause {
+        selected: true,
+        cost_ms: 0.0,
+        value: String::new(),
+        name,
+        places: scale.joined(ranges),
+        text: None,
+    }));
+    all.retain(|cause| !cause.places.is_empty());
     let mut groups = Vec::new();
     for finding in &analysis.findings {
         let on = selected.is_some_and(|selected| selected.id == finding.id);
@@ -602,14 +635,21 @@ fn slack(scale: Scale) -> f64 {
 pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     let [x, y] = state.pointer.filter(|_| state.follow.drawn() == 1.0)?;
     let analysis = state.analysis()?;
+    let in_chart = layout.band - 1.0 - AXIS;
     if let Some(pinned) = compare::beside(state) {
-        return Some(tip(lanes::tell(analysis, pinned, x, layout), [x, y], layout));
+        return Some(tip(lanes::tell(analysis, pinned, x, layout), [x, y], in_chart, layout));
     }
-    let scale = Scale {
-        total_ms: total_ms(analysis),
-        width: layout.right,
+    let scale = Scale::of(analysis, layout);
+    let ms = scale.ms(x);
+    // Through the rows of the trace, which say themselves what ran.
+    let height = if state.tab == Tab::Trace {
+        layout.height - layout.top - trace::inspector_height(state, layout)
+    } else {
+        in_chart
     };
-    let ms = f64::from(x / scale.width) * scale.total_ms;
+    if y >= layout.band {
+        return Some([hair(x, height, layout), el()]);
+    }
     let mut lines = vec![(texts::time(ms), TIP_TIME, INK)];
     let unmeasured = analysis.heartbeat.gaps.iter();
     let (inner, template) = running(analysis, ms);
@@ -632,7 +672,7 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
         }));
     }
 
-    Some(tip(lines, [x, y], layout))
+    Some(tip(lines, [x, y], height, layout))
 }
 
 /// A line of the tooltip, with how it looks.
@@ -644,13 +684,16 @@ pub(crate) fn plain(words: String) -> TipLine {
     (words, ui(13.5, 17.0, 400.0), INK)
 }
 
-fn tip(lines: Vec<TipLine>, [x, y]: [f32; 2], layout: &Layout) -> [El; 2] {
+/// The line under the pointer.
+fn hair(x: f32, height: f32, layout: &Layout) -> El {
+    el().key("beat-hair")
+        .absolute(layout.side + layout.left + x, layout.top)
+        .size(1.0, height)
+        .fill(color(SECOND).alpha(0.75))
+}
+
+fn tip(lines: Vec<TipLine>, [x, y]: [f32; 2], height_of_hair: f32, layout: &Layout) -> [El; 2] {
     let left = layout.side + layout.left;
-    let hair = el()
-        .key("beat-hair")
-        .absolute(left + x, layout.top)
-        .size(1.0, layout.band - 1.0 - AXIS)
-        .fill(color(SECOND).alpha(0.75));
     let widest = lines.iter().map(|(words, style, _)| width_of(words, *style));
     let width = (widest.fold(0.0, f32::max).ceil() + 20.0).min(380.0);
     let height = lines.len() as f32 * 17.0 + 14.0;
@@ -674,7 +717,7 @@ fn tip(lines: Vec<TipLine>, [x, y]: [f32; 2], layout: &Layout) -> [El; 2] {
         .fill(color(TIP))
         .border(1.0, color(EDGE))
         .children(lines);
-    [hair, tip]
+    [hair(x, height_of_hair, layout), tip]
 }
 
 // ---------------------------------------------------------------- the chart
@@ -710,7 +753,8 @@ pub(crate) fn axis(scale: Scale, layout: &Layout) -> impl Iterator<Item = El> {
 }
 
 /// Remembers where the pointer is on the chart.
-fn track(chart: El) -> El {
+fn track(chart: El, layout: &Layout) -> El {
+    let band = layout.band;
     chart
         .key("beat")
         .role("image")
@@ -718,9 +762,10 @@ fn track(chart: El) -> El {
             state.pointer = Some([at.x, at.y]);
             tx.instant();
         })
-        .on_hover_change(|state: &mut State, inside, tx: &mut Tx| {
+        .on_hover_change(move |state: &mut State, inside, tx: &mut Tx| {
             if !inside {
-                state.pointer = None;
+                // Unless it went straight to the trace below, on the same axis.
+                state.pointer = state.pointer.filter(|[_, y]| *y >= band);
                 tx.instant();
             }
         })
@@ -729,25 +774,29 @@ fn track(chart: El) -> El {
 pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
     let drawn = state.follow.drawn();
     if let Some(pinned) = compare::beside(state) {
-        return track(lanes::view(analysis, pinned, drawn, state.reds(), layout));
+        return track(lanes::view(analysis, pinned, drawn, state.reds(), layout), layout);
     }
     let (width, height) = (layout.right, layout.band - 1.0);
-    let scale = Scale {
-        total_ms: total_ms(analysis),
-        width,
-    };
-    let selected = state.finding().filter(|_| state.tab != Tab::Compare);
+    let scale = Scale::of(analysis, layout);
+    let selected = tabs::finding(state);
     let wrong = analysis.findings.iter().find(|finding| finding.kind == Kind::Error);
     let error = wrong.and_then(|finding| Some(scale.x(finding.ranges.first()?.end_ms)));
     let tile = error.map(|x| (x - 21.0).clamp(4.0, width - 46.0));
-    let causes = causes(analysis, selected, scale, tile.map(|x| [x - 6.0, x + 48.0]));
+    let marked = tabs::marked(state, analysis);
+    let row = (state.tab == Tab::Trace).then(|| trace::label(state)).flatten();
+    let row = row.map(|name| (name, marked.as_slice()));
+    let causes = causes(analysis, selected, row, scale, tile.map(|x| [x - 6.0, x + 48.0]));
     let peek = state.peek.as_ref().filter(|id| selected.is_none_or(|on| on.id != **id));
     let peek = peek.and_then(|id| analysis.findings.iter().find(|finding| finding.id == *id));
     let picture = Picture {
         analysis: analysis.clone(),
         scale,
-        ranges: tabs::marked(state, analysis),
-        peek: peek.map(|finding| finding.ranges.clone()).unwrap_or_default(),
+        ranges: marked,
+        peek: match peek {
+            Some(finding) => finding.ranges.clone(),
+            None if state.tab == Tab::Trace => trace::peek(state, analysis),
+            None => Vec::new(),
+        },
         brackets: causes
             .iter()
             .filter(|cause| !cause.selected)
@@ -757,13 +806,17 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         reds: state.reds(),
     };
 
-    let mut chart = track(el())
+    let mut chart = track(el(), layout)
         .label("Heartbeat")
         .size(width, height)
         .shape(picture.draw(height, drawn))
         .on_press(move |state: &mut State, tx: &mut Tx| {
             if let Some([x, _]) = state.pointer {
-                state.select_finding_at(f64::from(x / scale.width) * scale.total_ms, slack(scale));
+                if state.tab == Tab::Trace {
+                    trace::select_at(state, scale.ms(x));
+                    return tx.instant();
+                }
+                state.select_finding_at(scale.ms(x), slack(scale));
                 if let Some(id) = state.finding().map(|finding| finding.id.clone()) {
                     tx.scroll_into_view_in("findings", id);
                 }
@@ -795,7 +848,7 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         let label = col()
             .absolute(x.round(), 4.0)
             .w(width.ceil())
-            .child(line(&cause.value, LABEL_COST))
+            .children((!cause.value.is_empty()).then(|| line(&cause.value, LABEL_COST)))
             .child(line(&cause.name, style));
         chart = chart.child(label);
     }

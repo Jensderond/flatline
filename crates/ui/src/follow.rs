@@ -255,6 +255,9 @@ fn keep_finding(state: &mut State, old: Option<&Analysis>, used: Use, tx: &mut T
     if !same || used == Use::Watching {
         state.finding = None;
     }
+    if !same {
+        crate::trace::reset(state, tx);
+    }
     // The first finding gets selected, so it has to be in sight.
     if !same || (!was_first && state.finding().is_none()) {
         state.show_first_finding(tx);

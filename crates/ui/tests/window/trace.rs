@@ -1,0 +1,716 @@
+//! The trace: its rows, their bars under the heartbeat, and the way through them.
+
+use std::sync::Arc;
+
+use flatline_core::{Analysis, Finding, Framework, Kind, Site, Trace, texts};
+use rune::Key;
+use serde_json::{Value, json};
+
+use super::{ACCENT, DIM, LARGE, NOW, SECOND, SMALL, Window, near, recorder, same_page};
+
+/// So high that all rows of the made-up requests are on screen.
+const HIGH: (f32, f32) = (1440.0, 3000.0);
+const SELECTED: u32 = 0x4d0e17;
+const RED: u32 = 0xc30f23;
+
+impl Window {
+    /// The keys of the rows on screen, from top to bottom.
+    fn rows(&self) -> Vec<String> {
+        let [_, top, _, height] = self.rect("trace");
+        let elements = self.app.elements().into_iter();
+        let rows = elements.filter(|element| {
+            let is_row = element.key.as_ref().is_some_and(|key| key.starts_with("row-"));
+            is_row && element.rect[1] >= top - 1.0 && element.rect[1] < top + height
+        });
+        let mut rows: Vec<_> = rows.map(|row| (row.rect[1], row.key.unwrap())).collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, key)| key).collect()
+    }
+
+    /// The words in the selected row.
+    fn row(&self) -> String {
+        let keys = self.rows();
+        let on = |key: &&String| !self.boxes_in(key, SELECTED).is_empty();
+        let selected = keys.iter().find(on).expect("a row is selected and in sight");
+        self.words(selected)
+    }
+
+    fn words(&self, key: &str) -> String {
+        let mut elements: Vec<_> = self.inside(key).filter(|element| element.text.is_some()).collect();
+        elements.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        let words: Vec<String> = elements.into_iter().filter_map(|element| element.text).collect();
+        words.join(" ")
+    }
+
+    fn row_with(&self, words: &str) -> String {
+        let keys = self.rows();
+        let found = keys.iter().find(|key| self.words(key).contains(words));
+        found
+            .unwrap_or_else(|| panic!("{words} in {:?}", self.all_rows()))
+            .clone()
+    }
+
+    fn all_rows(&self) -> Vec<String> {
+        self.rows().iter().map(|key| self.words(key)).collect()
+    }
+
+    fn is_marked(&self, key: &str) -> bool {
+        self.boxes_in(key, ACCENT).iter().any(|area| area[2] == 3.0)
+    }
+
+    /// Shows a finding in the trace.
+    fn show(&mut self, id: &str) {
+        self.click("Findings");
+        self.click(id);
+        self.press(Key::Enter);
+    }
+
+    /// Where a bar of this row starts and ends, in points of the chart.
+    fn bars(&mut self, key: &str, ink: u32) -> Option<[f32; 2]> {
+        let pixels = self.app.capture_subtree_pixels(key).expect("it can be painted");
+        let (width, rgba) = (pixels.size().0 as usize, pixels.rgba());
+        let line = &rgba[26 * width * 4..][..width * 4];
+        let chart = width - self.rect("beat")[2] as usize * 2;
+        let inked = |p: &[u8]| near(u32::from_be_bytes([0, p[0], p[1], p[2]]), ink);
+        let inked: Vec<usize> = (chart..width).filter(|x| inked(&line[x * 4..][..4])).collect();
+        let place = |x: usize| (x - chart) as f32 / 2.0;
+        Some([place(*inked.first()?), place(*inked.last()?) + 0.5])
+    }
+
+    fn hover(&mut self, x: f32, y: f32) {
+        self.app.pointer_move(x, y);
+        self.app.frame(0.02);
+        self.app.frame(0.02);
+    }
+
+    fn analysis(&self) -> Arc<Analysis> {
+        self.app.state.analysis().expect("a request is open").clone()
+    }
+
+    fn with(analysis: Analysis, size: (f32, f32)) -> Self {
+        let mut window = Self::open(size);
+        window.arrives(analysis);
+        window.wait(1.2);
+        window
+    }
+}
+
+/// `1.30 s` in milliseconds, and how much it can be beside the truth.
+fn read(time: &str) -> (f64, f64) {
+    if time == "<0.1 ms" {
+        return (0.025, 0.025);
+    }
+    let (value, unit) = time.split_once(' ').expect("a time");
+    let value: f64 = value.parse().expect("a number");
+    match unit {
+        "s" => (value * 1000.0, 5.0),
+        _ if time.contains('.') => (value, 0.05),
+        _ => (value, 0.5),
+    }
+}
+
+fn is_grouped(analysis: &Analysis, finding: &Finding) -> bool {
+    let mut grouped = analysis.groups.iter().flat_map(|group| &group.findings);
+    grouped.any(|i| analysis.findings[*i].id == finding.id)
+}
+
+#[test]
+fn the_rows_of_a_finding_are_marked_and_add_up_to_its_figures() {
+    let mut window = Window::open(HIGH);
+    for request in 0..7 {
+        window.click(&window.trace_id(request));
+        for finding in &window.analysis().findings {
+            window.show(&finding.id);
+            adds_up(&window, finding);
+        }
+    }
+}
+
+/// The finding is shown in the trace: its rows have to be marked, with its count and its time in them.
+fn adds_up(window: &Window, finding: &Finding) {
+    let analysis = window.analysis();
+    let marked: Vec<String> = window.rows().into_iter().filter(|key| window.is_marked(key)).collect();
+    let about = format!("{:?} of {}", finding.kind, analysis.request.path);
+    assert!(!marked.is_empty(), "{about}");
+    assert!(marked.iter().any(|key| window.words(key) == window.row()), "{about}");
+
+    let is_files = finding.kind == Kind::ManyFileLookups;
+    let (count, cost) = if is_files && is_grouped(&analysis, finding) {
+        (finding.count_in_place, finding.cost_in_place_ms)
+    } else {
+        (finding.count, finding.cost_ms)
+    };
+    let head = window.words_in("trace-head").join(" ");
+    assert!(head.contains(finding.kind.label()), "{about}: {head}");
+    assert_eq!(
+        head.contains(&format!(", {}×", texts::count(count))),
+        count > 1,
+        "{about}: {head}"
+    );
+    if finding.kind == Kind::Error {
+        return;
+    }
+    assert!(head.contains(&texts::time(cost)), "{about}: {head}");
+
+    let is_template = matches!(finding.kind, Kind::SlowTemplate | Kind::TemplateRenderedOften);
+    let (mut counts, mut sum, mut slack) = (0, 0.0, 0.0);
+    for key in &marked {
+        let words = window.words(key);
+        let words: Vec<&str> = words.split(' ').collect();
+        let figure = if is_files {
+            words
+                .iter()
+                .find(|word| word.bytes().all(|b| b.is_ascii_digit() || b == b','))
+        } else {
+            words.iter().find(|word| word.ends_with('×'))
+        };
+        let figure = figure.map_or("1".into(), |figure| figure.replace(['×', ','], ""));
+        counts += figure.parse::<usize>().unwrap();
+        let [.., all, all_unit, own, own_unit] = words.as_slice() else {
+            panic!("{words:?}")
+        };
+        let (value, unit) = if is_template { (own, own_unit) } else { (all, all_unit) };
+        let (ms, beside) = read(&format!("{value} {unit}"));
+        sum += ms;
+        slack += beside;
+    }
+    assert_eq!(counts, count, "{about}");
+    assert!((sum - cost).abs() <= slack + 0.01, "{about}: {sum} for {cost}");
+}
+
+#[test]
+fn every_bar_stands_under_the_time_of_the_heartbeat() {
+    for size in [LARGE, (1200.0, 780.0), SMALL] {
+        let mut window = Window::open(size);
+        window.click(&window.id_of(Kind::SlowQuery));
+        window.click("to-trace");
+        window.hover(-5.0, -5.0);
+        let analysis = window.analysis();
+        let query = analysis
+            .findings
+            .iter()
+            .find(|finding| finding.kind == Kind::SlowQuery)
+            .unwrap();
+        let [x, _, width, _] = window.rect("beat");
+        let [from, to] = [query.ranges[0].start_ms, query.ranges[0].end_ms]
+            .map(|ms| (ms / analysis.totals.duration_ms) as f32 * width);
+        let row = window.row_with("elements, elements_sites, entries");
+        let [start, end] = window.bars(&row, ACCENT).expect("a bar");
+        assert!(
+            (start - from).abs() <= 1.0 && (end - to).abs() <= 1.0,
+            "{size:?}: {start} {from}, {end} {to}"
+        );
+        let [left, _, wide, _] = window.rect(&row);
+        assert!(
+            (left + wide - x - width).abs() < 0.5,
+            "the row is as wide as the window"
+        );
+        // The others stand back.
+        let base = window.row_with("base.twig");
+        assert!(window.bars(&base, DIM).is_some() && window.bars(&base, ACCENT).is_none());
+    }
+}
+
+#[test]
+fn a_repeat_unfolds_into_its_runs() {
+    let mut window = Window::open(HIGH);
+    window.press(Key::Enter);
+    let before = window.rows().len();
+    assert!(window.row().contains("22× elements, relations"), "{}", window.row());
+    window.press(Key::Right);
+    assert_eq!(window.rows().len(), before + 22);
+    window.press(Key::Right);
+    assert!(window.row().contains("1. elements, relations"), "{}", window.row());
+    window.press(Key::Left);
+    window.press(Key::Left);
+    assert_eq!(window.rows().len(), before);
+    // From there to the template that it is in, and that one folds as well.
+    window.press(Key::Left);
+    assert!(window.row().contains("22× exhibition-card.twig"));
+    window.press(Key::Enter);
+    assert_eq!(window.rows().len(), before - 6, "{:?}", window.all_rows());
+    window.press(Key::Enter);
+    let renders = window.row_with("22 renders, one by one");
+    window.click(&renders);
+    window.click("fold");
+    assert_eq!(window.rows().len(), before + 22);
+}
+
+#[test]
+fn up_and_down_keep_the_selected_row_in_sight() {
+    let mut window = Window::open(SMALL);
+    window.press(Key::Enter);
+    let [_, top, _, height] = window.rect("trace");
+    let in_sight = |window: &Window| {
+        let keys = window.rows();
+        let on = keys.iter().find(|key| !window.boxes_in(key, SELECTED).is_empty());
+        let [_, y, _, high] = window.rect(on.expect("a row is selected"));
+        assert!(y >= top - 0.5 && y + high <= top + height + 0.5, "{y}");
+    };
+    in_sight(&window);
+    for key in [Key::Down, Key::Up] {
+        for _ in 0..40 {
+            window.press(key.clone());
+            in_sight(&window);
+        }
+    }
+    assert!(window.row().contains("GET /exhibitions"));
+    window.press(Key::Left);
+    window.press(Key::Down);
+    assert!(
+        window.app.find("side").is_some(),
+        "left of the first row are the requests"
+    );
+}
+
+#[test]
+fn escape_goes_back_to_the_finding() {
+    let mut window = Window::open(SMALL);
+    for _ in 0..4 {
+        window.press(Key::Down);
+    }
+    let kind = window.kind();
+    window.press(Key::Enter);
+    assert!(window.app.find("trace").is_some() && window.shows("Back to the finding"));
+    window.press(Key::Down);
+    window.press(Key::Escape);
+    assert!(window.app.find("trace").is_none());
+    assert_eq!(window.kind(), kind);
+    let id = window.id_of(kind);
+    let [_, y, _, height] = window.rect(&id);
+    assert!(y + height <= SMALL.1, "it is in sight");
+    window.press(Key::Enter);
+    window.click("back");
+    assert_eq!(window.kind(), kind);
+
+    // Also when a new load has another finding on top.
+    let mut window = Window::open(LARGE);
+    let first = window.kind();
+    window.press(Key::Enter);
+    let mut slower = same_page(5);
+    let query = slower
+        .findings
+        .iter_mut()
+        .find(|finding| finding.kind == Kind::SlowQuery);
+    query.unwrap().cost_ms = 1500.0;
+    window.arrives(slower);
+    window.press(Key::Escape);
+    assert_eq!(window.kind(), first);
+}
+
+#[test]
+fn a_new_load_of_the_page_keeps_the_finding_the_row_and_what_is_unfolded() {
+    let mut window = Window::open(HIGH);
+    window.press(Key::Enter);
+    window.press(Key::Right);
+    for _ in 0..3 {
+        window.press(Key::Down);
+    }
+    assert!(window.row().contains("3. elements, relations"));
+    window.arrives(same_page(5));
+    window.wait(1.2);
+    assert!(window.row().contains("3. elements, relations"), "{}", window.row());
+    assert!(window.words_in("trace-head").join(" ").contains("N+1 query"));
+
+    // Another request has nothing to do with it, selected or new.
+    let starts_anew = |window: &Window| {
+        assert!(window.words_in("trace-head").contains(&"What ran".to_owned()));
+        assert!(!window.shows("Back to the finding"));
+    };
+    window.click(&window.trace_id(3));
+    starts_anew(&window);
+    window.click("Findings");
+    window.click(&window.trace_id(0));
+    window.press(Key::Right);
+    window.press(Key::Enter);
+    assert!(window.shows("Back to the finding"));
+    let mut other = same_page(9);
+    other.request.path = "/other".into();
+    window.arrives(other);
+    window.wait(1.2);
+    starts_anew(&window);
+}
+
+#[test]
+fn a_row_and_its_part_of_the_heartbeat_belong_together() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    let width = window.rect("beat")[2];
+    let timeline = window.row_with("timeline.twig");
+    let [x, y, _, _] = window.rect(&timeline);
+    window.hover(x + 60.0, y + 13.0);
+    let line = window.beat_at(39.25);
+    let over: Vec<usize> = (0..line.len()).filter(|x| line[*x] == SECOND).collect();
+    let [from, to] = window.bars(&timeline, DIM).unwrap();
+    // Brackets of other causes stand there too, but have only their ends at this height.
+    assert!(
+        over.len() as f32 > to - from - 6.0 && over.contains(&(from as usize + 20)),
+        "{over:?}"
+    );
+
+    // The other way around: from a moment to its row, which gets the colour of a row under the pointer.
+    let [beat_x, beat_y, _, _] = window.rect("beat");
+    let at = beat_x + from + 20.0;
+    window.hover(at, beat_y + 100.0);
+    assert_eq!(window.boxes_in(&timeline, 0x1a080b).len(), 1);
+    let hair = window.rect("beat-hair");
+    assert!(
+        hair[1] + hair[3] >= window.rect("inspector")[1] - 1.0,
+        "through all rows"
+    );
+    window.app.pointer_down(at, beat_y + 100.0);
+    window.app.pointer_up(at, beat_y + 100.0);
+    window.app.frame(0.02);
+    window.app.frame(0.02);
+    assert!(window.row().contains("timeline.twig"), "{}", window.row());
+    let named = window.words_in("beat");
+    assert!(named.iter().any(|words| words.contains("timeline.twig")), "{named:?}");
+
+    // Over the rows the hair is there without the words.
+    window.hover(beat_x + width / 2.0, y + 13.0);
+    assert!(window.app.find("beat-hair").is_some() && window.app.find("beat-tip").is_none());
+}
+
+#[test]
+fn nothing_measured_is_a_row_of_dots() {
+    let mut window = Window::open(LARGE);
+    window.click(&window.trace_id(3));
+    let gap = window.id_of(Kind::UnexplainedPhpTime);
+    window.show(&gap);
+    assert!(window.row().contains("nothing measured 164 ms"), "{}", window.row());
+    assert!(window.shows("Nothing was measured here"));
+    let row = window.row_with("nothing measured");
+    let analysis = window.analysis();
+    let width = window.rect("beat")[2];
+    let place = |ms: f64| (ms / analysis.totals.duration_ms) as f32 * width;
+    let gap = analysis.heartbeat.gaps[0];
+    let [from, to] = window.bars(&row, SECOND).expect("dots");
+    assert!((from - place(gap.start_ms)).abs() < 3.0 && (to - place(gap.end_ms)).abs() < 6.0);
+    // What is right before it isn't marked in the heartbeat.
+    let line = window.beat_at(239.0 - 24.0 - (239.0 - 24.0 - 44.0_f32) * 0.13);
+    let before = &line[place(gap.start_ms) as usize - 100..place(gap.start_ms) as usize - 4];
+    assert!(before.iter().any(|colour| near(*colour, DIM)) && !before.contains(&ACCENT));
+}
+
+#[test]
+fn tells_all_about_the_selected_row() {
+    let mut window = Window::open(LARGE);
+    window.press(Key::Enter);
+    let about = |window: &Window| window.words_in("inspector").join(" ");
+    assert!(
+        about(&window).contains("SELECT … (9 columns) FROM"),
+        "{}",
+        about(&window)
+    );
+    assert!(about(&window).contains("starts at 706 ms") && about(&window).contains("5.8 ms each"));
+    window.types("e");
+    assert!(about(&window).contains("`elements`.`canonicalId`") && window.row().contains("22×"));
+    window.click("whole-text");
+    assert!(!about(&window).contains("canonicalId"));
+    window.click("copy-sql");
+    assert!(about(&window).contains("Copied"));
+
+    let failed = window.row_with("Failed GET localhost");
+    window.click(&failed);
+    assert!(about(&window).contains("Connection refused: GET http://localhost:5173/@vite/client"));
+    assert!(window.boxes_in(&failed, RED).is_empty(), "only in development");
+    window.click(&window.trace_id(4));
+    window.show(&window.id_of(Kind::Error));
+    assert!(about(&window).contains("Impossible to access an attribute"));
+    let row = window.row_with("Error");
+    assert_eq!(window.boxes_in(&row, RED).len(), 1);
+}
+
+#[test]
+fn the_same_trace_opens_in_jaeger() {
+    let mut window = Window::open(LARGE);
+    window.click("jaeger");
+    let address = format!("https://harbour-museum.ddev.site:16687/trace/{}", window.trace_id(0));
+    assert_eq!(window.app.take_url_requests(), [address]);
+    window.snapshot.projects[0].project.jaeger = None;
+    window.send();
+    window.click("jaeger");
+    assert!(window.app.take_url_requests().is_empty());
+}
+
+#[test]
+fn a_double_click_unfolds_a_row_where_it_is() {
+    let mut window = Window::open(SMALL);
+    window.press(Key::Enter);
+    // At the edge of the rows, where the arrow keys would scroll.
+    let last = window
+        .rows()
+        .into_iter()
+        .rev()
+        .find(|key| window.rect(key)[1] + 26.0 < 538.0)
+        .unwrap();
+    let before = window.rect(&last);
+    window.hover(before[0] + before[2] / 2.0, before[1] + 13.0);
+    for _ in 0..2 {
+        window.click(&last);
+    }
+    assert_eq!(window.rect(&last)[1], before[1]);
+    window.press(Key::Down);
+    assert!(window.row().contains("1. "), "its runs are there: {}", window.row());
+}
+
+// ------------------------------------------------------------ large and odd traces
+
+/// A page that puts this many jobs in the queue, one by one.
+fn crowded(queries: usize) -> Analysis {
+    let mut r = recorder::Recorder::new(7, NOW + 5000);
+    r.php(20.0);
+    r.template("shop/index.twig", |r| {
+        for _ in 0..queries {
+            r.query("INSERT INTO `queue` (`channel`, `job`) VALUES (:qp0, :qp1)", 0.3);
+        }
+    });
+    r.php(5.0);
+    analyze(&r.finish("GET", "/crowded", 200))
+}
+
+fn analyze(trace: &Trace) -> Analysis {
+    let site = Site {
+        name: "harbour-museum".into(),
+        framework: Framework::Craft,
+    };
+    Analysis::new(trace, &site)
+}
+
+/// From spans of: number, number of the parent, name, start, length, attributes.
+fn odd(spans: &[(u32, u32, &str, f64, f64, Value)]) -> Analysis {
+    let nanoseconds = |ms: f64| ((NOW + 5000) * 1_000_000 + (ms * 1e6) as u64).to_string();
+    let spans: Vec<Value> = spans
+        .iter()
+        .map(|(id, parent, name, start, ms, attributes)| {
+            let pairs = attributes.as_object().unwrap().iter();
+            let attributes: Vec<Value> = pairs
+                .map(|(key, value)| match value.as_str() {
+                    Some(text) => json!({ "key": key, "value": { "stringValue": text } }),
+                    None => json!({ "key": key, "value": { "doubleValue": value } }),
+                })
+                .collect();
+            json!({
+                "traceId": "0dd", "spanId": format!("{id:016x}"),
+                "parentSpanId": if *parent == 0 { String::new() } else { format!("{parent:016x}") },
+                "flags": 0x100, "name": name, "kind": if *parent == 0 { 2 } else { 3 },
+                "startTimeUnixNano": nanoseconds(*start), "endTimeUnixNano": nanoseconds(start + ms),
+                "attributes": attributes, "status": {},
+            })
+        })
+        .collect();
+    let answer = json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": spans }] }] } });
+    analyze(&Trace::from_json(answer.to_string().as_bytes()).unwrap())
+}
+
+fn page() -> Value {
+    json!({ "http.request.method": "GET", "url.path": "/odd", "http.response.status_code": 200.0 })
+}
+
+fn call(path: &str) -> Value {
+    json!({ "http.request.method": "GET", "url.full": format!("https://prices.example/{path}") })
+}
+
+fn query(sql: &str) -> Value {
+    json!({ "db.system.name": "mysql", "db.query.text": sql })
+}
+
+#[test]
+fn five_thousand_runs_unfold_without_making_them_all() {
+    let mut window = Window::with(crowded(5000), LARGE);
+    window.press(Key::Enter);
+    assert!(window.row().contains("5,000× insert queue"), "{}", window.row());
+    window.press(Key::Right);
+    let made = |window: &Window| {
+        let elements = window.app.elements().into_iter();
+        elements
+            .filter(|e| e.key.as_ref().is_some_and(|key| key.starts_with("row-")))
+            .count()
+    };
+    assert!(made(&window) < 150, "{}", made(&window));
+    let [x, y, _, _] = window.rect("trace");
+    for _ in 0..400 {
+        window.app.wheel(x + 50.0, y + 50.0, -400.0);
+        window.app.frame(0.02);
+    }
+    window.wait(0.5);
+    let last = window.row_with("5,000. insert queue");
+    window.click(&last);
+    window.press(Key::Down);
+    assert!(
+        window.row().contains("5,000."),
+        "there is nothing below it: {}",
+        window.row()
+    );
+    assert!(made(&window) < 150);
+}
+
+#[test]
+fn a_statement_that_is_only_sometimes_slow_has_two_rows() {
+    let sql = "SELECT `total` FROM `orders` WHERE `id` = ?";
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 400.0, page())];
+    for (i, ms) in [2.0, 80.0, 2.0, 60.0, 2.0].into_iter().enumerate() {
+        spans.push((i as u32 + 2, 1, "PDO::query", 10.0 + 75.0 * i as f64, ms, query(sql)));
+    }
+    let mut window = Window::with(odd(&spans), LARGE);
+    assert_eq!(window.kind(), Kind::SlowQuery);
+    window.press(Key::Enter);
+    assert!(window.row().contains("2× orders 140 ms"), "{}", window.row());
+    let other = window.row_with("3× orders 6.0 ms");
+    assert!(!window.is_marked(&other));
+}
+
+#[test]
+fn starts_where_the_finding_takes_most_time() {
+    let mut r = recorder::Recorder::new(3, NOW + 5000);
+    for (template, runs) in [("menu.twig", 2), ("list.twig", 30), ("foot.twig", 3)] {
+        r.template(template, |r| {
+            (0..runs).for_each(|_| r.query("SELECT * FROM `prices` WHERE `id` = ?", 1.0))
+        });
+    }
+    let mut window = Window::with(analyze(&r.finish("GET", "/prices", 200)), LARGE);
+    window.click(&window.id_of(Kind::NPlusOne));
+    window.press(Key::Enter);
+    assert!(window.row().contains("30× prices"), "{}", window.row());
+    let others = ["2× prices", "3× prices"].map(|words| window.row_with(words));
+    assert!(others.iter().all(|key| window.is_marked(key)));
+}
+
+#[test]
+fn work_at_the_same_time_and_after_the_end_stays_in_its_place() {
+    let mut window = Window::with(
+        odd(&[
+            (1, 0, "GET /odd", 0.0, 1000.0, page()),
+            (2, 1, "GET", 100.0, 300.0, call("a")),
+            (3, 1, "GET", 200.0, 300.0, call("a")),
+            // Runs on after the request, and its child is longer than itself.
+            (4, 1, "render", 600.0, 100.0, json!({})),
+            (5, 4, "GET", 650.0, 900.0, call("late")),
+            (6, 1, "nothing", 550.0, 0.0, json!({})),
+        ]),
+        LARGE,
+    );
+    window.press(Key::Enter);
+    let width = window.rect("beat")[2];
+    let together = window.row_with("2× GET prices.example/a");
+    assert!(
+        window.words(&together).contains("400 ms"),
+        "each moment counts once: {}",
+        window.words(&together)
+    );
+    let late = window.row_with("GET prices.example/late");
+    assert!(window.words(&late).contains("350 ms"));
+    for ink in [ACCENT, DIM] {
+        if let Some([_, end]) = window.bars(&late, ink) {
+            assert!((end - width).abs() < 1.0);
+        }
+    }
+    let nothing = window.row_with("nothing 0.0 ms");
+    let [from, to] = window
+        .bars(&nothing, DIM)
+        .or(window.bars(&nothing, ACCENT))
+        .expect("still a bar");
+    assert!((from - width * 0.55).abs() < 1.5 && to - from < 4.0);
+}
+
+#[test]
+fn thirty_levels_and_long_names_leave_room_for_the_name_and_the_time() {
+    let long = format!("{}/a-very-long-template-name.twig", "deeply/nested/folder".repeat(20));
+    let mut names = Vec::new();
+    let mut spans = vec![(1, 0, "GET /odd", 0.0, 1000.0, page())];
+    for level in 1..=30_u32 {
+        let name = format!("{level}-{long}");
+        let template = json!({ "template.name": name, "template.engine": "twig", "template.kind": "render", "template.self_ms": 1.0 });
+        names.push((level, format!("twig {name}"), template));
+    }
+    for (level, name, template) in &names {
+        let level = *level;
+        spans.push((
+            level + 1,
+            level,
+            name,
+            f64::from(level),
+            1000.0 - 2.0 * f64::from(level),
+            template.clone(),
+        ));
+    }
+    for size in [LARGE, SMALL] {
+        let mut window = Window::with(odd(&spans), size);
+        window.click("Trace");
+        for _ in 0..70 {
+            window.press(Key::Right);
+        }
+        assert!(
+            window.words_in("inspector").join(" ").contains("30-deeply"),
+            "{:?}",
+            window.words_in("inspector")
+        );
+        let [left, _, _, _] = window.rect("beat");
+        let mut indents = Vec::new();
+        for key in window.rows() {
+            let words: Vec<_> = window.inside(&key).filter(|element| element.text.is_some()).collect();
+            let name = words
+                .iter()
+                .find(|element| element.text.as_ref().unwrap().contains("twig"))
+                .unwrap();
+            assert!(name.rect[2] >= 90.0, "{size:?}: {:?}", name.rect);
+            assert!(
+                words.iter().all(|element| element.rect[0] + element.rect[2] <= left),
+                "{size:?}"
+            );
+            indents.push(name.rect[0]);
+        }
+        assert!(
+            indents.is_sorted_by(|a, b| a < b),
+            "deeper is further to the right: {indents:?}"
+        );
+    }
+}
+
+#[test]
+fn a_trace_without_its_request_shows_what_is_there() {
+    let mut analysis = odd(&[
+        (
+            3,
+            2,
+            "PDO::query",
+            10.0,
+            5.0,
+            query("SELECT * FROM `carts` WHERE `id` = ?"),
+        ),
+        (
+            4,
+            2,
+            "PDO::query",
+            20.0,
+            5.0,
+            query("SELECT * FROM `carts` WHERE `id` = ?"),
+        ),
+        (6, 5, "GET", 30.0, 10.0, call("a")),
+    ]);
+    assert!(analysis.request.partial);
+    analysis.request.page_load = true;
+    let mut window = Window::with(analysis, LARGE);
+    window.click("Trace");
+    let rows = window.all_rows();
+    assert!(rows[0].starts_with("the request 30 ms"), "{rows:?}");
+    assert!(
+        rows[1].contains("2× carts 10 ms") && rows[2].contains("GET prices.example/a"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_request_of_no_time_at_all_can_be_opened() {
+    let mut window = Window::with(
+        odd(&[(1, 0, "GET /odd", 0.0, 0.0, page()), (2, 1, "x", 0.0, 0.0, json!({}))]),
+        LARGE,
+    );
+    window.click("Trace");
+    assert_eq!(window.rows().len(), 2);
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    let [x, y, width, _] = window.rect("beat");
+    window.hover(x + width / 2.0, y + 50.0);
+    assert!(window.row().contains('x'));
+}

@@ -60,7 +60,6 @@ pub struct State {
     pub(crate) picked: bool,
     pub(crate) follow: Follow,
     pub(crate) tab: Tab,
-    #[expect(dead_code, reason = "the trace isn't built yet")]
     pub(crate) trace: Trace,
     pub(crate) compare: Compare,
     pub(crate) pane: Pane,
@@ -144,6 +143,7 @@ impl State {
         self.pointer = None;
         self.peek = None;
         self.follow.selected(&self.snapshot, trace_id);
+        trace::reset(self, tx);
     }
 
     /// Selects it by itself, with the list and its detail at the top. Other pages can have a finding with the same ID.
