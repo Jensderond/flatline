@@ -396,13 +396,13 @@ fn asks_the_other_projects_now_and_then() {
     }
     following.look();
     assert_eq!(mac.borrow().asked, ["blog", "wiki"], "not the open one");
-    // Their answers come from other threads.
+    // Their answers come from other threads, perhaps already during that look.
     let answered = (0..200).any(|_| {
         thread::sleep(Duration::from_millis(5));
-        following.look()
+        following.look();
+        following.snapshot().projects[0].newest_ms == Some(40_000)
     });
     assert!(answered);
-    assert_eq!(following.snapshot().projects[0].newest_ms, Some(40_000));
     assert_eq!(following.snapshot().open.as_deref(), Some("shop"), "it stays open");
 }
 
