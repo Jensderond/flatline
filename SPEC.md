@@ -189,7 +189,8 @@ other Jaeger servers, using the web UI from another computer or phone, light mod
 Outcomes are in `LEARNINGS.md`. 1, 2 and 4 are confirmed through route 1. 3 is met:
 about 3% on the Craft test site's homepage. 5 is confirmed on
 processor time and still has to be watched on an unlocked screen. 6 is confirmed. For 7,
-Jaeger's API is light enough and `ddev list` is not.
+Jaeger's API is light enough and `ddev list` is not. 8 is confirmed in Chrome and in
+WebKit; Safari itself still has to be seen.
 
 1. The distro's PHP extension can hook Twig and Blade rendering from outside the
    project, without Composer.

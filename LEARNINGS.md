@@ -50,3 +50,15 @@ What turned out different from, or more precise than, what the spec assumed.
   Paired, the extra measuring adds about 3% (21 ms), well under the 10% aim. Tracing itself adds about 30%.
 - Read `template.total_ms` from the root span for totals, and say so when `template.unmeasured` is
   above 0 (templates inside a Fiber or an unread stream).
+
+## Rune in the browser (tested 2026-12-25)
+
+- **One Rune UI can serve both the Mac app and the browser.** Same revision; Chrome and WebKit scroll
+  3,200 spans at 60 frames/s and differ in no pixel from the native window. Starts in about 0.5 s, 5.4 MB
+  compressed. Without WebGPU it still draws, at about 30 frames/s.
+- One binary: Docker, files, Jaeger and the analysis stay native; the browser gets finished snapshots.
+- A foreign `Host` or `Origin` gets a 403, also with DNS rebinding from a real Chrome.
+- Rune's default `jspi` feature must be off for Safari. WebKit sometimes shows the previous
+  frame after a single redraw; to be watched in real Safari.
+- The web target is experimental. If it lets us down, a separate HTML front end on the same core
+  stays possible, so the core must not depend on Rune.
