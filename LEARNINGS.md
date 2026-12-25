@@ -81,3 +81,9 @@ What turned out different from, or more precise than, what the spec assumed.
 - With its window fully covered, App Nap made Flatline miss the 3 second limit: stalls of up to 8 s,
   against 0.8 s with App Nap off. Turning it off cost no measurable processor time. A tool that sits behind
   the browser has to ask macOS not to do this.
+
+## Queries that lose their SQL (2026-12-25)
+
+- On pages with more than 512 spans, OpenTelemetry's PDO code can lose the link between running a prepared
+  statement and its SQL: 145 of 400 runs in a test. Flatline calls these "Repeated query, unknown SQL"
+  and gives no advice that needs the SQL. The add-on is getting a setting that keeps it.
