@@ -944,7 +944,7 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
     let not_measured = if model.trace.is_complete() {
         "not measured"
     } else {
-        "not in yet"
+        "not received"
     };
     let most = |identical: bool| {
         let rows = model.statements.iter().filter(|row| !identical || row.identical);

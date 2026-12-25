@@ -14,6 +14,9 @@ struct Mac {
     projects: Vec<Project>,
     docker_off: bool,
     docker_silent: bool,
+    docker_hangs: bool,
+    /// Projects of which reading the answer of Jaeger panics.
+    broken: Vec<&'static str>,
     /// Projects of which Jaeger gives no answer, and those of which it never comes back with one.
     silent: Vec<&'static str>,
     hanging: Vec<&'static str>,
@@ -25,15 +28,22 @@ struct Mac {
 }
 
 impl Projects for Rc<RefCell<Mac>> {
-    fn running(&mut self) -> Result<Vec<Project>, DockerError> {
+    fn running(&mut self) -> Box<dyn FnOnce() -> Running + Send> {
         let mac = self.borrow();
-        if mac.docker_off {
+        let hangs = mac.docker_hangs;
+        let answer = if mac.docker_off {
             Err(DockerError::Off)
         } else if mac.docker_silent {
             Err(DockerError::Unreadable("timed out".into()))
         } else {
             Ok(mac.projects.clone())
-        }
+        };
+        Box::new(move || {
+            if hangs {
+                thread::sleep(Duration::from_secs(60));
+            }
+            answer
+        })
     }
 
     fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Arrivals + Send> {
@@ -45,7 +55,9 @@ impl Projects for Rc<RefCell<Mac>> {
         } else {
             Ok(mac.jaeger.remove(name).unwrap_or_default())
         };
+        let breaks = mac.broken.contains(&name);
         Box::new(move || {
+            assert!(!breaks, "on purpose");
             if hangs {
                 thread::sleep(Duration::from_secs(60));
             }
@@ -291,6 +303,7 @@ fn a_silent_jaeger_makes_the_requests_old_until_it_answers() {
     let (mac, mut following) = start();
     following.look();
     mac.borrow_mut().silent.push("shop");
+    passes(&mut following.jaeger, Duration::from_secs(2));
     assert!(!following.look(), "once can happen");
     passes(&mut following.jaeger, PATIENCE);
     assert!(following.look());
@@ -464,4 +477,31 @@ fn a_project_that_restarts_with_a_hanging_jaeger_stays_old() {
         following.look();
     }
     assert!(begin.elapsed() < QUICK);
+}
+
+#[test]
+fn with_docker_hanging_pages_still_come_in_and_projects_still_open() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().docker_hangs = true;
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![request("s3", 30)]);
+    let begin = Instant::now();
+    assert!(following.look());
+    assert_eq!(ids(&following.snapshot()), ["s3", "s2", "s1"]);
+    following.open("blog".into());
+    assert!(following.look());
+    assert_eq!(ids(&following.snapshot()), ["b1"]);
+    assert!(begin.elapsed() < 3 * QUICK, "{:?}", begin.elapsed());
+}
+
+#[test]
+fn a_question_that_panics_is_asked_again() {
+    let (mac, mut following) = start();
+    following.look();
+    mac.borrow_mut().broken.push("shop");
+    assert!(!following.look());
+    mac.borrow_mut().broken.clear();
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![request("s3", 30)]);
+    assert!(following.look());
+    assert_eq!(ids(&following.snapshot())[0], "s3");
 }

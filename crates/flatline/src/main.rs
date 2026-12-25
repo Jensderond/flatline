@@ -1,5 +1,6 @@
 //! `flatline` opens the window. `flatline inspect <project> [trace-id] [--json]` prints the analysis of one request.
 
+mod awake;
 mod live;
 mod local;
 mod print;
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if words.is_empty() {
+        awake::stay_awake();
         flatline_ui::app(live::Live::default()).run();
         return ExitCode::SUCCESS;
     }

@@ -150,6 +150,21 @@ fn old_data_stays_with_a_banner_and_without_a_bright_red() {
 }
 
 #[test]
+fn old_data_has_no_way_to_newer_requests_and_leaves_c_to_the_findings() {
+    let mut window = window_in("old-project-stopped", LARGE);
+    let older = window.trace_id(3);
+    window.click(&older);
+    assert!(window.app.find("newest").is_none() && window.shows("Not live"));
+    window.press(Key::Text("n".into()));
+    assert_eq!(window.on_screen(), older);
+    window.press(Key::Text("c".into()));
+    assert!(copied(&mut window).is_none());
+    window.snapshot.problem = None;
+    window.send();
+    assert!(window.shows("3 newer requests"));
+}
+
+#[test]
 fn old_data_becomes_live_again_by_itself() {
     let mut window = Window::open(LARGE);
     window.press(Key::Down);
@@ -241,7 +256,9 @@ fn a_request_that_broke_off_does_not_come_in_for_ever() {
     let window = window_in("broken-off", LARGE);
     assert!(window.shows("Incomplete") && window.shows("nothing more came") && window.shows("unknown page"));
     assert!(window.words_in(&window.trace_id(0)).contains(&"incomplete".to_owned()));
-    assert!(!window.shows("coming in") && !window.shows("Still"));
+    assert!(!window.shows("coming in") && !window.shows("so far") && !window.shows("in yet"));
+    assert!(!window.shows("Still"));
+    assert_eq!(window.words_in("Files"), ["Files", "not", "received"]);
 }
 
 #[test]

@@ -4,11 +4,13 @@ use flatline_core::{Analysis, Layer, LayerTime, texts};
 use rune::{El, col, el, row, text};
 
 use crate::controls::edge_right;
+use crate::names;
 use crate::state::State;
 use crate::theme::*;
 
 pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let reds = state.reds();
+    let coming_in = names::is_coming_in(analysis, state.window.now_ms.get());
     let (side, top) = layout.pick((18.0, 12.0), (20.0, 18.0));
     el().w(layout.left)
         .h(layout.band - 1.0)
@@ -17,14 +19,14 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
                 .absolute(side, top)
                 .w(layout.left - 1.0 - 2.0 * side)
                 .justify_between()
-                .child(figure(analysis, layout, reds))
+                .child(figure(analysis, layout, reds, coming_in))
                 .child(counts(analysis, layout)),
         )
-        .child(layers(analysis, layout, reds))
+        .child(layers(analysis, layout, reds, coming_in))
         .child(edge_right(HAIR))
 }
 
-fn figure(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
+fn figure(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> El {
     let ms = analysis.totals.duration_ms;
     let (number, unit) = match ms {
         ms if ms >= 9995.0 => (format!("{:.1}", ms / 1000.0), "s"),
@@ -42,7 +44,7 @@ fn figure(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
     } else {
         reds.ink
     });
-    let so_far = partial.then(|| text("so far").font(ui(13.0, 18.0, 500.0)).color(ink).ml(8.0));
+    let so_far = coming_in.then(|| text("so far").font(ui(13.0, 18.0, 500.0)).color(ink).ml(8.0));
     row()
         .key("figure")
         .label(texts::time(ms))
@@ -92,7 +94,7 @@ fn counts(analysis: &Analysis, layout: &Layout) -> El {
 }
 
 /// A bar with a drip for every layer, as long as its share of the time.
-fn layers(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
+fn layers(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> El {
     let (side, top, bottom) = match layout.size {
         Size::Small => (18.0, 80.0, 8.0),
         Size::Medium | Size::Large => (20.0, 102.0, 14.0),
@@ -109,7 +111,7 @@ fn layers(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
         } else {
             0.0
         };
-        layer(row, long, measured, analysis, layout, reds)
+        layer(row, long, measured, analysis, layout, reds, coming_in)
     });
     el().key("layers")
         .absolute(side, top)
@@ -123,7 +125,15 @@ fn layers(analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
 }
 
 /// `long`: the drip. `measured`: whether all layers are.
-fn layer(row: &LayerTime, long: f32, measured: bool, analysis: &Analysis, layout: &Layout, reds: Reds) -> El {
+fn layer(
+    row: &LayerTime,
+    long: f32,
+    measured: bool,
+    analysis: &Analysis,
+    layout: &Layout,
+    reds: Reds,
+    coming_in: bool,
+) -> El {
     let name = match row.layer {
         Layer::Database => "Database",
         Layer::Templates => "Templates",
@@ -145,7 +155,11 @@ fn layer(row: &LayerTime, long: f32, measured: bool, analysis: &Analysis, layout
     let Some(time) = row.time else {
         let style = ui(11.0, 14.0, 400.0);
         // The totals come with the last span.
-        let missing = if analysis.request.partial { "in yet" } else { "measured" };
+        let missing = match (analysis.request.partial, coming_in) {
+            (_, true) => "in yet",
+            (true, false) => "received",
+            (false, false) => "measured",
+        };
         return column
             .help(format!("{name}: not {}", missing.to_lowercase()))
             .child(soft(name, style))

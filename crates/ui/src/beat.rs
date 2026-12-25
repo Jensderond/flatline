@@ -576,7 +576,9 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     let unmeasured = analysis.heartbeat.gaps.iter();
     let (inner, template) = running(analysis, ms);
     if ms > analysis.totals.duration_ms {
-        lines.push(plain("not in yet".to_owned()));
+        let coming_in = names::is_coming_in(analysis, state.window.now_ms.get());
+        let words = if coming_in { "not in yet" } else { "not received" };
+        lines.push(plain(words.to_owned()));
     } else if unmeasured.into_iter().any(|gap| gap.start_ms <= ms && ms <= gap.end_ms) {
         lines.push(plain("nothing measured".to_owned()));
     } else if let Some(inner) = inner {

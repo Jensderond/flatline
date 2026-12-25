@@ -77,7 +77,10 @@ impl Feed {
             let Ok(Some(json)) = json else {
                 continue;
             };
-            let Ok(trace) = Trace::from_json(&json) else { continue };
+            // One that can't be read doesn't take the others along.
+            let Ok(Ok(trace)) = std::panic::catch_unwind(|| Trace::from_json(&json)) else {
+                continue;
+            };
             self.remember(summary, trace.is_complete());
             arrivals.push(Arrival { trace, json });
         }

@@ -1,6 +1,7 @@
 //! The running projects and the requests of the open one, followed on a thread of its own.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -24,18 +25,18 @@ const QUICK: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 100 
 /// Per project, as many as Jaeger keeps.
 const MOST_REQUESTS: usize = 100;
 
+/// What is asked runs on a thread of its own, so that something that hangs holds nothing else up.
+type Running = Result<Vec<Project>, DockerError>;
 type Arrivals = Result<Vec<Analysis>, JaegerError>;
-/// Those of the project with this name.
-type Fetched = (String, Arrivals);
+/// For answers from threads, with the name of the project.
+type Line<T> = (Sender<(String, T)>, Receiver<(String, T)>);
 
 /// What is asked about the projects on this Mac.
 pub trait Projects {
-    fn running(&mut self) -> Result<Vec<Project>, DockerError>;
+    fn running(&mut self) -> Box<dyn FnOnce() -> Running + Send>;
     /// Requests that are new, or that have grown, since the last time.
-    /// Runs on a thread of its own as well, so that a project can be left while its Jaeger hangs.
     fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Arrivals + Send>;
     /// Looks up when the newest request started, if there is one after `known`. Both in milliseconds since 1970.
-    /// It runs on a thread of its own, so that a Jaeger that hangs doesn't hold up the open project.
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send>;
 }
 
@@ -70,6 +71,21 @@ impl Source for Live {
             open.send(project.to_owned()).ok();
         }
     }
+}
+
+/// Answers on another thread. Also when the question panics: who asked waits for it.
+fn ask<T: Send + 'static>(
+    answers: &Sender<(String, T)>,
+    name: &str,
+    question: impl FnOnce() -> T + Send + 'static,
+    otherwise: T,
+) {
+    let (answers, name) = (answers.clone(), name.to_owned());
+    thread::spawn(move || {
+        let answer = catch_unwind(AssertUnwindSafe(question)).unwrap_or(otherwise);
+        // Without a listener the window is closed.
+        answers.send((name, answer)).ok();
+    });
 }
 
 /// Runs until the window is gone.
@@ -122,11 +138,14 @@ struct Following<P> {
     source: P,
     docker_off: bool,
     docker: Contact,
+    /// The running projects, from a thread, and whether that answer isn't there yet.
+    running: Line<Running>,
+    listing: bool,
     projects: Vec<Known>,
     /// The newest request per project, from the threads that looked it up.
-    answers: (Sender<Answer>, Receiver<Answer>),
+    answers: Line<Option<u64>>,
     /// New requests per project, also from threads.
-    arrivals: (Sender<Fetched>, Receiver<Fetched>),
+    arrivals: Line<Arrivals>,
     looked: Option<Instant>,
     open: Option<String>,
     /// The open project doesn't run any more. It stays open until another one is chosen.
@@ -139,9 +158,6 @@ struct Following<P> {
     /// Newest first, per project. Those of a project that isn't open stay, because Jaeger may lose them.
     requests: HashMap<String, Vec<Arc<Analysis>>>,
 }
-
-/// The name of a project, and when its newest request started if that is news.
-type Answer = (String, Option<u64>);
 
 struct Known {
     listed: Listed,
@@ -159,6 +175,8 @@ impl<P: Projects> Following<P> {
             source,
             docker_off: false,
             docker: Contact::default(),
+            running: channel(),
+            listing: false,
             projects: Vec::new(),
             answers: channel(),
             arrivals: channel(),
@@ -215,7 +233,15 @@ impl<P: Projects> Following<P> {
     }
 
     fn look_at_projects(&mut self) -> bool {
-        let projects = match self.source.running() {
+        if !std::mem::replace(&mut self.listing, true) {
+            let hung = Err(DockerError::Unreadable("no answer".to_owned()));
+            ask(&self.running.0, "docker", self.source.running(), hung);
+        }
+        let Ok((_, running)) = self.running.1.recv_timeout(QUICK) else {
+            return false;
+        };
+        self.listing = false;
+        let projects = match running {
             Ok(projects) => {
                 self.docker_off = false;
                 self.docker.heard(true);
@@ -281,9 +307,7 @@ impl<P: Projects> Following<P> {
             if is_due && !known.waiting {
                 (known.asked, known.waiting) = (Some(Instant::now()), true);
                 let look_up = self.source.newest(&known.listed.project, known.listed.newest_ms);
-                let (name, answers) = (known.listed.project.name.clone(), self.answers.0.clone());
-                // Without a listener the window is closed.
-                thread::spawn(move || answers.send((name, look_up())).ok());
+                ask(&self.answers.0, &known.listed.project.name, look_up, None);
             }
         }
         let until = Instant::now() + WAIT_FOR_OTHERS;
@@ -323,8 +347,7 @@ impl<P: Projects> Following<P> {
             } else if !known.fetching {
                 known.fetching = true;
                 let look_up = self.source.arrivals(&known.listed.project);
-                let (name, arrivals) = (known.listed.project.name.clone(), self.arrivals.0.clone());
-                thread::spawn(move || arrivals.send((name, look_up())).ok());
+                ask(&self.arrivals.0, &known.listed.project.name, look_up, Ok(Vec::new()));
             }
         }
         let until = Instant::now() + QUICK;

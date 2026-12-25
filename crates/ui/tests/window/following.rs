@@ -88,6 +88,33 @@ fn a_detail_that_is_scrolled_is_being_read_and_stays_where_it_is() {
 }
 
 #[test]
+fn another_page_with_the_same_finding_starts_at_its_top() {
+    for way in ["newest", "n", "row", "by itself"] {
+        let mut window = Window::open((1200.0, 600.0));
+        let detail = format!("detail-{}", window.id_of(Kind::NPlusOne));
+        let top = window.rect("whole")[1];
+        wheel(&mut window, &detail, 120.0);
+        let mut other = same_page(1);
+        other.request.path = "/other".into();
+        if way == "by itself" {
+            // The page on screen falls off the list.
+            window.snapshot.requests.remove(0);
+        }
+        window.arrives(other);
+        match way {
+            "newest" => window.click("newest"),
+            "n" => window.press(Key::Text("n".into())),
+            "row" => window.click(&window.trace_id(0)),
+            _ => {}
+        }
+        window.wait(0.3);
+        assert_eq!((window.path(), window.rect("whole")[1]), ("/other", top), "{way}");
+        window.arrives(other_page(4));
+        assert_eq!(window.path(), "/about", "{way}: following again");
+    }
+}
+
+#[test]
 fn a_picked_finding_that_is_gone_makes_place_for_the_first() {
     let mut window = Window::open(SMALL);
     window.click(&window.id_of(Kind::SlowQuery));
@@ -167,6 +194,13 @@ fn the_button_says_that_a_newer_request_failed_and_skips_the_background() {
     assert!(window.shows("1 newer request"));
     assert_eq!(window.boxes_in("newest", RED).len(), 1);
     assert_eq!(window.words_in("newest"), ["500", "1 newer request"]);
+    window.snapshot.requests[1] = Arc::new({
+        let mut missing = window.snapshot.requests[1].as_ref().clone();
+        missing.request.status = Some(404);
+        missing
+    });
+    window.send();
+    assert_eq!(window.words_in("newest"), ["404", "1 newer request"]);
     window.click("newest");
     assert_eq!(window.path(), "/checkout");
     assert!(window.shows("Live"));

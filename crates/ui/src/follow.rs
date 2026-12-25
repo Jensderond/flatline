@@ -256,7 +256,7 @@ fn keep_finding(state: &mut State, old: Option<&Analysis>, used: Use, tx: &mut T
     }
     // The first finding gets selected, so it has to be in sight.
     if !same || (!was_first && state.finding().is_none()) {
-        tx.scroll_to_instant("findings", 0.0, 0.0);
+        state.show_first_finding(tx);
     }
 }
 

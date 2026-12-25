@@ -277,7 +277,10 @@ pub(crate) fn measuring(state: &State, analysis: &Analysis) -> Option<[El; 2]> {
 /// Instead of the list of findings and the detail: what was checked.
 pub(crate) fn without_findings(analysis: &Analysis, layout: &Layout) -> El {
     let (title, words) = if analysis.request.partial {
-        ("No findings so far", "What has come in stayed under these limits.")
+        (
+            "No findings in this part",
+            "What has come in stayed under these limits.",
+        )
     } else {
         ("No findings", "Everything stayed under these limits.")
     };

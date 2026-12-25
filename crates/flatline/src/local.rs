@@ -1,7 +1,8 @@
 //! The projects on this Mac: Docker says which run, and each has its own Jaeger.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flatline_core::{Analysis, Docker, DockerError, Feed, Jaeger, JaegerError, Project};
@@ -13,27 +14,37 @@ const PERIOD: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub struct Local {
-    docker: Docker,
+    docker: Arc<Mutex<Docker>>,
     /// What was seen already, per project.
-    feeds: HashMap<String, Arc<Mutex<Feed>>>,
+    feeds: Arc<Mutex<HashMap<String, Arc<Mutex<Feed>>>>>,
+}
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Projects for Local {
-    fn running(&mut self) -> Result<Vec<Project>, DockerError> {
-        let projects = self.docker.projects()?;
-        self.feeds
-            .retain(|name, _| projects.iter().any(|project| project.name == *name));
-        Ok(projects)
+    fn running(&mut self) -> Box<dyn FnOnce() -> Result<Vec<Project>, DockerError> + Send> {
+        let (docker, feeds) = (self.docker.clone(), self.feeds.clone());
+        Box::new(move || {
+            let projects = lock(&docker).projects()?;
+            lock(&feeds).retain(|name, _| projects.iter().any(|project| project.name == *name));
+            Ok(projects)
+        })
     }
 
     fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Result<Vec<Analysis>, JaegerError> + Send> {
         let (jaeger, site) = (Jaeger::of(project), project.site());
-        let feed = self.feeds.entry(project.name.clone()).or_default().clone();
+        let feed = lock(&self.feeds).entry(project.name.clone()).or_default().clone();
         Box::new(move || {
             // Without a Jaeger there is nothing to answer; the project says so itself.
             let Some(jaeger) = jaeger else { return Ok(Vec::new()) };
-            let arrivals = feed.lock().unwrap_or_else(PoisonError::into_inner).poll(&jaeger)?;
-            let analyses = arrivals.iter().map(|arrival| Analysis::new(&arrival.trace, &site));
+            let arrivals = lock(&feed).poll(&jaeger)?;
+            // One that can't be analysed doesn't take the others along.
+            let analyses = arrivals.iter().filter_map(|arrival| {
+                let analysis = AssertUnwindSafe(|| Analysis::new(&arrival.trace, &site));
+                catch_unwind(analysis).ok()
+            });
             Ok(analyses.collect())
         })
     }

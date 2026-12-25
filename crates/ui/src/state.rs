@@ -137,13 +137,21 @@ impl State {
             return;
         }
         self.request = Some(trace_id.to_owned());
-        self.finding = self.first_finding();
-        self.picked = false;
+        self.show_first_finding(tx);
         self.pointer = None;
         self.peek = None;
         self.follow.selected(&self.snapshot, trace_id);
-        // The first finding is selected, so it has to be in sight.
+    }
+
+    /// Selects it by itself, with the list and its detail at the top. Other pages can have a finding with the same ID.
+    pub(crate) fn show_first_finding(&mut self, tx: &mut Tx) {
+        self.finding = self.first_finding();
+        self.picked = false;
+        self.window.scrolled.set(false);
         tx.scroll_to_instant("findings", 0.0, 0.0);
+        if let Some(id) = &self.finding {
+            tx.scroll_to_instant(format!("detail-{id}"), 0.0, 0.0);
+        }
     }
 
     pub(crate) fn select_finding(&mut self, id: &str) {
