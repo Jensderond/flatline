@@ -200,6 +200,8 @@ pub fn choices(key: &'static str, label: &'static str, options: impl IntoIterato
             .a11y_selected(on)
             .focusable(true)
             .focus_selected(on)
+            // Inside, or the next one lies over it.
+            .focus_ring(2.0, -2.0, color(SECOND))
             .h(24.0)
             .px(12.0)
             .radius(5.0)
