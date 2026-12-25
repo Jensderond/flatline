@@ -73,7 +73,9 @@ impl Projects for Rc<RefCell<Mac>> {
         let hangs = mac.hanging.contains(&project.name.as_str());
         let second = mac.traces.get(trace_id).copied();
         let trace_id = trace_id.to_owned();
+        let breaks = mac.broken.contains(&project.name.as_str());
         Box::new(move || {
+            assert!(!breaks, "on purpose");
             if hangs {
                 thread::sleep(Duration::from_secs(60));
             }
@@ -672,4 +674,43 @@ fn a_jaeger_that_hangs_does_not_hold_up_pinning_or_leaving() {
         (pinned(&following).as_deref(), following.snapshot().pin_problem),
         (Some("s2"), None)
     );
+}
+
+#[test]
+fn a_question_about_a_pin_that_panics_is_answered_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mac, mut following) = start_with_pins(folder.path());
+    mac.borrow_mut().broken.push("shop");
+    following.pin("shop", Some("s1".into()));
+    assert!(following.pinning.is_empty(), "nobody waits for it any more");
+    assert!(following.snapshot().pin_problem.unwrap().contains("can’t be read"));
+    mac.borrow_mut().broken.clear();
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+}
+
+#[test]
+fn with_docker_hanging_a_request_can_be_pinned() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mac, mut following) = start_with_pins(folder.path());
+    mac.borrow_mut().docker_hangs = true;
+    following.looked = None;
+    following.look();
+    following.pin("shop", Some("s1".into()));
+    assert_eq!(pinned(&following).as_deref(), Some("s1"));
+}
+
+#[test]
+fn a_pin_that_is_awaited_does_not_hold_up_a_project_without_jaeger() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mac, mut following) = start_with_pins(folder.path());
+    mac.borrow_mut().projects[2].jaeger = None;
+    following.looked = None;
+    following.look();
+    mac.borrow_mut().hanging.push("shop");
+    following.pin("shop", Some("s1".into()));
+    following.open("wiki".into());
+    assert!(following.look(), "it doesn't wait for the pin of another project");
+    assert_eq!(following.snapshot().open.as_deref(), Some("wiki"));
+    assert!(following.snapshot().problem.is_some());
 }
