@@ -85,6 +85,18 @@ fn a_picked_finding_that_is_gone_makes_place_for_the_first() {
 }
 
 #[test]
+fn the_first_finding_stays_the_first_when_nobody_picked_it() {
+    let mut window = Window::open(LARGE);
+    let mut other_order = same_page(5);
+    let first = &mut other_order.findings[0];
+    assert_eq!(first.kind, Kind::NPlusOne);
+    first.cost_ms = 1.0;
+    other_order.groups.clear();
+    window.arrives(other_order);
+    assert_eq!(window.kind(), Kind::TemplateRenderedOften);
+}
+
+#[test]
 fn nothing_takes_the_place_of_an_older_request() {
     let mut window = Window::open(LARGE);
     let old = window.trace_id(6);
@@ -228,10 +240,12 @@ fn the_toolbar_has_room_for_the_button_in_a_small_window() {
     long.request.path = "/a-very-long-path/that-goes-on/".repeat(4);
     window.arrives(long);
     window.press(Key::Down);
+    let says_how_old = |window: &Window| window.words_in("toolbar").iter().any(|words| words.ends_with(" ago"));
+    assert!(says_how_old(&window));
     for second in 2..14 {
         window.arrives(other_page(second));
     }
-    assert!(window.shows("12 newer requests"));
+    assert!(window.shows("12 newer requests") && !says_how_old(&window));
     let [x, _, width, _] = window.rect("newest");
     assert!(x + width <= window.rect("pin")[0]);
     let keys = window.rect("keys");

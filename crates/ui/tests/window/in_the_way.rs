@@ -78,6 +78,15 @@ fn every_state_fits_in_the_smallest_window() {
 }
 
 #[test]
+fn without_requests_nothing_is_old() {
+    for name in states::NAMES {
+        let snapshot = states::snapshot(name, NOW).unwrap();
+        let old = name.starts_with("old-") && name != "old-tracing-off";
+        assert_eq!(snapshot.is_old(), old, "{name}");
+    }
+}
+
+#[test]
 fn installing_takes_two_commands() {
     let mut window = window_in("no-addon", LARGE);
     assert!(window.shows("Then restart the project:"));
@@ -204,7 +213,7 @@ fn what_is_coming_in_is_marked_and_promises_nothing() {
     assert!(window.shows("Still coming in") && window.shows("so far") && window.shows("waiting for more"));
     assert!(!window.shows("saves at most"));
     assert_eq!(window.words_in("Files"), ["Files", "not", "in yet"]);
-    assert!(!window.shows("aren’t measured"), "that isn't known yet");
+    assert!(!window.shows("Templates and files"), "that isn't known yet");
     // The line ends at four fifths of the width. After it there are dots.
     let base = 239.0 - 24.0;
     let colours = window.beat_at(base - (base - 44.0_f32) * 0.13);

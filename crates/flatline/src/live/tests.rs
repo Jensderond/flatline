@@ -303,6 +303,14 @@ fn a_silent_jaeger_makes_the_requests_old_until_it_answers() {
     mac.borrow_mut().silent.clear();
     assert!(following.look());
     assert!(following.snapshot().problem.is_none());
+
+    // Also when it answered just before.
+    let address = mac.borrow_mut().projects[1].jaeger.take();
+    following.look();
+    mac.borrow_mut().silent.push("shop");
+    mac.borrow_mut().projects[1].jaeger = address;
+    following.look();
+    assert_eq!(following.snapshot().problem, Some(Problem::JaegerSilent));
 }
 
 #[test]
@@ -329,6 +337,11 @@ fn tracing_can_go_off_and_on_while_the_requests_stay() {
         (Some(Problem::TracingOff), false)
     );
     assert_eq!(ids(&snapshot), ["s2", "s1"]);
+    mac.borrow_mut().silent.push("shop");
+    passes(&mut following.jaeger, PATIENCE);
+    following.look();
+    assert!(following.snapshot().is_old(), "that matters more");
+    mac.borrow_mut().silent.clear();
     mac.borrow_mut().projects[1].tracing = true;
     mac.borrow_mut().projects[1].insights = false;
     assert!(following.look());
