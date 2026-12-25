@@ -12,14 +12,31 @@ use std::time::Duration;
 
 use flatline_core::{Analysis, Docker, Feed, Jaeger, Problem, Project, Trace, texts};
 
-const USAGE: &str = "Usage: flatline
-       flatline web [--port <port>] [--no-open]
-       flatline inspect <project> [trace-id] [--json]
+const USAGE: &str = "\
+Shows what made a page of a local DDEV site slow.
 
-Shows what made a request of a running DDEV project slow, in a window that follows the pages you load.
-`web` shows the same in your browser, at http://127.0.0.1:4170 or another port. Only this Mac can reach it.
-`inspect` prints it instead. Without a trace ID: the last page that was loaded.";
+Usage:
+  flatline                                         open the window
+  flatline web [--port <port>] [--no-open]         show the same in your browser
+  flatline inspect <project> [trace-id] [--json]   print the findings of one request
+  flatline --help | --version
 
+web      Only this Mac can reach it, at http://127.0.0.1:4170 or the port you choose.
+         --no-open starts it without opening the browser.
+inspect  Without a trace ID: the last page that was loaded. --json prints everything Flatline knows.";
+
+const TRY_HELP: &str = "`flatline --help` shows what you can type.";
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Help,
+    Version,
+    Window,
+    Web(web::Options),
+    Inspect(Arguments),
+}
+
+#[derive(Debug, PartialEq)]
 struct Arguments {
     project: String,
     trace_id: Option<String>,
@@ -31,38 +48,35 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|word| word.to_string_lossy().into_owned())
         .collect();
-    if words.iter().any(|word| word == "--help" || word == "-h") {
-        println!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-    if words.is_empty() {
-        awake::stay_awake();
-        flatline_ui::app(live::Live::default()).run();
-        return ExitCode::SUCCESS;
-    }
-    if words[0] == "web" {
-        let Some(options) = read_web_options(&words[1..]) else {
-            eprintln!("{USAGE}");
+    let command = match read(&words) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("flatline: {message}\n{TRY_HELP}");
             return ExitCode::from(2);
-        };
-        awake::stay_awake();
-        return match web::run(&options) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("flatline: {message}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    let Some(arguments) = read_arguments(&words) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    };
-    match inspect(&arguments) {
-        Ok(output) => {
-            print::to_stdout(&output);
-            ExitCode::SUCCESS
         }
+    };
+    let result = match command {
+        Command::Help => {
+            print::to_stdout(USAGE);
+            Ok(())
+        }
+        Command::Version => {
+            print::to_stdout(concat!("flatline ", env!("CARGO_PKG_VERSION")));
+            Ok(())
+        }
+        Command::Window => {
+            awake::stay_awake();
+            flatline_ui::app(live::Live::default()).run();
+            Ok(())
+        }
+        Command::Web(options) => {
+            awake::stay_awake();
+            web::run(&options)
+        }
+        Command::Inspect(arguments) => inspect(&arguments).map(|output| print::to_stdout(&output)),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("flatline: {message}");
             ExitCode::FAILURE
@@ -70,24 +84,44 @@ fn main() -> ExitCode {
     }
 }
 
-fn read_arguments(words: &[String]) -> Option<Arguments> {
+/// What was typed after `flatline`, or what is wrong with it.
+fn read(words: &[String]) -> Result<Command, String> {
+    if words.iter().any(|word| word == "--help" || word == "-h") {
+        return Ok(Command::Help);
+    }
+    match words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
+        None => Ok(Command::Window),
+        Some(("--version" | "-V", [])) => Ok(Command::Version),
+        Some(("web", rest)) => read_web_options(rest).map(Command::Web),
+        Some(("inspect", rest)) => read_arguments(rest).map(Command::Inspect),
+        Some(("--version" | "-V", [word, ..])) => Err(format!("“{word}” can’t go with --version.")),
+        Some((word, _)) => Err(format!("there is no “{word}”.")),
+    }
+}
+
+fn read_arguments(words: &[String]) -> Result<Arguments, String> {
     let (options, names): (Vec<&String>, Vec<&String>) = words.iter().partition(|word| word.starts_with('-'));
-    if options.iter().any(|option| *option != "--json") {
-        return None;
+    if let Some(option) = options.iter().find(|option| **option != "--json") {
+        return Err(format!("inspect has no option “{option}”, only --json."));
     }
     let (project, trace_id) = match names.as_slice() {
-        [command, project] if *command == "inspect" => (project, None),
-        [command, project, trace_id] if *command == "inspect" => (project, Some((*trace_id).clone())),
-        _ => return None,
+        [] => return Err("inspect needs the name of a running project, as in `flatline inspect my-site`.".to_owned()),
+        [project] => (project, None),
+        [project, trace_id] => (project, Some((*trace_id).clone())),
+        [_, _, word, ..] => {
+            return Err(format!(
+                "inspect takes a project and a trace ID, so “{word}” is too much."
+            ));
+        }
     };
-    Some(Arguments {
+    Ok(Arguments {
         project: (*project).clone(),
         trace_id,
         json: !options.is_empty(),
     })
 }
 
-fn read_web_options(words: &[String]) -> Option<web::Options> {
+fn read_web_options(words: &[String]) -> Result<web::Options, String> {
     let mut options = web::Options {
         port: flatline_ui::PORT,
         open: true,
@@ -96,12 +130,16 @@ fn read_web_options(words: &[String]) -> Option<web::Options> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--no-open" => options.open = false,
-            // Below it are the ports of the system. A browser also leaves 80 out of the address.
-            "--port" => options.port = words.next()?.parse().ok().filter(|port| *port >= 1024)?,
-            _ => return None,
+            "--port" => {
+                let port = words.next().ok_or("--port needs a number, as in --port 4171.")?;
+                // Below it are the ports of the system. A browser also leaves 80 out of the address.
+                let number = port.parse().ok().filter(|port| *port >= 1024);
+                options.port = number.ok_or_else(|| format!("“{port}” can’t be the port: use 1024 to 65535."))?;
+            }
+            _ => return Err(format!("web has no “{word}”, only --port and --no-open.")),
         }
     }
-    Some(options)
+    Ok(options)
 }
 
 fn inspect(arguments: &Arguments) -> Result<String, String> {
@@ -194,4 +232,62 @@ fn notice(problem: Problem, project: Option<&Project>) -> String {
         format!("\n  {commands}")
     };
     format!("{}. {}{commands}", notice.title, notice.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(line: &str) -> Result<Command, String> {
+        let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        read(&words)
+    }
+
+    fn inspected(trace_id: Option<&str>, json: bool) -> Command {
+        Command::Inspect(Arguments {
+            project: "lab".to_owned(),
+            trace_id: trace_id.map(str::to_owned),
+            json,
+        })
+    }
+
+    #[test]
+    fn reads_every_command() {
+        assert_eq!(typed(""), Ok(Command::Window));
+        for help in ["--help", "-h", "web --help", "inspect -h"] {
+            assert_eq!(typed(help), Ok(Command::Help), "{help}");
+        }
+        for version in ["--version", "-V"] {
+            assert_eq!(typed(version), Ok(Command::Version), "{version}");
+        }
+        for (line, port, open) in [
+            ("web", 4170, true),
+            ("web --no-open", 4170, false),
+            ("web --port 5000 --no-open", 5000, false),
+        ] {
+            assert_eq!(typed(line), Ok(Command::Web(web::Options { port, open })), "{line}");
+        }
+        assert_eq!(typed("inspect lab"), Ok(inspected(None, false)));
+        assert_eq!(typed("inspect --json lab 4bf9"), Ok(inspected(Some("4bf9"), true)));
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        for (line, part) in [
+            ("wbe", "“wbe”"),
+            ("--jsn", "“--jsn”"),
+            ("--version web", "“web”"),
+            ("web 5000", "“5000”"),
+            ("web --port", "needs a number"),
+            ("web --port 80", "“80”"),
+            ("web --port many", "“many”"),
+            ("web --port 70000", "1024 to 65535"),
+            ("inspect", "name of a running project"),
+            ("inspect lab --xml", "“--xml”"),
+            ("inspect lab 4bf9 more", "“more”"),
+        ] {
+            let message = typed(line).expect_err(line);
+            assert!(message.contains(part), "{line}: {message}");
+        }
+    }
 }

@@ -39,6 +39,7 @@ const LONGEST_HEADERS: Duration = Duration::from_secs(if cfg!(test) { 1 } else {
 /// The answer when a page wants to pin a request that it doesn't have.
 const NOT_HERE: &str = "This request isn’t in the list any more, so it can’t be pinned";
 
+#[derive(Debug, PartialEq)]
 pub struct Options {
     pub port: u16,
     /// Whether to open the browser.
@@ -48,7 +49,10 @@ pub struct Options {
 /// Runs until it is stopped.
 pub fn run(options: &Options) -> Result<(), String> {
     if page::FILES.is_empty() {
-        return Err("this build has no page for the browser. Run scripts/build-web.sh and build again".to_owned());
+        return Err(
+            "this build has no page for the browser. Build it with ./install.sh, or run scripts/build-web.sh first"
+                .to_owned(),
+        );
     }
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
     let runtime = runtime.map_err(|error| error.to_string())?;

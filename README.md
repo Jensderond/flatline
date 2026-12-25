@@ -1,0 +1,216 @@
+<img src="docs/logo.svg" width="112" alt="The Flatline icon: two tired eyes with a flat line for eyelids">
+
+# Flatline
+
+Flatline shows what makes a page of your local PHP site slow. Load the page in
+your browser, and a moment later you see what cost the most time and how to fix
+it.
+
+![The Flatline window: a page of 1.73 seconds with its time line, the findings with the most expensive one first, and next to them an N+1 query with why it matters, the usual fix and its SQL](docs/findings.png)
+
+It is a Mac app that also runs in your browser, for Craft, Laravel and other PHP
+sites in [DDEV](https://ddev.com). It reads the traces that the
+[`ddev-otel-apm`](#the-ddev-otel-apm-add-on) add-on records.
+
+## What it finds
+
+| Finding                  | Shown when                                                       |
+| ------------------------ | ---------------------------------------------------------------- |
+| N+1 query                | the same query runs 10 times or more in a row                    |
+| Repeated query           | the same query runs 10 times or more, spread over the page       |
+| Duplicate query          | exactly the same query, values included, runs twice or more      |
+| Slow query               | one query takes 50 ms or more                                    |
+| Slow template            | a Twig or Blade template takes 50 ms or more itself              |
+| Template rendered often  | the same template renders 20 times or more                       |
+| Many file lookups        | PHP looks up 200 files or more, or the same one 10 times or more |
+| Slow or failed HTTP call | a call to another server takes 200 ms or more, or fails          |
+| Error                    | an exception, or an answer with a 5xx status                     |
+| Unexplained PHP time     | PHP is busy for 100 ms or more without a query, template or call |
+
+The most expensive finding comes first, and errors come before everything else.
+Red means that it needs attention. What only happens on a development site, such
+as a call to Vite, stands apart at the bottom.
+
+## Installation
+
+You need:
+
+- a Mac with Apple Silicon and macOS 13 or newer
+- [Rust](https://rustup.rs) 1.99 or newer, installed with `rustup`
+- Apple's command line tools: `xcode-select --install`
+- a DDEV project with the [add-on](#the-ddev-otel-apm-add-on)
+
+Then build and install Flatline:
+
+```bash
+git clone git@github.com:Jensderond/flatline.git
+cd flatline
+./install.sh
+```
+
+This puts `Flatline.app` in `/Applications`, or in `~/Applications` if you can't
+write there, and the `flatline` command in a folder on your PATH, such as
+`~/.local/bin`. The first build takes about 5 minutes and 5 GB of disk space,
+most of it in `target`, which you can delete afterwards.
+
+Set `FLATLINE_APPS` or `FLATLINE_BIN` to choose other folders.
+
+### Updates
+
+Flatline doesn't update itself. Get the new code and install again:
+
+```bash
+git pull
+./install.sh
+```
+
+### Uninstall
+
+This removes the app and the command, and keeps your pinned requests:
+
+```bash
+./install.sh --uninstall
+```
+
+Add `--pins` to remove those too.
+
+## The `ddev-otel-apm` add-on
+
+The add-on records what PHP does while it makes a page. It needs DDEV 1.24.3 or
+newer and PHP 8.2 to 8.6, and changes nothing in the code of your site.
+
+It isn't public: it is on Redkiwi's GitLab, so you need access to that. Clone it
+there, and then run this in the folder of your site:
+
+```bash
+ddev add-on get /path/to/ddev-otel-apm
+ddev restart
+ddev apm insights on
+```
+
+The last command also measures templates and file lookups. That part is new and
+isn't in the version on GitLab yet. Without it Flatline shows everything else,
+and says that it didn't measure those two.
+
+`ddev apm off` stops the recording and `ddev apm on` starts it again. If
+something is missing or off, Flatline says so and gives you the command.
+
+## Usage
+
+Open Flatline from Applications or with `flatline`, and load a page of your
+site. The page appears by itself within 3 seconds.
+
+The line at the top is the page from start to end: high where a lot happens, and
+dashed where PHP waits for one query or call. Select a finding to see where in
+the page it happened, why it matters, how much a fix can save, and its SQL or
+template. The **Trace** tab shows every step of the page in order.
+
+### In your browser
+
+```bash
+flatline web
+```
+
+This opens the same window at `http://127.0.0.1:4170`, until you press Ctrl+C.
+Use `--port 5000` for another port and `--no-open` to leave your browser alone.
+Only your own Mac can reach it, and other websites can't read it.
+
+### Check a fix
+
+Press `P` to pin a request, change your code, and load the page again. The
+**Compare** tab shows what is gone, better or worse:
+
+![The Compare tab: the page is 0.66 seconds faster than the pinned one, the N+1 query is gone, and two other findings are better](docs/compare.png)
+
+Two loads of the same page always differ a little, so load it a few times before
+you trust a small difference.
+
+### Copy for Claude Code
+
+Press `C` on a finding to copy it as a prompt: what is wrong, where, the SQL and
+the usual fix. Paste it in Claude Code, in the folder of your site.
+
+### Shortcuts
+
+| Key         | Action                                 |
+| ----------- | -------------------------------------- |
+| Up, Down    | Select a finding or a request          |
+| Left, Right | Go to the requests, or to the findings |
+| `F` `T` `D` | Show the findings, trace or compare    |
+| Enter       | Show the finding in the trace          |
+| Esc         | Go back                                |
+| `C`         | Copy the finding for Claude Code       |
+| `P`         | Pin this request                       |
+| `N`         | Go to the newest request               |
+| `/`         | Filter the requests                    |
+| `S`         | Switch to another project              |
+| `O`         | Open the request in Jaeger             |
+| `?`         | Show all shortcuts                     |
+
+### In a script
+
+`flatline inspect` prints the findings of the last page you loaded, for the DDEV
+project with that name. Add `--json` for everything Flatline knows about it:
+
+```bash
+flatline inspect my-site
+flatline inspect my-site --json
+```
+
+## How it works
+
+1. The add-on records every query, template and HTTP call of a page as a trace,
+   and counts the file lookups. It keeps the last 100 traces in
+   [Jaeger](https://www.jaegertracing.io), in a container next to your site.
+2. Flatline asks Docker which DDEV projects are running, and asks Jaeger for new
+   traces.
+3. It puts the queries of one loop together, finds out how much time each
+   problem costs, and sorts them.
+
+A pinned request stays in `~/Library/Application Support/Flatline`. The others
+are gone after `ddev restart`.
+
+### What leaves your Mac
+
+Nothing. Flatline has no account and no statistics, and doesn't look for
+updates. It only talks to Docker and Jaeger on your own Mac. Building it does
+download its source code.
+
+A prompt that you copy can contain SQL, paths and error messages of your site,
+so where you paste it is up to you.
+
+## Limits
+
+- Flatline is for local DDEV sites, not for production. It shows pages and other
+  web requests, not commands or queue jobs.
+- Recording makes a page slower: a heavy page by about a third, a small one
+  sometimes by more. Use the times to compare, not as the real speed of your
+  site.
+- Files that PHP loads with `include` or the autoloader don't count as file
+  lookups.
+- Flatline doesn't run your queries again, so it can't tell you which index is
+  missing.
+- It is only tested on Apple Silicon, and only has dark colors.
+
+## Building and testing
+
+`./install.sh` builds everything. To work on the code, use Cargo directly:
+
+```bash
+scripts/build-web.sh           # the page of `flatline web`; not needed for the app
+cargo run -p flatline          # the window
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```
+
+These scripts do the rest:
+
+- `scripts/bundle.sh` makes `target/Flatline.app` without installing it.
+- `scripts/readme-images.sh` draws the images above again, from made-up data.
+- `scripts/licenses.py` writes the list of licenses again after a change of
+  dependencies.
+
+## License
+
+Flatline doesn't have a license yet. The fonts and libraries inside it have
+their own: see [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
