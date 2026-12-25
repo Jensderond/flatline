@@ -36,3 +36,10 @@ What turned out different from, or more precise than, what the spec assumed.
 - **Jaeger can answer HTTP 500 while a trace is still coming in**, about 1 in 20 heavy ones: retry.
 - Whether tracing and insights are on is readable on the host in `.ddev/.env.web.otel-apm`.
 - Jaeger keeps 100 traces and levels off at 400 MB with traces of 3,200 spans; it was 1.9 GB.
+
+## A Craft site as a test site (2026-12-25)
+
+- `composer install` over a much older `vendor/` crashed halfway on a Composer plugin (GrumPHP with
+  amphp) that was being replaced while running. Running it again finished the job.
+- A 200 from a PHP site isn't proof that it works: the crashed state answered 200 with an empty page.
+  Check the size too.
