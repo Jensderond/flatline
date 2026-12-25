@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use flatline_core::texts::{count, percent, time};
-use flatline_core::{Analysis, Evidence, Finding, Layer, ListItem, Project, Row, Tree, shorten};
+use flatline_core::texts::{count, counted, percent, time};
+use flatline_core::{Analysis, Evidence, Finding, ListItem, Project, Row, Tree, shorten};
 
 /// A closed pipe, as in `flatline inspect … | head`, is no error.
 pub fn to_stdout(text: &str) {
@@ -35,17 +35,17 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
     }
     write!(
         out,
-        "\n{}  {} queries, {} spans",
+        "\n{}  {}, {}",
         time(totals.duration_ms),
-        count(totals.queries),
-        count(totals.spans)
+        counted(totals.queries, "query", "queries"),
+        counted(totals.spans, "span", "spans")
     )?;
     match &totals.templates {
-        Some(templates) => write!(out, ", {} templates", count(templates.renders))?,
+        Some(templates) => write!(out, ", {}", counted(templates.renders, "template", "templates"))?,
         None => write!(out, ", templates not measured")?,
     }
     match &totals.files {
-        Some(files) => writeln!(out, ", {} file lookups", count(files.lookups))?,
+        Some(files) => writeln!(out, ", {}", counted(files.lookups, "file lookup", "file lookups"))?,
         None => writeln!(out, ", files not measured")?,
     }
     if let Some(missing) = totals
@@ -62,13 +62,7 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
     }
     writeln!(out)?;
     for row in &analysis.layers {
-        let name = match row.layer {
-            Layer::Database => "Database",
-            Layer::Templates => "Templates",
-            Layer::Files => "Files",
-            Layer::Http => "HTTP",
-            Layer::Php => "PHP/other",
-        };
+        let name = row.layer.name();
         match row.time {
             Some(share) => writeln!(
                 out,

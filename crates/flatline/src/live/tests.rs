@@ -873,3 +873,25 @@ fn a_project_that_was_asked_for_opens_once_it_runs() {
         assert!(listed.iter().all(|listed| listed.project.name != name));
     }
 }
+
+#[test]
+fn the_window_hears_that_a_pin_is_gone_also_without_requests() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, mut following) = start_with_pins(folder.path());
+    pin(&mut following, Some("s2".into()));
+
+    // Quit, `ddev restart`, and open again: the pin is still there, and Jaeger is empty.
+    let (mac, mut following) = start();
+    following.keeper = Keeper::new(Some(Pins::at(folder.path())));
+    mac.borrow_mut().jaeger.clear();
+    let (ask, asked) = channel();
+    ask.send(Asked::Pin("shop".into(), None, Some("s2".into()))).unwrap();
+    drop(ask);
+    let told = RefCell::new(Vec::new());
+    follow(following, &asked, |snapshot| {
+        assert!(snapshot.requests.is_empty());
+        told.borrow_mut()
+            .push(snapshot.pinned.map(|pinned| pinned.request.trace_id.clone()));
+    });
+    assert_eq!(told.into_inner(), [Some("s2".to_owned()), None]);
+}

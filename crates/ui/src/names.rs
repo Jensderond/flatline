@@ -1,6 +1,7 @@
 //! Shorter names for where there is little room.
 
 use flatline_core::{Analysis, Finding, Kind, Layer, Place, Request, Work};
+use rune::LocalTime;
 
 /// The name of a template or file without its folders, unless the name says too little by itself.
 pub fn short(path: &str) -> &str {
@@ -112,6 +113,20 @@ pub fn page(request: &Request) -> String {
     }
 }
 
+/// `14:05`, or `25 Dec, 14:05` when that was another day.
+pub fn moment(at: LocalTime, now: LocalTime) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let clock = format!("{:02}:{:02}", at.hour, at.minute);
+    let day = |time: LocalTime| (time.year, time.month, time.day);
+    if day(at) == day(now) {
+        clock
+    } else {
+        format!("{} {}, {clock}", at.day, MONTHS[at.month as usize - 1])
+    }
+}
+
 /// A request of which nothing came in for this long probably never gets complete.
 const BROKE_OFF_MS: i64 = 60_000;
 
@@ -130,7 +145,8 @@ pub fn age(started_ms: u64, now_ms: i64) -> (String, i64) {
         0..10 => ("just now".to_owned(), 10),
         10..60 => (format!("{}s ago", seconds / 10 * 10), (seconds / 10 + 1) * 10),
         60..3600 => (format!("{}m ago", seconds / 60), (seconds / 60 + 1) * 60),
-        _ => (format!("{}h ago", seconds / 3600), (seconds / 3600 + 1) * 3600),
+        3600..86_400 => (format!("{}h ago", seconds / 3600), (seconds / 3600 + 1) * 3600),
+        _ => (format!("{}d ago", seconds / 86_400), (seconds / 86_400 + 1) * 86_400),
     };
     (text, started + next * 1000)
 }
@@ -197,5 +213,19 @@ mod tests {
         assert_eq!(at(59), ("50s ago".into(), 1_060_000));
         assert_eq!(at(125), ("2m ago".into(), 1_180_000));
         assert_eq!(at(7300), ("2h ago".into(), 1_000_000 + 10_800_000));
+        assert_eq!(at(86_399), ("23h ago".into(), 1_000_000 + 86_400_000));
+        assert_eq!(at(200_000), ("2d ago".into(), 1_000_000 + 259_200_000));
+    }
+
+    #[test]
+    fn says_the_day_when_it_was_another_one() {
+        // 26 December 2026, 00:30 in Amsterdam.
+        let now = 1_798_241_400_000;
+        let said = |minutes_ago: i64| {
+            let local = |ms| LocalTime::at_offset(ms, 3600);
+            moment(local(now - minutes_ago * 60_000), local(now))
+        };
+        assert_eq!([said(0), said(30)], ["00:30", "00:00"]);
+        assert_eq!([said(31), said(24 * 60)], ["25 Dec, 23:59", "25 Dec, 00:30"]);
     }
 }

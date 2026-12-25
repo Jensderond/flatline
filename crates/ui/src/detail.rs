@@ -76,25 +76,31 @@ impl Words {
     }
 }
 
-/// Names of files, templates, functions and commands, which are shown as code.
+/// Names of files, functions and commands, which are shown as code.
 static CODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x) [\w./@-]+\.(?:twig|php)(?::\d+)? | components\.[\w-]+ | \b(?:layouts|shop|auth|lab)\.[\w.-]*\w
-        | \.?with\(\[…\]\) | \b\w+\(\) | \{%\ \w+\ %\} | ddev\ apm\ [\w\ ]+$ | \bwithTransforms\b",
+        r"(?x) [\w./@-]+\.(?:twig|php)(?::\d+)? | \.?with\(\[…\]\) | \b\w+\(\) | \{%\ \w+\ %\} | ddev\ apm\ [\w\ ]+$ | \bwithTransforms\b",
     )
     .expect("the pattern is right")
 });
 
-fn with_code(words: &str) -> Words {
+/// `template`: a name that can be in there too. Those of Blade look like any other word with a dot in it.
+fn with_code(words: &str, template: Option<&str>) -> Words {
     let mut out = Words::default();
     let mut at = 0;
-    for code in CODE.find_iter(words) {
+    loop {
+        let known = CODE.find_at(words, at).map(|code| code.range());
+        let name = template.filter(|name| !name.is_empty());
+        let name = name.and_then(|name| Some((at + words[at..].find(name)?, name.len())));
+        let name = name.map(|(start, long)| start..start + long);
+        let Some(code) = known.into_iter().chain(name).min_by_key(|code| code.start) else {
+            return out.plain(&words[at..]);
+        };
         out = out
-            .plain(&words[at..code.start()])
-            .styled(code.as_str(), |span| span.mono().size(12.5));
-        at = code.end();
+            .plain(&words[at..code.start])
+            .styled(&words[code.clone()], |span| span.mono().size(12.5));
+        at = code.end;
     }
-    out.plain(&words[at..])
 }
 
 // ---------------------------------------------------------------- the conclusion
@@ -198,17 +204,21 @@ fn advice(finding: &Finding) -> El {
             .color(color(INK))
             .wrap_anywhere()
     };
-    let mut why = with_code(&finding.why);
+    let template = match &finding.place {
+        Place::Template { name, .. } => Some(name.as_str()),
+        _ => None,
+    };
+    let mut why = with_code(&finding.why, template);
     if !finding.gain.is_empty() {
         why = why.plain(" ").strong(&finding.gain);
     }
     let fix = match finding.fixes.as_slice() {
-        [one] => say(with_code(one)),
+        [one] => say(with_code(one, template)),
         steps => col().gap(3.0).children(steps.iter().map(|step| {
             let dash = el().absolute(1.0, 8.0).size(5.0, 1.5).fill(color(SOFT));
             el().pl(14.0)
                 .child(dash)
-                .child(say(with_code(step)).grow(1.0).min_w(0.0))
+                .child(say(with_code(step, template)).grow(1.0).min_w(0.0))
         })),
     };
     col()
@@ -460,4 +470,36 @@ fn lookups(finding: &Finding, files: &FileEvidence) -> Vec<El> {
         note(all),
         boxed(col().children(templates)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_code;
+
+    #[test]
+    fn shows_names_as_code_and_other_words_not() {
+        let code = |words: &str, template: Option<&str>| -> Vec<String> {
+            let shown = with_code(words, template);
+            assert_eq!(shown.text, words);
+            let parts = shown.spans.iter();
+            parts
+                .map(|s| shown.text[s.start as usize..s.end as usize].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            code(
+                "A query fails in pages.home. The page answers with status 500.",
+                Some("pages.home")
+            ),
+            ["pages.home"]
+        );
+        assert_eq!(code("Something fails in pages.home.", None), [""; 0]);
+        assert_eq!(
+            code(
+                "Fails at web.php:12 in _parts/card.twig, so use once().",
+                Some("_parts/card.twig")
+            ),
+            ["web.php:12", "_parts/card.twig", "once()"]
+        );
+    }
 }

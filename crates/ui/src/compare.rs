@@ -46,6 +46,11 @@ impl Compare {
     pub fn leave(&mut self) {
         self.back = None;
     }
+
+    /// For the answer about a pin.
+    pub fn is_waiting(&self) -> bool {
+        self.asked.is_some()
+    }
 }
 
 // ---------------------------------------------------------------- which two

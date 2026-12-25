@@ -1,7 +1,7 @@
 //! Every sentence that Flatline says about a request. Only what follows from the trace: bound values, field
 //! names and relations aren't in there, so they aren't in the advice either.
 
-use crate::analysis::{Check, Request, Totals};
+use crate::analysis::{Check, Layer, Request, Totals};
 use crate::finding::{ErrorEvidence, Evidence, Finding, Group, Kind, Place, Queries, StatementRuns};
 use crate::findings::unmeasured;
 use crate::intervals::ms;
@@ -47,6 +47,11 @@ pub fn count(n: usize) -> String {
     out
 }
 
+/// `1 query`, `1,498 queries`.
+pub fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", count(n), if n == 1 { one } else { many })
+}
+
 pub fn percent(share: f64) -> String {
     if share > 0.0 && share < 0.01 {
         "<1%".to_owned()
@@ -90,6 +95,18 @@ impl Kind {
             Self::FailedHttpCall => "Failed HTTP call",
             Self::UnexplainedPhpTime => "Unexplained PHP time",
             Self::SchemaLookups => "Schema lookups",
+        }
+    }
+}
+
+impl Layer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Database => "Database",
+            Self::Templates => "Templates",
+            Self::Files => "Files",
+            Self::Http => "HTTP",
+            Self::Php => "PHP/other",
         }
     }
 }
@@ -839,12 +856,9 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
         .status
         .map(|status| format!("status {status}, "))
         .unwrap_or_default();
-    let queries = if totals.queries == 1 { "query" } else { "queries" };
     let duration = time(totals.duration_ms);
-    lines.push(format!(
-        "Answer: {status}{duration}, {} {queries}",
-        count(totals.queries)
-    ));
+    let queries = counted(totals.queries, "query", "queries");
+    lines.push(format!("Answer: {status}{duration}, {queries}"));
     if !finding.subject.is_empty() && finding.kind != Kind::Error {
         lines.push(format!("About: {}", finding.subject));
     }
@@ -1015,11 +1029,7 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
             "File lookups",
             format!("{}, or {}× one path", limits::FILE_LOOKUPS, limits::LOOKUPS_OF_ONE_PATH),
             totals.files.as_ref().map_or(not_measured.to_owned(), |files| {
-                format!(
-                    "{} {}",
-                    count(files.lookups),
-                    if files.lookups == 1 { "lookup" } else { "lookups" }
-                )
+                counted(files.lookups, "lookup", "lookups")
             }),
         ),
         (
@@ -1058,6 +1068,8 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
 pub struct Notice {
     pub title: String,
     pub text: String,
+    /// What the window does meanwhile. Empty when that doesn't help.
+    pub meanwhile: &'static str,
     pub commands: Vec<&'static str>,
     /// Said between the first command and the second. Empty when there is no second.
     pub then: &'static str,
@@ -1070,27 +1082,27 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
     let (title, text, commands) = match problem {
         Problem::ServerStopped => (
             "Flatline server stopped".to_owned(),
-            "Start it again in a terminal. This page continues by itself.".to_owned(),
+            "Start it again in a terminal.".to_owned(),
             vec!["flatline web --no-open"],
         ),
         Problem::DockerOff => (
             "Docker isn’t running".to_owned(),
-            "Start Docker or OrbStack. Flatline keeps checking and continues by itself.".to_owned(),
+            "Start Docker or OrbStack.".to_owned(),
             vec![],
         ),
         Problem::DockerSilent => (
             "Docker doesn’t answer".to_owned(),
-            "It may still be starting. Flatline keeps trying. If this stays, restart Docker or OrbStack.".to_owned(),
+            "It may still be starting. If this stays, restart Docker or OrbStack.".to_owned(),
             vec![],
         ),
         Problem::NoProjects => (
             "No DDEV project is running".to_owned(),
-            "Start one in its folder. Flatline keeps checking and continues by itself.".to_owned(),
+            "Start one in its folder.".to_owned(),
             vec!["ddev start"],
         ),
         Problem::ProjectStopped => (
             format!("{name} isn’t running"),
-            "Start it in its folder. Flatline keeps checking and continues by itself.".to_owned(),
+            "Start it in its folder.".to_owned(),
             vec!["ddev start"],
         ),
         Problem::UnknownProject => (
@@ -1115,7 +1127,7 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
         ),
         Problem::JaegerSilent => (
             format!("Jaeger doesn’t answer in {name}"),
-            "It may still be starting. Flatline keeps trying. If this stays, restart the project:".to_owned(),
+            "It may still be starting. If this stays, restart the project:".to_owned(),
             vec!["ddev restart"],
         ),
         Problem::TracingOff => (
@@ -1125,9 +1137,18 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
         ),
         Problem::NoRequests => (
             "No requests yet".to_owned(),
-            "Load a page of the site in your browser. It appears here by itself.".to_owned(),
+            "Load a page of the site in your browser.".to_owned(),
             vec![],
         ),
+    };
+    let meanwhile = match problem {
+        Problem::ServerStopped => "This page continues by itself.",
+        Problem::DockerOff | Problem::NoProjects | Problem::ProjectStopped => {
+            "Flatline keeps checking and continues by itself."
+        }
+        Problem::DockerSilent => "Flatline keeps trying.",
+        Problem::NoRequests => "It appears here by itself.",
+        _ => "",
     };
     let then = if commands.len() > 1 {
         "Then restart the project:"
@@ -1137,6 +1158,7 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
     Notice {
         title,
         text,
+        meanwhile,
         commands,
         then,
     }

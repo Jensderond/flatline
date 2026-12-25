@@ -299,3 +299,15 @@ fn a_request_without_findings_shows_what_was_checked() {
     let line = window.beat_at(120.0);
     assert!(!line.iter().any(|colour| near(*colour, ACCENT)));
 }
+
+#[test]
+fn old_data_says_its_day_when_that_was_another_one() {
+    let mut window = window_in("old-jaeger-silent", LARGE);
+    let date = |window: &Window| {
+        let words = window.words_in("banner").join(" ");
+        let (_, date) = words.split_once("from ").expect("it says since when");
+        date.split_once(". ").expect("a sentence").0.to_owned()
+    };
+    window.seconds_pass(3 * 86_400);
+    assert!(date(&window).contains(", "), "{}", date(&window));
+}

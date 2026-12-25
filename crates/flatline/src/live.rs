@@ -137,14 +137,18 @@ fn follow(mut following: Following<impl Projects>, asked: &Receiver<Asked>, tell
         let pause = if following.is_waiting() { QUICK / 2 } else { PAUSE };
         match asked.recv_timeout(pause) {
             Ok(first) => {
+                let mut is_pin = false;
                 for asked in std::iter::once(first).chain(asked.try_iter()) {
                     match asked {
                         Asked::Open(project) => following.open(project),
-                        Asked::Pin(project, trace_id, seen) => following.pin(&project, trace_id, seen),
+                        Asked::Pin(project, trace_id, seen) => {
+                            following.pin(&project, trace_id, seen);
+                            is_pin = true;
+                        }
                     }
                 }
-                // What is known already can be shown before Jaeger answers.
-                if !following.requests().is_empty() {
+                // What is known already can be shown before Jaeger answers. The window waits to hear about a pin.
+                if !following.requests().is_empty() || is_pin && !following.switched {
                     tell(following.snapshot());
                 }
             }

@@ -7,6 +7,7 @@ use crate::address;
 use crate::beat;
 use crate::controls::{Look, button, edge_below, icons, tile};
 use crate::copy::copy;
+use crate::names;
 use crate::state::State;
 use crate::theme::*;
 
@@ -68,7 +69,8 @@ pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
         _ if lost => ("This request isn’t there any more".to_owned(), why_lost(), ""),
         (Some(problem), _) => {
             let notice = texts::notice(problem, state.snapshot.project());
-            (notice.title, notice.text, notice.then)
+            let words = [notice.text.as_str(), notice.meanwhile].join(" ");
+            (notice.title, words.trim_end().to_owned(), notice.then)
         }
         (None, Some(project)) => (format!("Opening {project}"), "Looking for its requests.".to_owned(), ""),
         (None, None) => (
@@ -176,7 +178,8 @@ pub(crate) fn banner(state: &State) -> Option<El> {
     let problem = state.snapshot.problem?;
     let newest = state.snapshot.requests.first()?;
     let last = LocalTime::at(newest.request.started_at_ms as i64);
-    let last = format!("This is the last data, from {:02}:{:02}.", last.hour, last.minute);
+    let last = names::moment(last, LocalTime::at(state.window.now_ms.get()));
+    let last = format!("This is the last data, from {last}.");
     let project = state.snapshot.project();
     let (title, words) = match problem {
         Problem::ServerStopped => (

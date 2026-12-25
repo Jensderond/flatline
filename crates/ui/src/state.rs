@@ -226,6 +226,10 @@ impl State {
         self.prompt = false;
         self.pointer = None;
         self.peek = None;
+        if self.compare.is_waiting() {
+            // Its answer is about the project that was left, so it never takes the place of this message.
+            self.toast = None;
+        }
         self.compare = Compare::default();
         self.filter = TextEdit::new("");
     }

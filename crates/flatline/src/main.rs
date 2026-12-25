@@ -229,6 +229,7 @@ fn newest(jaeger: &Jaeger) -> Result<Option<Trace>, String> {
 }
 
 fn notice(problem: Problem, project: Option<&Project>) -> String {
+    // Without what only the window does: this command doesn't keep looking.
     let notice = texts::notice(problem, project);
     let commands = notice.commands.join(&format!("\n{}\n  ", notice.then));
     let commands = if commands.is_empty() {
@@ -274,6 +275,30 @@ mod tests {
         }
         assert_eq!(typed("inspect lab"), Ok(inspected(None, false)));
         assert_eq!(typed("inspect --json lab 4bf9"), Ok(inspected(Some("4bf9"), true)));
+    }
+
+    #[test]
+    fn promises_nothing_that_only_the_window_does() {
+        use Problem::{DockerOff, DockerSilent, JaegerOff, JaegerSilent, NoAddon, NoProjects, NoRequests, TracingOff};
+        for problem in [
+            DockerOff,
+            DockerSilent,
+            NoProjects,
+            NoAddon,
+            JaegerOff,
+            JaegerSilent,
+            TracingOff,
+            NoRequests,
+        ] {
+            let said = notice(problem, None);
+            for promise in ["keeps", "by itself", "appears here"] {
+                assert!(!said.contains(promise), "{said}");
+            }
+        }
+        assert_eq!(
+            notice(NoProjects, None),
+            "No DDEV project is running. Start one in its folder.\n  ddev start"
+        );
     }
 
     #[test]

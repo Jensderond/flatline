@@ -12,6 +12,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     cx.keyboard_focus_only();
     cx.press_on_return();
     cx.focus_ring(2.0, 1.0, color(SECOND));
+    state.window.now_ms.set(cx.unix_ms());
     let mut layout = Layout::new(cx.window_size(), state.show_side);
     let banner = states::banner(state);
     if banner.is_some() {
@@ -22,7 +23,6 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         state.window.drawer.set(false);
     }
     state.window.reduced_motion.set(cx.is_reduced_motion());
-    state.window.now_ms.set(cx.unix_ms());
 
     let mut main = col()
         .key("main")

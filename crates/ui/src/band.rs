@@ -260,13 +260,9 @@ fn pair(layer: Layer, name: &'static str, times: Option<[f64; 2]>, look: Pair, l
 /// `measured`: whether all layers are.
 fn name_of(layer: Layer, measured: bool, layout: &Layout) -> &'static str {
     match layer {
-        Layer::Database => "Database",
-        Layer::Templates => "Templates",
-        Layer::Files => "Files",
-        Layer::Http => "HTTP",
         Layer::Php if !measured => layout.pick("Rest", "The rest"),
         Layer::Php if layout.left < 400.0 => "PHP",
-        Layer::Php => "PHP/other",
+        layer => layer.name(),
     }
 }
 

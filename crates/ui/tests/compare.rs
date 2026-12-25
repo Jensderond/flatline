@@ -839,3 +839,13 @@ fn other_values_in_the_address_are_mentioned() {
         assert!(top + height <= window.element("figure-Duration").rect[1]);
     }
 }
+
+#[test]
+fn a_project_that_is_left_takes_its_pinning_message_along() {
+    let mut window = Window::open(LARGE, data::snapshot(NOW));
+    window.types("p");
+    assert!(window.shows("Pinning…"));
+    window.click("project");
+    window.click("project-loom-and-thread");
+    assert!(!window.shows("Pinning…"));
+}
