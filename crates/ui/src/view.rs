@@ -1,9 +1,9 @@
 //! The window: requests, toolbar, figure and heartbeat, and what is under them.
 
-use rune::{Cx, El, Tx, col, el, row};
+use rune::{Anim, Cx, El, Tx, col, el, row};
 
 use crate::controls::edge_below;
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::theme::*;
 use crate::{band, beat, keys, menu, side, states, tabs, toast, toolbar};
 
@@ -42,11 +42,16 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .child(beat::view(state, analysis, &layout))
                     .child(edge_below(HAIR)),
             )
-            .child(tabs::bar(state, analysis, &layout))
-            .child(tabs::pane(state, analysis, &layout)),
+            .child(for_main(tabs::bar(state, analysis, &layout)))
+            .child(for_main(tabs::pane(state, analysis, &layout))),
         None => main.child(states::without_request(state, &layout)),
     };
-    let mut window = row().w_full().h_full().fill(color(GROUND));
+    // Nothing fades: what is under the pointer lights up at once.
+    let mut window = row()
+        .w_full()
+        .h_full()
+        .fill(color(GROUND))
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     if layout.docked() {
         window = window.child(side::view(state, &layout, cx));
     }
@@ -74,4 +79,14 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .children(menu::view(state))
         .children(toast::view(state, cx))
         .children(keys::overview(state, &layout))
+}
+
+/// While the focus is in here, the arrow keys aren't for the requests.
+fn for_main(part: El) -> El {
+    part.on_focus_within_change(|state: &mut State, within, tx: &mut Tx| {
+        tx.instant();
+        if within {
+            state.pane = Pane::Main;
+        }
+    })
 }

@@ -3,7 +3,7 @@
 use flatline_core::same_page;
 use rune::{Align, El, HasPopup, Icon, Key, Side, Tx, col, row, spacer, text};
 
-use crate::controls::icons;
+use crate::controls::{Pressed, icons};
 use crate::copy::{self, COPIED_SQL, FOR_CLAUDE, copy};
 use crate::state::{Pane, State, beside};
 use crate::tabs::{self, Tab};
@@ -31,13 +31,15 @@ pub(crate) enum At {
     Below(String),
 }
 
+type Run = Box<dyn Fn(&mut State, &mut Tx)>;
+
 struct Item {
     name: String,
     icon: &'static Icon,
     /// The key that does the same.
     key: &'static str,
     off: bool,
-    run: Box<dyn Fn(&mut State, &mut Tx)>,
+    run: Run,
 }
 
 fn item(name: impl Into<String>, icon: &'static Icon, run: impl Fn(&mut State, &mut Tx) + 'static) -> Item {
@@ -69,14 +71,14 @@ impl State {
     }
 
     pub(crate) fn toggle_projects(&mut self) {
-        let mut projects = self.snapshot.projects.iter().map(|listed| &listed.project.name);
-        let first = projects.next();
+        let first = self.snapshot.projects.first().map(|listed| &listed.project.name);
+        let marked = self.snapshot.open.as_ref().or(first).cloned();
         self.menu = match self.menu {
-            None => Some(Menu {
+            None if first.is_some() => Some(Menu {
                 of: Of::Projects,
-                marked: self.snapshot.open.as_ref().or(first).cloned(),
+                marked,
             }),
-            Some(_) => None,
+            _ => None,
         };
     }
 
@@ -259,7 +261,7 @@ fn for_trace(state: &State) -> Vec<Item> {
         items.push(copy.key("C"));
     }
     if trace::finding(state).is_some() {
-        items.push(item(FOR_CLAUDE, &icons::COPY, copy::prompt).key("⇧C"));
+        items.push(item(FOR_CLAUDE, &icons::COPY, copy::prompt).key("Shift C"));
     }
     items.push(jaeger(state));
     items
@@ -359,7 +361,7 @@ impl Menu {
         };
         let entry = entry
             .on_hover(move |state: &mut State| mark(state, &hovered))
-            .press_fill(color(EDGE_ON))
+            .pressed(EDGE_ON)
             .on_press(move |state: &mut State, tx: &mut Tx| {
                 tx.instant();
                 mark(state, &pressed);

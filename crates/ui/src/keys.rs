@@ -169,9 +169,13 @@ impl State {
         let list = self.list();
         let from_list = tx.focused().filter(|key| LISTS.contains(key));
         if from_list.is_some_and(|key| key != list) {
-            let ring = tx.focus_visible();
-            tx.focus(list, ring);
+            self.focus_list(tx);
         }
+    }
+
+    pub(crate) fn focus_list(&self, tx: &mut Tx) {
+        let ring = tx.focus_visible();
+        tx.focus(self.list(), ring);
     }
 
     /// The list that the arrow keys are for.
@@ -202,6 +206,7 @@ pub(crate) fn menu_bar() -> Vec<MenuItem<State>> {
         state.letter(letter, false, tx);
     }
     let view = |name, action| MenuItem::new(name, action).menu("View");
+    let request = |name, action| MenuItem::new(name, action).menu("Request");
     vec![
         view("Findings", |state, tx| press(state, "f", tx)),
         view("Trace", |state, tx| press(state, "t", tx)),
@@ -209,15 +214,14 @@ pub(crate) fn menu_bar() -> Vec<MenuItem<State>> {
         MenuItem::separator().menu("View"),
         view("Show or Hide Requests", |state, tx| press(state, "b", tx)),
         view("Filter Requests", |state, tx| press(state, "/", tx)),
-        view("Newest Request", |state, tx| press(state, "n", tx)),
-        MenuItem::separator().menu("View"),
-        view("Open in Jaeger", |state, tx| press(state, "o", tx)),
-        MenuItem::new("Copy Prompt for Claude Code", |state: &mut State, tx| {
+        request("Copy Prompt for Claude Code", |state, tx| {
             tx.instant();
             copy::prompt(state, tx);
-        })
-        .menu("Edit"),
-        MenuItem::new("Pin or Unpin This Request", |state, tx| press(state, "p", tx)).menu("Edit"),
+        }),
+        MenuItem::separator().menu("Request"),
+        request("Pin or Unpin This Request", |state, tx| press(state, "p", tx)),
+        request("Newest Request", |state, tx| press(state, "n", tx)),
+        request("Open in Jaeger", |state, tx| press(state, "o", tx)),
         MenuItem::new("Keyboard Shortcuts", |state, tx| press(state, "?", tx)).menu("Help"),
     ]
 }
@@ -278,4 +282,62 @@ pub(crate) fn overview(state: &State, layout: &Layout) -> Option<El> {
         .center()
         .fill(shade());
     Some(veil.child(dialog))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Mods, Runtime, Waker};
+
+    use super::*;
+    use crate::snapshot::Snapshot;
+    use crate::state::Source;
+
+    struct Nothing;
+
+    impl Source for Nothing {
+        fn start(&mut self, _: Waker) {}
+        fn latest(&mut self) -> Option<Snapshot> {
+            None
+        }
+        fn open(&mut self, _: &str) {}
+        fn pin(&mut self, _: &str, _: Option<&str>) {}
+    }
+
+    fn window() -> Runtime<State> {
+        let mut window = crate::app(Nothing).headless_runtime((900.0, 600.0), Env::new(true, 1.0));
+        window.frame(0.0);
+        window
+    }
+
+    #[test]
+    fn the_menu_bar_works_before_there_is_anything_to_show() {
+        for item in menu_bar() {
+            let mut window = window();
+            window.update(|state, tx| assert!(item.is_separator() || item.invoke(state, tx)));
+            window.frame(0.02);
+            assert_eq!(window.find("overview").is_some(), item.title() == "Keyboard Shortcuts");
+        }
+    }
+
+    #[test]
+    fn the_overview_has_every_letter_and_no_other() {
+        let listed = |letter: &str| {
+            let single = KEYS.iter().filter(|(_, keys)| keys.len() == 1);
+            single.into_iter().any(|(_, keys)| keys[0].to_lowercase() == letter)
+        };
+        for letter in ('!'..='~').filter(|letter| !letter.is_ascii_uppercase()) {
+            let letter = letter.to_string();
+            let mut window = window();
+            let key = KeyEvent {
+                key: Key::Text(letter.clone()),
+                mods: Mods::default(),
+            };
+            let mut used = false;
+            window.update(|state, tx| used = state.key(&key, tx));
+            // Without a request these have nothing to open.
+            let known = used || ["f", "t", "d", "v"].contains(&letter.as_str());
+            let moves = ["h", "j", "k", "l"].contains(&letter.as_str());
+            assert_eq!(known, listed(&letter) || moves, "{letter}");
+        }
+    }
 }

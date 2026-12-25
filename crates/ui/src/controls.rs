@@ -1,6 +1,6 @@
 //! Controls that more than one part of the window uses.
 
-use rune::{Color, El, FocusGroupAxis, Icon, TextStyle, Tx, el, row, text};
+use rune::{Anim, Color, El, FocusGroupAxis, Icon, TextStyle, Tx, el, row, text};
 
 use crate::state::{Pane, State};
 use crate::theme::*;
@@ -41,6 +41,17 @@ pub mod icons {
         CALL "M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM2.7 8h10.6M8 2.5c-3.4 3.4-3.4 7.6 0 11 3.4-3.4 3.4-7.6 0-11"
         FILE "M2.5 4.5v8h11v-7h-5l-1.5-2h-4.5z"
         CODE "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5"
+    }
+}
+
+pub trait Pressed {
+    /// Its colour while it is pressed, at once.
+    fn pressed(self, ink: u32) -> Self;
+}
+
+impl Pressed for El {
+    fn pressed(self, ink: u32) -> Self {
+        self.press_fill(color(ink)).press_motion(Anim::INSTANT, Anim::INSTANT)
     }
 }
 
@@ -98,10 +109,15 @@ pub fn button_led(
         .help(help)
         .focusable(true)
         .hover_group()
-        .press_fill(color(SELECTED))
+        .pressed(SELECTED)
         .on_press(move |state: &mut State, tx: &mut Tx| {
             tx.instant();
+            let before = state.list();
             press(state, tx);
+            // It is gone then, so the focus goes to what it opened.
+            if tx.focused() == Some(key) && state.list() != before {
+                state.focus_list(tx);
+            }
         });
     match look {
         Look::Normal => button
@@ -109,10 +125,7 @@ pub fn button_led(
             .border(1.0, color(GRID))
             .hover_fill(color(CONTROL_HOVER)),
         Look::Plain => button.hover_fill(color(CONTROL)),
-        Look::Main => button
-            .fill(color(INK))
-            .hover_fill(color(BONE_HOVER))
-            .press_fill(color(SECOND)),
+        Look::Main => button.fill(color(INK)).hover_fill(color(BONE_HOVER)).pressed(SECOND),
         Look::On => button.fill(color(SELECTED)).border(1.0, color(EDGE_ON)),
     }
 }
@@ -193,7 +206,7 @@ pub fn choices(key: &'static str, label: &'static str, options: impl IntoIterato
             .center()
             .fill(color(if on { SELECTED } else { PANEL }))
             .hover_group()
-            .press_fill(color(EDGE_ON))
+            .pressed(EDGE_ON)
             .on_press(move |state: &mut State, tx: &mut Tx| {
                 tx.instant();
                 press(state, tx);
@@ -238,7 +251,7 @@ pub fn list(list: El, pane: Pane, label: &'static str, selected: Option<String>)
 
 /// The look of a row in such a list.
 pub fn list_row(row: El, list: &'static str, on: bool, active: bool, hover: u32) -> El {
-    let row = row.role("option").a11y_selected(on).press_fill(color(SELECTED));
+    let row = row.role("option").a11y_selected(on).pressed(SELECTED);
     match (on, active) {
         (true, true) => row.fill(color(SELECTED)),
         (true, false) => row.fill(color(QUIET)),

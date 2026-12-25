@@ -548,6 +548,13 @@ fn a_list_has_the_focus_as_a_whole_and_hands_it_to_the_next() {
     window.press(Key::Down);
     assert_ne!(window.selected().id, before);
 
+    // From the requests on, the arrow keys are for the list again when the focus gets there.
+    tab_to(&mut window, "requests");
+    tab_to(&mut window, "to-trace");
+    let (page, before) = (window.on_screen(), window.selected().id.clone());
+    window.press(Key::Down);
+    assert!(window.on_screen() == page && window.selected().id != before);
+
     // A button does what it says, and not what the key does elsewhere.
     tab_to(&mut window, "copy");
     window.press(Key::Enter);
@@ -616,4 +623,33 @@ fn nothing_moves_by_itself_with_reduced_motion() {
     };
     window.send();
     assert!(window.shows("waiting"), "the line is there at once");
+}
+
+#[test]
+fn a_button_that_leaves_hands_the_focus_to_what_it_opened() {
+    for (keys, button, list) in [("t", "back", "findings"), ("", "to-trace", "trace")] {
+        let mut window = screen("", keys, LARGE);
+        while window.focused() != button {
+            window.press(Key::Tab);
+        }
+        window.press(Key::Enter);
+        assert_eq!(window.focused(), list, "{button}");
+    }
+    let mut window = Window::open(LARGE);
+    window.click(&window.trace_id(2));
+    while window.focused() != "newest" {
+        window.press(Key::Tab);
+    }
+    window.press(Key::Enter);
+    assert_eq!((window.path(), window.focused().as_str()), ("/exhibitions", "findings"));
+}
+
+#[test]
+fn without_projects_there_is_no_menu() {
+    let mut window = screen("docker-off", "", SMALL);
+    assert!(window.snapshot.projects.is_empty());
+    window.types("s");
+    assert!(!window.has("menu"));
+    window.types("r");
+    assert!(window.has("side"));
 }

@@ -3,6 +3,7 @@
 use rune::{Cx, El, LiveRegion, Tx, row, text};
 
 use crate::compare;
+use crate::controls::Pressed;
 use crate::state::State;
 use crate::theme::*;
 
@@ -58,7 +59,7 @@ pub(crate) fn view(state: &State, cx: &Cx<State>) -> Option<El> {
             .items_center()
             .fill(color(GROUND))
             .hover_fill(color(CONTROL_HOVER))
-            .press_fill(color(SELECTED))
+            .pressed(SELECTED)
             .on_press(|state: &mut State, tx: &mut Tx| {
                 tx.instant();
                 compare::undo(state, tx);

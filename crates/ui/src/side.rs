@@ -3,7 +3,7 @@
 use flatline_core::{Analysis, Problem, Project, texts};
 use rune::{Cx, El, ScrollSpec, Shape, Tx, col, el, row, spacer, text, text_input};
 
-use crate::controls::{Look, button, edge_right, icons, keycap, list, list_row, tile_in};
+use crate::controls::{Look, Pressed, button, edge_right, icons, keycap, list, list_row, tile_in};
 use crate::state::{Pane, State};
 use crate::theme::*;
 use crate::{menu, names};
@@ -98,7 +98,7 @@ pub fn project_button(state: &State, layout: &Layout, small: bool) -> El {
         .focusable(true)
         .border(1.0, color(GRID))
         .hover_fill(color(CONTROL_HOVER))
-        .press_fill(color(SELECTED))
+        .pressed(SELECTED)
         .on_press(|state: &mut State, tx: &mut Tx| {
             tx.instant();
             state.toggle_projects();

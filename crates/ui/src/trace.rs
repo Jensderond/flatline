@@ -170,6 +170,7 @@ pub(crate) fn back(state: &mut State, tx: &mut Tx) {
     state.trace.had_it = None;
     state.trace.version += 1;
     state.tab = Tab::Findings;
+    state.go_to_main();
     state.pointer = None;
 }
 

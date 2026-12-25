@@ -3,7 +3,7 @@
 use flatline_core::{Analysis, Finding, Group, Kind, ListItem, texts};
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 
-use crate::controls::{edge_right, list, list_row, tile_in};
+use crate::controls::{Pressed, edge_right, list, list_row, tile_in};
 use crate::state::{Pane, State};
 use crate::theme::*;
 use crate::{menu, names};
@@ -245,7 +245,7 @@ fn head(analysis: &Analysis, group: &Group, reds: Reds) -> El {
         .items_center()
         .radius(7.0)
         .hover_fill(color(ROW_HOVER))
-        .press_fill(color(SELECTED))
+        .pressed(SELECTED)
         .on_press(move |state: &mut State, tx: &mut Tx| {
             tx.instant();
             if let Some(id) = &first {

@@ -141,6 +141,9 @@ pub(crate) fn undo(state: &mut State, tx: &mut Tx) {
     let can = shown.is_some_and(|toast| toast.undo && !toast.is_over(tx.unix_ms()));
     if let Some(before) = state.compare.before.take_if(|_| can) {
         ask(state, Some(before), "Pinned again".to_owned(), None, tx);
+        if tx.focused() == Some("undo") {
+            state.focus_list(tx);
+        }
     }
 }
 

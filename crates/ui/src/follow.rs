@@ -176,6 +176,9 @@ pub(crate) fn show_newest(state: &mut State, tx: &mut Tx) {
         state.select_request(&id, tx);
         state.pane = Pane::Main;
         tx.scroll_into_view_in("requests", id);
+        if tx.focused() == Some("newest") {
+            state.focus_list(tx);
+        }
     }
 }
 
