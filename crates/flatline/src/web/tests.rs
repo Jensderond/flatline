@@ -5,7 +5,7 @@ use std::net::TcpStream;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use flatline_core::{Analysis, Framework, Project, Site, Trace};
+use flatline_core::{Analysis, Framework, Problem, Project, Site, Trace};
 use flatline_ui::{Listed, Snapshot, Source, Waker};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::{sleep, timeout};
@@ -26,6 +26,7 @@ struct Mac {
     pinned: Option<Arc<Analysis>>,
     /// The only request besides the first one of each project. Without it, only that one.
     second: bool,
+    stopped: Vec<&'static str>,
 }
 
 /// `shop-1`, or whatever its trace ID is.
@@ -77,12 +78,26 @@ impl Source for MadeUp {
             },
             newest_ms: Some(newest_ms),
         };
-        let is_running = |name: &String| RUNNING.contains(&name.as_str());
-        let open = self.project.clone().filter(is_running).unwrap_or("shop".into());
         let mac = self.mac.lock().unwrap();
+        let newest = ["shop", "wiki", "blog"]
+            .into_iter()
+            .find(|name| !mac.stopped.contains(name));
+        let open = self.project.clone().or(newest.map(str::to_owned));
+        let Some(open) = open else {
+            return Some(Snapshot {
+                problem: Some(Problem::NoProjects),
+                ..Snapshot::default()
+            });
+        };
+        self.project = Some(open.clone());
+        let runs = RUNNING.contains(&open.as_str()) && !mac.stopped.contains(&open.as_str());
         let second = mac.second.then(|| request(&format!("{open}-2")));
         Some(Snapshot {
-            projects: vec![project("blog", 1), project("shop", 3), project("wiki", 2)],
+            projects: [project("blog", 1), project("shop", 3), project("wiki", 2)]
+                .into_iter()
+                .filter(|listed| listed.project.name == open || !mac.stopped.contains(&listed.project.name.as_str()))
+                .collect(),
+            problem: (!runs).then_some(Problem::ProjectStopped),
             requests: second.into_iter().chain([request(&format!("{open}-1"))]).collect(),
             pinned: mac.pinned.clone(),
             open: Some(open),
@@ -435,20 +450,41 @@ async fn a_tab_that_comes_back_soon_finds_its_project_followed() {
 }
 
 #[tokio::test]
-async fn a_project_that_is_not_running_does_not_become_the_other_one() {
+async fn an_address_without_a_project_opens_one_that_runs() {
+    let (port, mac) = start().await;
+    let mut old = tab(port, None).await;
+    assert_eq!(hears(&mut old).await, "shop");
+    let stop = |name| {
+        mac.lock().unwrap().stopped.push(name);
+        let started = mac.lock().unwrap().started.clone();
+        started.iter().for_each(|(_, waker)| waker());
+    };
+    // With a tab still open on the one that stopped, which had the newest request.
+    stop("shop");
+    assert_eq!(hears(&mut old).await, "shop", "that tab stays there");
+    let mut new = tab(port, None).await;
+    assert_eq!(hears(&mut new).await, "wiki");
+    stop("wiki");
+    stop("blog");
+    // Nothing runs: not the old one, but what a fresh start says.
+    let mut none = tab(port, None).await;
+    let news = next(&mut none).await;
+    assert_eq!(
+        (news["open"].as_str(), news["problem"].as_str()),
+        (None, Some("no_projects"))
+    );
+}
+
+#[tokio::test]
+async fn a_project_that_is_not_running_is_followed_once_and_stays() {
     let (port, mac) = start().await;
     let mut gone = tab(port, Some("gone")).await;
-    assert_eq!(hears(&mut gone).await, "shop");
+    assert_eq!(hears(&mut gone).await, "gone");
     let mut again = tab(port, Some("gone")).await;
-    hears(&mut again).await;
-    let asked: Vec<_> = mac
-        .lock()
-        .unwrap()
-        .started
-        .iter()
-        .map(|(project, _)| project.clone())
-        .collect();
-    assert_eq!(asked, [Some("gone".into()), Some("gone".into())], "it may run by now");
+    assert_eq!(hears(&mut again).await, "gone");
+    assert_eq!(mac.lock().unwrap().started.len(), 1);
+    let mut other = tab(port, None).await;
+    assert_eq!(hears(&mut other).await, "shop");
 }
 
 #[tokio::test]

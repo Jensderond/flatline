@@ -59,6 +59,17 @@ impl Projects for Local {
         })
     }
 
+    fn knows(&self, project: &str) -> bool {
+        // Of every project it has a line `name:` without anything before it.
+        let list = std::env::home_dir().map(|home| home.join(".ddev/project_list.yaml"));
+        let list = list.and_then(|list| std::fs::read_to_string(list).ok());
+        // Without the list nothing can be said against it.
+        list.is_none_or(|list| {
+            list.lines()
+                .any(|line| line.trim_end().strip_suffix(':') == Some(project))
+        })
+    }
+
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
         let jaeger = Jaeger::of(project);
         Box::new(move || newest(&jaeger?, known))

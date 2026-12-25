@@ -7,6 +7,9 @@ function say(title, words, detail) {
     const line = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
     start.replaceChildren(line('h1', title), line('p', words));
     if (detail) start.append(line('code', detail));
+    const reload = line('button', 'Reload');
+    reload.addEventListener('click', () => location.reload());
+    start.append(reload);
 }
 
 function fail(title, words, detail) {
@@ -50,13 +53,26 @@ for (const event of ['focusout', 'pointerup']) addEventListener(event, () => set
 
 const slow = setTimeout(() => say('Flatline is still starting', 'If this stays, load the page again.'), 8000);
 
+// On a busy Mac a download can break off. Under another name, because a browser can remember that a script failed.
+async function load(tries = 3) {
+    for (let i = 1; ; i++) {
+        try {
+            const { default: init } = await import(i === 1 ? './app.js' : `./app.js?try=${i}`);
+            return await init();
+        } catch (error) {
+            // Anything else goes wrong again.
+            if (i === tries || !(error instanceof TypeError)) throw error;
+            await new Promise(done => setTimeout(done, 300 * i));
+        }
+    }
+}
+
 async function run() {
     if (typeof WebAssembly !== 'object') {
         return fail('Flatline needs WebAssembly', 'It is off or not supported here. Turn it on, or try a current version of Chrome or Safari.');
     }
     globalThis.FLATLINE_LIVE = new URL('live', import.meta.url).pathname;
-    const { default: init } = await import('./app.js');
-    await init();
+    await load();
     if (!failed) start.replaceChildren();
     setTimeout(() => document.querySelector('canvas') ?? cannotDraw(), 2000);
 }

@@ -41,6 +41,8 @@ pub trait Projects {
     fn arrivals(&mut self, project: &Project) -> Box<dyn FnOnce() -> Arrivals + Send>;
     /// Looks up one request as Jaeger sent it, or why it isn't there.
     fn trace(&mut self, project: &Project, trace_id: &str) -> Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+    /// Whether DDEV has a project with this name, running or not.
+    fn knows(&self, project: &str) -> bool;
     /// Looks up when the newest request started, if there is one after `known`. Both in milliseconds since 1970.
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send>;
 }
@@ -201,6 +203,8 @@ struct Following<P> {
     open: Option<String>,
     /// The open project doesn't run any more. It stays open until another one is chosen.
     stopped: bool,
+    /// And DDEV doesn't know it.
+    unknown: bool,
     /// With Jaeger of the open project.
     jaeger: Contact,
     /// The project that was opened hasn't been told about yet.
@@ -238,6 +242,7 @@ impl<P: Projects> Following<P> {
             looked: None,
             open: None,
             stopped: false,
+            unknown: false,
             jaeger: Contact::default(),
             switched: false,
             problem: None,
@@ -280,6 +285,7 @@ impl<P: Projects> Following<P> {
         self.open = Some(project);
         self.switched = true;
         self.stopped = false;
+        self.unknown = false;
         self.problem = None;
         self.jaeger = Contact::default();
     }
@@ -391,16 +397,25 @@ impl<P: Projects> Following<P> {
         if let Some(open) = &self.open
             && !self.projects.iter().any(|known| name(known) == *open)
         {
-            // It stays, with its requests, because it probably only restarts.
-            match before.iter().position(|known| name(known) == *open) {
-                Some(gone) => {
-                    self.projects.push(before.swap_remove(gone));
-                    self.projects.sort_by_key(name);
-                    self.stopped = true;
-                    self.jaeger = Contact::default();
+            // It stays, with its requests, because it probably only restarts. One that was asked for by name wasn't
+            // there before, and opens once it starts.
+            let gone = before.iter().position(|known| name(known) == *open);
+            let gone = gone.map(|gone| before.swap_remove(gone)).unwrap_or_else(|| {
+                self.unknown = !self.source.knows(open);
+                Known {
+                    listed: Listed {
+                        project: Project::absent(open),
+                        newest_ms: None,
+                    },
+                    asked: None,
+                    waiting: false,
+                    fetching: false,
                 }
-                None => self.open = None,
-            }
+            });
+            self.projects.push(gone);
+            self.projects.sort_by_key(name);
+            self.stopped = true;
+            self.jaeger = Contact::default();
         }
         let projects = &self.projects;
         self.requests
@@ -517,9 +532,11 @@ impl<P: Projects> Following<P> {
     fn find_problem(&self) -> Option<Problem> {
         let mut projects = self.projects.iter().map(|known| &known.listed.project);
         let Some(project) = projects.find(|project| Some(&project.name) == self.open.as_ref()) else {
-            return Some(self.docker_problem().unwrap_or(Problem::NoProjects));
+            let is_known = !self.docker.is_unheard();
+            return self.docker_problem().or(is_known.then_some(Problem::NoProjects));
         };
         match project.problem() {
+            _ if self.stopped && self.unknown => self.docker_problem().or(Some(Problem::UnknownProject)),
             _ if self.stopped => self.docker_problem().or(Some(Problem::ProjectStopped)),
             // Until its first answer nothing is known, so what was the matter still is.
             None | Some(Problem::TracingOff) if self.jaeger.is_unheard() => self.problem,

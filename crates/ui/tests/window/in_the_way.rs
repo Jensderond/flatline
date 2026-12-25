@@ -23,6 +23,7 @@ fn every_state_says_what_is_the_matter() {
         ("docker-silent", "Docker doesn’t answer", ""),
         ("no-projects", "No DDEV project is running", "ddev start"),
         ("project-stopped", "tide-tables isn’t running", "ddev start"),
+        ("unknown-project", "There is no project called wikki", ""),
         (
             "no-addon",
             "brick-and-beam has no ddev-otel-apm add-on",

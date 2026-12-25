@@ -85,6 +85,10 @@ impl Projects for Rc<RefCell<Mac>> {
         })
     }
 
+    fn knows(&self, project: &str) -> bool {
+        project != "wikki"
+    }
+
     fn newest(&mut self, project: &Project, known: Option<u64>) -> Box<dyn FnOnce() -> Option<u64> + Send> {
         let mut mac = self.borrow_mut();
         mac.asked.push(project.name.clone());
@@ -823,4 +827,49 @@ fn asking_for_the_same_pin_twice_does_nothing_more() {
     pin(&mut following, None);
     following.pin("shop", None, Some("s1".into()));
     assert_eq!((pinned(&following), following.snapshot().pin_problem), (None, None));
+}
+
+#[test]
+fn a_project_that_was_asked_for_opens_once_it_runs() {
+    for (name, problem) in [("wiki", Problem::ProjectStopped), ("wikki", Problem::UnknownProject)] {
+        let (mac, mut following) = start();
+        mac.borrow_mut().projects.retain(|project| project.name != name);
+        following.open(name.into());
+        let mut look = || {
+            following.looked = None;
+            following.look();
+            following.snapshot()
+        };
+        for _ in 0..2 {
+            let snapshot = look();
+            assert_eq!(
+                (snapshot.open.as_deref(), snapshot.problem),
+                (Some(name), Some(problem))
+            );
+            assert_eq!(snapshot.project().unwrap().name, name, "the window has a name for it");
+        }
+        mac.borrow_mut().docker_off = true;
+        assert_eq!(look().problem, Some(Problem::DockerOff));
+        mac.borrow_mut().docker_off = false;
+        mac.borrow_mut().projects.push(project(name));
+        mac.borrow_mut().jaeger.insert(name.into(), vec![request("w1", 30)]);
+        let snapshot = look();
+        assert_eq!((ids(&snapshot), snapshot.problem), (vec!["w1"], None));
+        assert_eq!(
+            snapshot
+                .projects
+                .iter()
+                .filter(|listed| listed.project.name == name)
+                .count(),
+            1
+        );
+        // Left again, it is only in the menu when it runs.
+        mac.borrow_mut().projects.pop();
+        look();
+        following.open("shop".into());
+        following.looked = None;
+        following.look();
+        let listed = following.snapshot().projects;
+        assert!(listed.iter().all(|listed| listed.project.name != name));
+    }
 }

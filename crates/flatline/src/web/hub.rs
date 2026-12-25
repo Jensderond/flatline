@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use flatline_core::Problem;
 use flatline_ui::{Snapshot, Source};
 use tokio::sync::broadcast::{self, error::RecvError};
 
@@ -105,10 +106,19 @@ impl Hub {
     }
 }
 
-/// By the same rule as `live.rs` has for the first project.
+/// By the same rule as `live.rs` has for the first project: only one that runs. If this follower doesn't know, a new one
+/// finds out, also when a project starts later.
 fn newest_project(snapshot: &Snapshot) -> Option<String> {
+    let absent = match snapshot.problem {
+        Some(Problem::DockerOff) => return None,
+        Some(Problem::ProjectStopped | Problem::UnknownProject) => snapshot.open.as_ref(),
+        _ => None,
+    };
     let rank = |listed: &&flatline_ui::Listed| (listed.newest_ms, listed.project.problem().is_none());
-    let newest = snapshot.projects.iter().max_by_key(rank);
+    let running = snapshot.projects.iter();
+    let newest = running
+        .filter(|listed| Some(&listed.project.name) != absent)
+        .max_by_key(rank);
     newest.map(|listed| listed.project.name.clone())
 }
 
@@ -134,7 +144,7 @@ impl Follower {
         follower
     }
 
-    /// Whether it follows this project. One that isn't running makes it follow another one.
+    /// Whether it follows this project. Without one it chooses itself, once there is one.
     fn is_at(&self, project: Option<&str>) -> bool {
         match &*lock(&self.last) {
             Some(snapshot) if snapshot.open.is_some() => snapshot.open.as_deref() == project,

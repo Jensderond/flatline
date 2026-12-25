@@ -110,6 +110,10 @@ pub fn project_button(state: &State, layout: &Layout, small: bool) -> El {
 }
 
 fn kind_of(project: &Project) -> String {
+    // Of a project that isn't there nothing is known.
+    if project.project_type.is_empty() {
+        return String::new();
+    }
     project.site().framework.name().to_owned()
 }
 
@@ -121,7 +125,10 @@ pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
         let project = &listed.project;
         let on = menu.marked.as_ref() == Some(&project.name);
         let soft = color(if on { SOFT_ON } else { SOFT });
-        let stopped = state.snapshot.problem == Some(Problem::ProjectStopped);
+        let stopped = matches!(
+            state.snapshot.problem,
+            Some(Problem::ProjectStopped | Problem::UnknownProject)
+        );
         let news = match (project.problem(), listed.newest_ms) {
             _ if stopped && state.snapshot.open.as_ref() == Some(&project.name) => "not running".to_owned(),
             (Some(Problem::NoAddon), _) => "no add-on".to_owned(),

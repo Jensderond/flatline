@@ -250,6 +250,7 @@ fn every_problem_has_a_title_and_a_text() {
         Problem::DockerSilent,
         Problem::NoProjects,
         Problem::ProjectStopped,
+        Problem::UnknownProject,
         Problem::PhpTooOld,
         Problem::NoAddon,
         Problem::JaegerOff,

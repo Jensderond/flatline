@@ -8,12 +8,13 @@ use flatline_ui::Snapshot;
 use crate::data;
 use crate::recorder::Recorder;
 
-pub const NAMES: [&str; 26] = [
+pub const NAMES: [&str; 27] = [
     "server-stopped",
     "docker-off",
     "docker-silent",
     "no-projects",
     "project-stopped",
+    "unknown-project",
     "no-addon",
     "php-too-old",
     "jaeger-off",
@@ -71,6 +72,15 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
         "docker-silent" => nothing(Some(DockerSilent)),
         "no-projects" => nothing(Some(NoProjects)),
         "looking-for-projects" => nothing(None),
+        "unknown-project" => {
+            let mut snapshot = empty("wikki", UnknownProject);
+            let project = flatline_core::Project::absent("wikki");
+            snapshot.projects.push(flatline_ui::Listed {
+                project,
+                newest_ms: None,
+            });
+            snapshot
+        }
         "project-stopped" => empty("tide-tables", ProjectStopped),
         "no-addon" => empty("brick-and-beam", NoAddon),
         "php-too-old" => empty("old-lighthouse", PhpTooOld),

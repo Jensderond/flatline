@@ -3,6 +3,7 @@
 use flatline_core::{Analysis, Problem, texts};
 use rune::{El, LocalTime, ScrollSpec, Tx, col, el, row, spacer, text};
 
+use crate::address;
 use crate::beat;
 use crate::controls::{Look, button, edge_below, icons, tile};
 use crate::copy::copy;
@@ -48,9 +49,16 @@ fn commands(state: &State) -> Vec<&'static str> {
 
 // ---------------------------------------------------------------- without a request
 
+/// Not only about Jaeger: a request further back can still be there, but isn't read any more.
+const LOST: &str = "Jaeger keeps the last 100 requests, and none after a restart of the project. \
+When Flatline starts, it reads the last 20 of the past hour.";
+const LATEST: &str = "Open the newest request in the same view";
+
 /// Instead of everything under the toolbar.
 pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
+    let lost = address::is_lost(state);
     let (title, words, then) = match (state.snapshot.problem, &state.snapshot.open) {
+        _ if lost => ("This request isn’t there any more".to_owned(), LOST.to_owned(), ""),
         (Some(problem), _) => {
             let notice = texts::notice(problem, state.snapshot.project());
             (notice.title, notice.text, notice.then)
@@ -86,7 +94,19 @@ pub(crate) fn without_request(state: &State, layout: &Layout) -> El {
                 .wrap(),
         )
         .child(say(words).key("words").mt(6.0));
-    let mut commands = commands(state).into_iter();
+    if lost {
+        let show = button(
+            "show-newest",
+            None,
+            "Show the newest request",
+            LATEST,
+            Look::Main,
+            address::show_newest,
+        );
+        message = message.child(show.help_keys(["N"]).mt(16.0));
+    }
+    // With requests, what solves a problem is in the banner.
+    let mut commands = if lost { Vec::new() } else { commands(state) }.into_iter();
     if let Some(first) = commands.next() {
         message = message.child(command("copy-command", first).key("first").mt(10.0));
     }
@@ -184,7 +204,7 @@ pub(crate) fn banner(state: &State) -> Option<El> {
             "Tracing is off",
             "New requests aren’t recorded. Turn it on in the project folder:".to_owned(),
         ),
-        Problem::NoRequests => return None,
+        Problem::NoRequests | Problem::UnknownProject => return None,
     };
     let command = match problem {
         // It starts by itself, or is looked for again.

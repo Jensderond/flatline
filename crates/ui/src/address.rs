@@ -4,7 +4,7 @@
 use flatline_core::texts;
 use rune::Tx;
 
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::tabs::{self, Tab};
 
 /// The port of `flatline web`, unless another one is asked for.
@@ -33,7 +33,7 @@ pub(crate) struct Address {
     /// What the address bar says.
     shown: Place,
     title: String,
-    /// Asked for by the address, while its project isn't there yet.
+    /// Asked for by the address, and not there: its project doesn't run yet, or the request is gone.
     wanted: Option<Place>,
     /// When something was last chosen by hand.
     chosen: f64,
@@ -123,32 +123,67 @@ pub(crate) fn go(state: &mut State, url: &str, tx: &mut Tx) {
             address.wanted = Some(place.clone());
             state.open_project(project);
         }
-        _ => {
-            show(state, &place, tx);
-            correct(state, tx);
-        }
+        _ if show(state, &place, tx) => correct(state, tx),
+        _ => wait_for(state, place, tx),
     }
 }
 
-/// The request may be gone. Then the one on screen stays.
-fn show(state: &mut State, place: &Place, tx: &mut Tx) {
-    let Some((id, tab)) = &place.request else { return };
+/// Until what the address names is there, or something else is chosen, the address stays as it is.
+fn wait_for(state: &mut State, place: Place, tx: &mut Tx) {
+    if let Some(address) = &mut state.address {
+        address.wanted = Some(place);
+    }
+    state.request = None;
+    entitle(state, tx);
+}
+
+/// False when the request that it names isn't there.
+fn show(state: &mut State, place: &Place, tx: &mut Tx) -> bool {
+    let Some((id, tab)) = &place.request else { return true };
     let mut requests = state.snapshot.requests.iter().chain(&state.snapshot.pinned);
     let there = requests.find(|analysis| analysis.request.trace_id.ends_with(id));
-    if let Some(id) = there.map(|analysis| analysis.request.trace_id.clone()) {
+    let Some(id) = there.map(|analysis| analysis.request.trace_id.clone()) else {
+        return false;
+    };
+    state.select_request(&id, tx);
+    tabs::open(state, *tab);
+    true
+}
+
+/// The address names a request that isn't in the list of its project. The window says so, until another one is chosen.
+pub(crate) fn is_lost(state: &State) -> bool {
+    let wanted = state.address.as_ref().and_then(|address| address.wanted.as_ref());
+    wanted.is_some_and(|wanted| wanted.request.is_some() && wanted.project == state.snapshot.open)
+        && !state.snapshot.requests.is_empty()
+        && state.request.is_none()
+}
+
+/// Instead of the one that is gone.
+pub(crate) fn show_newest(state: &mut State, tx: &mut Tx) {
+    let mut requests = state.snapshot.requests.iter();
+    let page = requests.find(|analysis| analysis.request.takes_over(None));
+    let newest = page.or(state.snapshot.requests.first());
+    if let Some(id) = newest.map(|newest| newest.request.trace_id.clone()) {
         state.select_request(&id, tx);
-        tabs::open(state, *tab);
+        state.pane = Pane::Main;
     }
 }
 
 /// Before new data is taken in: what changed since the last time was chosen by hand, so Back leads to what was there.
 pub(crate) fn chosen(state: &mut State, now: f64, tx: &mut Tx) {
-    let place = Place::of(state);
+    let mut place = Place::of(state);
     let Some(address) = &mut state.address else { return };
     // Another project was chosen before the one of the address was there.
     address
         .wanted
         .take_if(|wanted| place.project.is_some() && place.project != wanted.project);
+    // Another request was chosen instead of the one that is gone. The view stays.
+    if let Some(wanted) = address.wanted.take_if(|_| place.request.is_some())
+        && let Some(((_, tab), (_, wanted))) = place.request.as_mut().zip(wanted.request)
+    {
+        *tab = wanted;
+        state.tab = wanted;
+    }
     if address.wanted.is_some() || address.shown == place {
         return;
     }
@@ -169,13 +204,10 @@ pub(crate) fn arrived(state: &mut State, tx: &mut Tx) {
     let Some(address) = &mut state.address else { return };
     // Without a project, as when Docker is off, it may still come.
     let waits = state.follow.is_switching() || state.snapshot.open.is_none();
-    if let Some(wanted) = address.wanted.take_if(|_| !waits)
-        && state.snapshot.open == wanted.project
+    if let Some(wanted) = address.wanted.take()
+        && (waits || state.snapshot.open == wanted.project && !show(state, &wanted, tx))
     {
-        show(state, &wanted, tx);
-    }
-    if state.address.as_ref().is_some_and(|address| address.wanted.is_some()) {
-        return;
+        return wait_for(state, wanted, tx);
     }
     correct(state, tx);
 }

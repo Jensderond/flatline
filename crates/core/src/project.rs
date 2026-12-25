@@ -45,6 +45,8 @@ pub enum Problem {
     NoProjects,
     /// The project that was open doesn't run any more.
     ProjectStopped,
+    /// The project that was asked for doesn't run, and DDEV doesn't know it.
+    UnknownProject,
     PhpTooOld,
     NoAddon,
     /// The add-on is installed, but Jaeger isn't running: a restart is needed.
@@ -56,6 +58,22 @@ pub enum Problem {
 }
 
 impl Project {
+    /// One that doesn't run, so that nothing but its name is known.
+    pub fn absent(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            root: PathBuf::new(),
+            project_type: String::new(),
+            php: String::new(),
+            url: None,
+            service: name.to_owned(),
+            jaeger: None,
+            addon: false,
+            tracing: false,
+            insights: false,
+        }
+    }
+
     /// What stands in the way of measuring, if anything.
     pub fn problem(&self) -> Option<Problem> {
         if self.php_too_old() {

@@ -167,6 +167,9 @@ pub(crate) fn newer(state: &State) -> usize {
 
 /// `N`: back to the newest request, and to following.
 pub(crate) fn show_newest(state: &mut State, tx: &mut Tx) {
+    if address::is_lost(state) {
+        return address::show_newest(state, tx);
+    }
     if newer(state) == 0 {
         return;
     }
@@ -293,6 +296,7 @@ pub(crate) fn status(state: &State) -> El {
     let Some(analysis) = state.analysis() else {
         let words = match state.snapshot.problem {
             Some(Problem::NoAddon | Problem::PhpTooOld) => "Not live",
+            None if address::is_lost(state) => return label(true, "Live"),
             _ => "Checking",
         };
         return label(false, words);

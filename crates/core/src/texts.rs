@@ -1092,6 +1092,11 @@ pub fn notice(problem: Problem, project: Option<&Project>) -> Notice {
             "Start it in its folder. Flatline keeps checking and continues by itself.".to_owned(),
             vec!["ddev start"],
         ),
+        Problem::UnknownProject => (
+            format!("There is no project called {name}"),
+            "DDEV doesn’t know it. Check the name, or choose a project from the menu.".to_owned(),
+            vec![],
+        ),
         Problem::PhpTooOld => (
             format!("{name} runs PHP {php}"),
             "Tracing needs PHP 8.2 or newer, so Flatline can’t measure this project.".to_owned(),

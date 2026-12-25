@@ -117,20 +117,83 @@ fn a_page_that_is_loaded_again_opens_the_same_request() {
     assert!(window.steps().is_empty());
     window.arrives(data::about(3, NOW + 1000));
     assert_eq!(window.on_screen(), window.trace_id(4), "an older one was chosen");
-    assert_eq!(window.steps(), []);
+    assert!(window.steps().is_empty());
 }
 
 #[test]
-fn an_address_of_something_that_is_gone_shows_the_newest() {
-    for gone in ["/harbour-museum/fffffff/findings", "/no-such-project/fffffff/trace"] {
+fn an_address_of_a_request_that_is_gone_says_so_and_offers_the_newest() {
+    let gone = "/harbour-museum/fffffff/trace";
+    for by_key in [true, false] {
         let mut window = Window::tab(gone);
         window.send();
-        assert_eq!(window.on_screen(), window.trace_id(0), "{gone}");
-        assert_eq!(
-            window.steps(),
-            [(HistoryAction::Replace, window.address_of(0))],
-            "{gone}"
-        );
+        assert!(window.shows("This request isn’t there any more") && window.shows("Live"));
+        assert!(window.steps().is_empty(), "the address stays");
+        assert_eq!(window.title(), "Flatline");
+        // A page that comes in doesn't take the message away.
+        window.arrives(data::about(3, NOW + 1000));
+        assert!(window.shows("This request isn’t there any more"));
+        assert!(window.steps().is_empty());
+        window.wait(1.5);
+        if by_key {
+            window.press(Key::Text("n".into()));
+        } else {
+            window.click("show-newest");
+        }
+        assert_eq!(window.on_screen(), window.trace_id(0));
+        let newest = window.address_of(0).replace("findings", "trace");
+        assert_eq!(window.steps(), [(HistoryAction::Push, newest)], "in the same view");
+        assert!(!window.shows("isn’t there any more"));
+    }
+    // Another one from the list, and one that turns up after all.
+    let mut window = Window::tab(gone);
+    window.send();
+    window.click(&window.trace_id(2));
+    assert_eq!(window.on_screen(), window.trace_id(2));
+    assert!(window.steps()[0].1.ends_with("/trace"));
+    let mut window = Window::tab(&Window::tab("/").address_of(0).replace("findings", "compare"));
+    let late = window.snapshot.requests.remove(0);
+    window.send();
+    assert!(window.shows("This request isn’t there any more"));
+    window.snapshot.requests.insert(0, late);
+    window.send();
+    assert_eq!(window.on_screen(), window.trace_id(0));
+    assert!(window.steps().is_empty());
+}
+
+#[test]
+fn back_to_a_request_that_is_gone_says_so() {
+    let mut window = Window::tab("/");
+    window.send();
+    window.wait(1.5);
+    window.back_to("/harbour-museum/fffffff/findings");
+    assert!(window.shows("This request isn’t there any more"));
+    window.back_to(&window.address_of(1));
+    assert_eq!(window.on_screen(), window.trace_id(1));
+}
+
+#[test]
+fn an_address_of_a_project_that_does_not_run_waits_for_it() {
+    let older = Window::tab("/").address_of(3).replace("findings", "trace");
+    for (problem, title) in [
+        (Problem::ProjectStopped, "harbour-museum isn’t running"),
+        (Problem::UnknownProject, "There is no project called harbour-museum"),
+    ] {
+        let mut window = Window::tab(&older);
+        let there = window.snapshot.clone();
+        window.snapshot.requests.clear();
+        window.snapshot.problem = Some(problem);
+        window.send();
+        assert!(window.shows(title), "{problem:?}");
+        assert_eq!(window.shows("ddev start"), problem == Problem::ProjectStopped);
+        assert!(window.steps().is_empty());
+        // It starts, first without its requests.
+        window.snapshot.problem = Some(Problem::NoRequests);
+        window.send();
+        assert!(window.steps().is_empty());
+        window.snapshot = there;
+        window.send();
+        assert_eq!(window.on_screen(), window.trace_id(3));
+        assert!(window.steps().is_empty());
     }
 }
 
