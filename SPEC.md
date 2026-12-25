@@ -33,12 +33,12 @@ One window, usable from 900 × 600. Everything works with mouse and keyboard.
 - **Heartbeat:** the request from start to end as a dotted ECG line. Height is the
   activity at that moment; query bursts are spikes. Selecting a finding highlights
   its part of the line.
-- **Big figure:** total duration in pixel digits, with query and span counts below.
+- **Big figure:** total duration, large, with query and span counts below.
 - **Layer bar:** a solid bar with drips for database, templates, files, HTTP and
   PHP/other. Drip length is that layer's share of the time. Each moment counts for
   one layer only (the innermost), so the shares add up to 100%.
 - **Findings:** what, where, count, cost in ms, share of the request.
-- **Key hints** on the bottom line, as in Vitals.
+- Shortcuts for everything you do often, without a permanent line of key hints.
 
 ### Finding detail
 
@@ -139,8 +139,10 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
 
 ## Design
 
-Source: `~/work/vitals/docs/dashboard-dark.png` and `look.blood` in the same project.
-Dark only in this version.
+A real desktop app, not a terminal. From Vitals (`~/work/vitals/docs/dashboard-dark.png`,
+`look.blood`) it takes the theme and colors, and motifs where they help, such as the dotted
+heartbeat and the drips. Layout, typography, spacing and controls are those of a good
+native desktop app. Dark only in this version.
 
 | Role | Color |
 |---|---|
@@ -154,7 +156,10 @@ Dark only in this version.
 | Selected row | `#4d0e17` |
 | Second series | `#d9b3a8` |
 
-- One monospace font on a strict grid; pixel digits for the big figure only.
+- A proportional interface font for text and controls; monospace only for SQL, paths, code
+  and figures that must line up. No character grid.
+- Visible, clickable controls with hover, focus and pressed states; keyboard shortcuts are
+  an extra, shown in tooltips or menus.
 - **A filled red tile means "needs attention"** and is used for nothing else.
 - Layers are told apart by label and position, not by extra colors.
 - Motion: the line draws itself once for a new request. No looping animation;
