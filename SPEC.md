@@ -102,7 +102,10 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
   most used paths, and the template they belong to. These are **counted and stored as
   totals**, not as a span per call, because a page can do thousands.
 - No change to the project's code or `composer.json`.
-- A separate switch, because the extra measuring costs time. The app shows whether
+- Template spans carry their own self time (`template.self_ms`). Flatline and
+  `analyze.php` read that instead of subtracting child spans.
+- A separate switch, `ddev apm insights on|off`, off after install, because the extra
+  measuring costs time. The app shows whether
   it is on, and measures its overhead on the Craft test site's homepage with and without it.
 - If a project doesn't send this data, Flatline says so for that layer. It never
   shows 0.
@@ -165,6 +168,9 @@ EXPLAIN, re-running requests from the app, CLI and queue runs, production or sta
 other Jaeger servers, light mode, Windows and Linux, signing and auto-update.
 
 ## Unverified: test these first
+
+Outcomes are in `LEARNINGS.md`. 1, 2 and 4 are confirmed through route 1. 3 is met on
+test pages (about 8%), still to be measured on the Craft test site.
 
 1. The distro's PHP extension can hook Twig and Blade rendering from outside the
    project, without Composer.
