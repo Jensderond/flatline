@@ -50,7 +50,7 @@ cd flatline
 
 This puts `Flatline.app` in `/Applications`, or in `~/Applications` if you can't
 write there, and the `flatline` command in a folder on your PATH, such as
-`~/.local/bin`. The first build takes about 5 minutes and 5 GB of disk space,
+`~/.local/bin`. The first build takes about 5 minutes and 3 GB of disk space,
 most of it in `target`, which you can delete afterwards.
 
 Set `FLATLINE_APPS` or `FLATLINE_BIN` to choose other folders.
