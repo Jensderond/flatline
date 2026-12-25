@@ -37,7 +37,8 @@ this text differ, this text wins.
   is drawn low. The costliest causes are labelled on the line, and dashes mark where PHP
   waits for one query or call. Dots mean nothing was measured. Selecting a finding
   highlights its part of the line.
-- **Big figure:** total duration, large, with query and span counts below.
+- **Big figure:** total duration, large, with counts of queries, spans, templates and file
+  lookups beside it.
 - **Layer bar:** a solid bar with drips for database, templates, files, HTTP and
   PHP/other. Drip length is that layer's share of the time. Each moment counts for
   one layer only (the innermost), so the shares add up to 100%.
@@ -67,10 +68,10 @@ A link opens the same trace in Jaeger.
 
 The pinned request next to the current one: duration, duration without outgoing
 HTTP, queries, templates, file lookups, and findings that are new, gone or changed.
-It says that a difference between two single runs can be noise. A request to another page is
-not compared. A finding counts as changed from 25% and
-at least 20 ms. Without a finding that explains it, a request only counts as faster or slower
-from 25% and at least 25 ms. A finding is gone when it is under its
+It says that a difference between two single runs can be noise. A request to another page
+(method and path) is not compared; other values after the `?` are mentioned. A finding counts as changed from 25% and
+at least 20 ms. A request counts as faster or slower from
+10% and 5 ms when a finding explains it, and otherwise from 25% and 25 ms. A finding is gone when it is under its
 limit and less than half of it is left: of the time, and for findings
 measured in counts of the count too. "New" is the mirror image. A request
 with another outcome (failed, redirected, or with an error the pinned one doesn't have) is shown
@@ -92,12 +93,14 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Slow or failed HTTP call | ≥ 200 ms, or an error |
 | Error | an exception or failed span |
 | Unexplained PHP time | a stretch of ≥ 100 ms without any span |
+| Schema lookups (`dev`) | the page asks the database for its table structure |
 
 - Ranked by cost in ms; errors come first. Findings of one template that renders in a loop
   stand together under its name with their total, the N+1 first.
 - Red ("needs attention") from 15% of the request and 100 ms, and for every error. Counts of
   findings leave out `dev`.
-- Every finding says what a fix saves at most: for a loop that is the loop's whole time.
+- A finding with something to gain says what a fix saves at most: for a loop that is the loop's
+  whole time.
 - The same literal query ≥ 10 times is N+1 or repeated, not duplicate. A 5xx answer
   without an exception is an error too.
 - A slow template's self time leaves out its queries, calls and file lookups, because
@@ -129,8 +132,8 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
 - Template spans carry their own self time (`template.self_ms`). Flatline and
   `analyze.php` read that instead of subtracting child spans.
 - A separate switch, `ddev apm insights on|off`, off after install, because the extra
-  measuring costs time. The app shows whether
-  it is on, and measures its overhead on the Craft test site's homepage with and without it.
+  measuring costs time. The app shows whether it is on. It added
+  about 3% on the Craft test site's homepage.
 - If a project doesn't send this data, Flatline says so for that layer. It never
   shows 0.
 
@@ -140,7 +143,8 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
   `ddev list` is too heavy to repeat; the add-on is recognized by `.ddev/otel-apm`.
 - Traces come from each project's own Jaeger, through its query API
   (`/api/v3`, plain HTTP on 127.0.0.1). New requests are found through trace summaries;
-  a full trace is only loaded when it is needed.
+  full traces are loaded for the requests
+  in the list, to show their findings.
 - Jaeger keeps traces in memory and loses them on `ddev restart`. Flatline stores
   pinned requests on disk; everything else may disappear.
 - **Web UI:** a small local server gives the browser what the Mac app reads directly
@@ -212,42 +216,14 @@ your page, drawn in a few square blocks. The same face is the mark next to the n
 
 ## Not in this version
 
-EXPLAIN, re-running requests from the app, CLI and queue runs, production or staging,
+EXPLAIN, re-running requests from the app, traces of CLI and queue runs, production or staging,
 other Jaeger servers, using the web UI from another computer or phone, light mode, Windows and Linux, signing and auto-update.
 
-## Unverified: test these first
+## Tested beforehand
 
-Outcomes are in `LEARNINGS.md`. 1, 2 and 4 are confirmed through route 1. 3 is met:
-about 3% on the Craft test site's homepage. 5 is confirmed on
-processor time and still has to be watched on an unlocked screen. 6 is confirmed. For 7,
-Jaeger's API is light enough and `ddev list` is not. 8 is confirmed in Chrome and in
-WebKit; Safari itself still has to be seen.
-
-1. The distro's PHP extension can hook Twig and Blade rendering from outside the
-   project, without Composer.
-2. It can hook PHP's built-in file functions. Files loaded with `include` and by the
-   autoloader are not function calls and are probably not countable this way.
-3. The cost of those hooks on a page with thousands of calls is acceptable (aim:
-   under 10% of the request time).
-4. Self time can be computed correctly for Twig templates that extend, include or
-   embed others.
-5. Rune draws a trace of 3,000+ spans smoothly.
-6. A native app can reach Jaeger through DDEV's local HTTPS certificate.
-7. `ddev list` and Jaeger's API are light enough to check every few seconds.
-8. Rune's web target can carry this app in current browsers, including the large trace, text
-   input, copying and links. If not, report the alternatives before building the web UI.
-
-If 1, 2 or 3 fails, **keep improving the add-on until it can do it**; dropping the data
-or falling back to sampling is not the answer. Routes to try, simplest first:
-
-1. hooks through the distro's extension;
-2. PHP code of our own that the add-on loads before each request (`auto_prepend_file`),
-   for example to wrap Twig, Blade or file access;
-3. a small PHP extension of our own, built into the add-on's web image. This could also
-   count files loaded with `include` and the autoloader.
-
-Report each change of route in one line. Come back to the user only if all routes fail,
-or if the only way left breaks a rule in this spec, such as changing a project's code.
+The assumptions this design rested on were tested before building; outcomes and figures are in
+`LEARNINGS.md`. Hooks through the distro's own extension turned out to be enough for templates and
+files. Still to be seen by a person: smooth scrolling on an unlocked screen, and Safari itself.
 
 ## Done means
 
