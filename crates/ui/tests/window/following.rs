@@ -180,25 +180,33 @@ fn background_work_that_comes_in_in_parts_stays_there() {
 }
 
 #[test]
-fn the_page_that_finished_last_is_on_screen() {
-    // A slow page and a quick one that started later and was there first.
+fn an_older_request_that_comes_in_late_is_only_listed() {
     let mut window = Window::open(LARGE);
-    window.arrives(other_page(1));
-    window
-        .snapshot
-        .requests
-        .insert(1, Arc::new(data::exhibitions(7, NOW + 500)));
+    window.arrives(other_page(5));
+    // As after starting: the second question to Jaeger goes further back than the first.
+    for second in 1..4 {
+        let older = data::exhibitions(30 + second as u32, NOW + second * 1000);
+        window.snapshot.requests.insert(1, Arc::new(older));
+    }
     window.send();
-    assert_eq!(window.on_screen(), window.trace_id(1));
-    assert!(window.shows("Live"), "nothing was missed");
+    assert_eq!(window.path(), "/about");
+    assert!(window.shows("Live"), "nothing newer was missed");
+    assert!(window.app.find(&window.trace_id(1)).is_some());
 
     // Two loads right after each other, of which the first gets complete last.
-    let mut window = Window::open(LARGE);
-    let first = other_page(1);
+    let first = same_page(6);
     window.arrives(first_part(&first));
-    window.arrives(other_page(2));
+    window.arrives(other_page(7));
     window.snapshot.requests[1] = Arc::new(first);
     window.send();
+    assert_eq!(window.on_screen(), window.trace_id(0));
+}
+
+#[test]
+fn of_several_new_pages_the_newest_comes_on_screen() {
+    let mut window = Window::open(LARGE);
+    window.snapshot.requests.insert(0, Arc::new(same_page(1)));
+    window.arrives(other_page(2));
     assert_eq!(window.on_screen(), window.trace_id(0));
 }
 

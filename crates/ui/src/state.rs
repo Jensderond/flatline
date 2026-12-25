@@ -98,11 +98,7 @@ impl State {
 
     /// The request on screen.
     pub fn analysis(&self) -> Option<&Arc<Analysis>> {
-        let id = self.request.as_ref()?;
-        self.snapshot
-            .requests
-            .iter()
-            .find(|analysis| analysis.request.trace_id == *id)
+        self.snapshot.request(self.request.as_ref()?)
     }
 
     pub fn finding(&self) -> Option<&Finding> {

@@ -52,23 +52,19 @@ impl Use {
     }
 
     /// Whether a new request takes the place of the one on screen.
-    ///
-    /// The one that finished last wins: a slow page from a quick one that started later, but not a trace that only came
-    /// in late from the page that was loaded after it.
-    fn lets_in(self, new: &Analysis, on_screen: &Analysis) -> bool {
-        let (request, old) = (&new.request, &on_screen.request);
-        let fits = match self {
-            Self::Watching => is_wanted(request, Some(old)),
-            Self::Reading => is_known(request) && same_page(request, old),
+    fn lets_in(self, new: &Request, on_screen: &Request) -> bool {
+        match self {
+            Self::Watching => is_wanted(new, on_screen),
+            Self::Reading => is_wanted(new, on_screen) && same_page(new, on_screen),
             Self::LookingBack => false,
-        };
-        fits && ended_ms(new) >= ended_ms(on_screen)
+        }
     }
 }
 
-/// In milliseconds since 1970.
-fn ended_ms(analysis: &Analysis) -> f64 {
-    analysis.request.started_at_ms as f64 + analysis.totals.duration_ms
+/// Whether a request belongs in the place of another one when nobody is reading. Only one that started later does: older
+/// ones can come in late.
+fn is_wanted(new: &Request, on_screen: &Request) -> bool {
+    is_known(new) && new.started_at_ms > on_screen.started_at_ms && new.takes_over(Some(on_screen))
 }
 
 /// While its last spans are missing, a request doesn't say which page it is.
@@ -76,18 +72,11 @@ fn is_known(request: &Request) -> bool {
     !request.partial || !request.path.is_empty()
 }
 
-/// Whether a request would come on screen if nobody was reading.
-fn is_wanted(new: &Request, on_screen: Option<&Request>) -> bool {
-    is_known(new) && new.takes_over(on_screen)
-}
-
 // ---------------------------------------------------------------- what is remembered
 
 pub(crate) struct Follow {
     /// New page loads take over, until an older request is selected.
     on: bool,
-    /// A request was kept off the screen, because someone was reading.
-    held_back: bool,
     /// Another project was asked for, and its requests aren't there yet.
     switching: bool,
     drawing: Drawing,
@@ -108,7 +97,6 @@ impl Default for Follow {
     fn default() -> Self {
         Self {
             on: true,
-            held_back: false,
             switching: false,
             drawing: Drawing::Done,
         }
@@ -128,7 +116,6 @@ impl Follow {
     /// This request was selected by hand. Following goes on if no newer request would have taken its place.
     pub fn selected(&mut self, snapshot: &Snapshot, trace_id: &str) {
         self.on = newer_than(snapshot, trace_id).next().is_none();
-        self.held_back = false;
         self.drawing = Drawing::Done;
     }
 
@@ -157,19 +144,16 @@ impl Follow {
     }
 }
 
-/// The requests above this one in the list that would have taken its place. Work in the background doesn't count.
-fn newer_than<'a>(snapshot: &'a Snapshot, trace_id: &'a str) -> impl Iterator<Item = &'a Request> {
-    let requests = || snapshot.requests.iter().map(|analysis| &analysis.request);
-    let on_screen = requests().find(|request| request.trace_id == trace_id);
-    let newer = requests().take_while(move |request| request.trace_id != trace_id);
-    newer.filter(move |request| is_wanted(request, on_screen))
+/// The requests that belong in the place of this one, newest first. Work in the background doesn't count.
+fn newer_than<'a>(snapshot: &'a Snapshot, trace_id: &str) -> impl Iterator<Item = &'a Request> {
+    let on_screen = snapshot.request(trace_id).map(|analysis| &analysis.request);
+    let requests = snapshot.requests.iter().map(|analysis| &analysis.request);
+    requests.filter(move |request| on_screen.is_some_and(|on_screen| is_wanted(request, on_screen)))
 }
 
 /// How many requests wait behind the button in the toolbar.
 pub(crate) fn newer(state: &State) -> usize {
-    // A slow page can come on screen after a quick one that started later. Nothing was missed then.
-    let missed = !state.follow.on || state.follow.held_back;
-    let on_screen = state.request.as_ref().filter(|_| missed && !state.snapshot.is_old());
+    let on_screen = state.request.as_ref().filter(|_| !state.snapshot.is_old());
     on_screen.map_or(0, |id| newer_than(&state.snapshot, id).count())
 }
 
@@ -224,15 +208,13 @@ fn receive(state: &mut State, snapshot: Snapshot, tx: &mut Tx) {
         state.leave_project();
     }
 
-    let find = |id: &str| before.requests.iter().find(|known| known.request.trace_id == id);
-    let on_screen = state.request.as_ref().and_then(|id| find(id));
+    let on_screen = state.request.as_ref().and_then(|id| before.request(id));
     let next = next_request(state, used, &before, on_screen.map(AsRef::as_ref));
     if next != state.request {
         if state.follow.on && !switched && (first || !another) && next.as_ref().is_some_and(|id| is_news(&before, id)) {
             state.follow.drawing = Drawing::Asked;
         }
         state.request = next;
-        state.follow.held_back = false;
         keep_finding(state, on_screen.map(AsRef::as_ref), used, tx);
     }
     if state.finding().is_none() {
@@ -248,25 +230,20 @@ fn is_news(before: &Snapshot, trace_id: &str) -> bool {
 
 /// The trace ID of the request to show now. `old` was on screen.
 fn next_request(state: &mut State, used: Use, before: &Snapshot, old: Option<&Analysis>) -> Option<String> {
-    let requests = &state.snapshot.requests;
-    let id = |analysis: &Analysis| analysis.request.trace_id.clone();
-    let there = old.and_then(|old| requests.iter().find(|analysis| id(analysis) == id(old)));
-    let Some(there) = there else {
+    let requests = || state.snapshot.requests.iter().map(|analysis| &analysis.request);
+    let there = old.and_then(|old| state.snapshot.request(&old.request.trace_id));
+    let next = if let Some(there) = there {
+        let news = requests().filter(|request| is_news(before, &request.trace_id));
+        let mut wanted = news.filter(|request| used.lets_in(request, &there.request));
+        Some(wanted.next().unwrap_or(&there.request))
+    } else {
         // Nothing was on screen, or it fell off the end of the list.
-        state.follow.on = true;
-        let newest = requests.iter().find(|analysis| is_wanted(&analysis.request, None));
-        return newest.or(requests.first()).map(|analysis| id(analysis));
+        let newest = requests().find(|request| is_known(request) && request.takes_over(None));
+        newest.or_else(|| requests().next())
     };
-    let mut next = there;
-    let news = requests.iter().rev();
-    for new in news.filter(|analysis| is_news(before, &analysis.request.trace_id)) {
-        if used.lets_in(new, next) {
-            next = new;
-        } else if used == Use::Reading && is_wanted(&new.request, Some(&next.request)) {
-            state.follow.held_back = true;
-        }
-    }
-    Some(id(next))
+    let next = next.map(|request| request.trace_id.clone());
+    state.follow.on |= there.is_none();
+    next
 }
 
 /// When the same page comes again, the list keeps its place and the finding that was picked stays.
@@ -354,8 +331,6 @@ fn label(on: bool, words: &str) -> El {
 
 #[cfg(test)]
 mod tests {
-    use flatline_core::{Framework, Site, Trace};
-
     use super::*;
 
     #[test]
@@ -385,66 +360,69 @@ mod tests {
         }
     }
 
-    /// Started at this second and took one.
-    fn request(method: &str, path: &str, status: u16, second: u64) -> Analysis {
-        let text = |key: &str, value: &str| format!(r#"{{"key":"{key}","value":{{"stringValue":"{value}"}}}}"#);
-        let attributes = [
-            text("http.request.method", method),
-            text("url.path", path),
-            text("http.response.status_code", &status.to_string()),
-        ];
-        let span = format!(
-            r#"{{"traceId":"{second}","spanId":"1","flags":256,"kind":2,"startTimeUnixNano":"{second}000000000",
-            "endTimeUnixNano":"{}000000000","attributes":[{}]}}"#,
-            second + 1,
-            attributes.join(",")
-        );
-        let trace = format!(r#"{{"result":{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{span}]}}]}}]}}}}"#);
-        let site = Site {
-            name: "shop".into(),
-            framework: Framework::Laravel,
-        };
-        Analysis::new(&Trace::from_json(trace.as_bytes()).unwrap(), &site)
+    fn request(method: &str, path: &str, status: u16, page_load: bool, second: u64) -> Request {
+        Request {
+            trace_id: second.to_string(),
+            method: method.into(),
+            path: path.into(),
+            query: None,
+            status: Some(status),
+            started_at_ms: second * 1000,
+            page_load,
+            partial: false,
+        }
     }
 
     #[test]
     fn lets_in_what_belongs_on_screen() {
-        let on_screen = request("GET", "/cart", 200, 10);
-        let unknown = |second| {
-            let mut unknown = request("", "", 0, second);
-            unknown.request.partial = true;
-            unknown.request.status = None;
-            unknown
+        let on_screen = request("GET", "/cart", 200, true, 10);
+        let unknown = |second| Request {
+            partial: true,
+            status: None,
+            ..request("", "", 0, false, second)
         };
         let cases = [
             // What comes in, and whether it comes on screen while watching, reading and looking back.
-            ("another page", request("GET", "/", 200, 20), [true, false, false]),
-            ("the same page", request("GET", "/cart", 200, 20), [true, true, false]),
-            ("it fails now", request("GET", "/cart", 500, 20), [true, true, false]),
+            ("another page", request("GET", "/", 200, true, 20), [true, false, false]),
+            (
+                "the same page",
+                request("GET", "/cart", 200, true, 20),
+                [true, true, false],
+            ),
+            (
+                "it fails now",
+                request("GET", "/cart", 500, true, 20),
+                [true, true, false],
+            ),
             (
                 "another one fails",
-                request("POST", "/pay", 500, 20),
+                request("POST", "/pay", 500, false, 20),
                 [true, false, false],
             ),
             (
                 "another method",
-                request("POST", "/cart", 200, 20),
+                request("POST", "/cart", 200, false, 20),
                 [false, false, false],
             ),
             (
                 "background work",
-                request("GET", "/api/prices", 200, 20),
+                request("GET", "/api/prices", 200, false, 20),
                 [false, false, false],
             ),
             (
                 "a missing picture",
-                request("GET", "/a.jpg", 404, 20),
+                request("GET", "/a.jpg", 404, false, 20),
                 [false, false, false],
             ),
             ("not known yet", unknown(20), [false, false, false]),
             (
-                "finished before it",
-                request("GET", "/cart", 200, 9),
+                "an older page",
+                request("GET", "/", 200, true, 9),
+                [false, false, false],
+            ),
+            (
+                "an older load of it",
+                request("GET", "/cart", 200, true, 9),
                 [false, false, false],
             ),
         ];

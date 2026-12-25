@@ -222,7 +222,7 @@ fn follows_new_pages_until_an_older_one_is_selected() {
     assert_eq!(window.path(), "/exhibitions/salt-and-steam");
 
     window.click(&window.trace_id(0));
-    window.arrives(data::about(4, NOW + 4000));
+    window.arrives(data::about(4, NOW + 3000));
     assert_eq!(window.path(), "/about");
 }
 

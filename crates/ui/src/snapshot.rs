@@ -33,6 +33,13 @@ impl Snapshot {
         listed.map(|listed| &listed.project)
     }
 
+    /// One of the requests.
+    pub fn request(&self, trace_id: &str) -> Option<&Arc<Analysis>> {
+        self.requests
+            .iter()
+            .find(|analysis| analysis.request.trace_id == trace_id)
+    }
+
     /// Whether these requests are the last ones that could be read, because nothing answers any more.
     pub fn is_old(&self) -> bool {
         use Problem::{DockerOff, DockerSilent, JaegerOff, JaegerSilent, NoProjects, ProjectStopped};
