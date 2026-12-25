@@ -62,3 +62,10 @@ What turned out different from, or more precise than, what the spec assumed.
   frame after a single redraw; to be watched in real Safari.
 - The web target is experimental. If it lets us down, a separate HTML front end on the same core
   stays possible, so the core must not depend on Rune.
+
+## Asking Jaeger is not free (2026-12-25)
+
+- **Jaeger stores a trace of every question its API gets**, in the same store of 100. Flatline's polling
+  pushed out the real requests within a minute. Fixed twice: the add-on turns `jaeger_query` tracing
+  off, and Flatline sends a `traceparent` header that says "not sampled", for older versions of the add-on.
+- A 404 that DDEV's router answers itself never reaches PHP, so it never becomes a request in Flatline.
