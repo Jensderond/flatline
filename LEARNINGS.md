@@ -29,3 +29,10 @@ What turned out different from, or more precise than, what the spec assumed.
 - About a quarter of the traces arrive in steps. Incomplete means: no root span yet, and many spans
   whose parent is missing.
 - HTTPS through DDEV's certificate works with `ureq` and its `platform-verifier`; plain HTTP on 127.0.0.1 is simpler.
+
+## Add-on, finished version (2026-12-25)
+
+- Template and file measuring now costs 2.8 to 5.6% on the lab pages, with exact counts.
+- **Jaeger can answer HTTP 500 while a trace is still coming in**, about 1 in 20 heavy ones: retry.
+- Whether tracing and insights are on is readable on the host in `.ddev/.env.web.otel-apm`.
+- Jaeger keeps 100 traces and levels off at 400 MB with traces of 3,200 spans; it was 1.9 GB.

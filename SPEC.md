@@ -89,7 +89,9 @@ Starting limits; they live in one place in the code so they are easy to change.
 - `otel-apm/analyze.php` is the reference for normalizing SQL, detecting loops and
   recognizing dev-only work. For the same trace, Flatline and
   `ddev apm analyze --json` must agree on duration, database time, query count and
-  N+1 loops.
+  N+1 loops. The analyzer calls every statement that runs ≥ 10 times a loop; Flatline
+  splits those into N+1 (in a row) and repeated (spread out). Together they must be the
+  same set.
 
 ## New data: changes to ddev-otel-apm
 
