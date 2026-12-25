@@ -86,4 +86,6 @@ What turned out different from, or more precise than, what the spec assumed.
 
 - On pages with more than 512 spans, OpenTelemetry's PDO code can lose the link between running a prepared
   statement and its SQL: 145 of 400 runs in a test. Flatline calls these "Repeated query, unknown SQL"
-  and gives no advice that needs the SQL. The add-on is getting a setting that keeps it.
+  and gives no advice that needs the SQL. The add-on now patches that one
+  OpenTelemetry file when the web image is built, at no measurable cost. The setting that puts the SQL on
+  every span is not an option: it made the distro drop thousands of spans on heavy pages.
