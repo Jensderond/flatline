@@ -784,7 +784,6 @@ fn everything_has_its_place_at_every_size() {
             window.types("d");
             let right = |key: &str| window.element(key).rect[0] + window.element(key).rect[2];
             assert!(right("figure") <= window.element("counts").rect[0], "{size:?}");
-            let small = size.0 < 1100.0;
             let names = ["Database", "Templates", "Files", "HTTP"];
             for pair in names.windows(2) {
                 assert!(

@@ -262,7 +262,7 @@ fn the_figures_of_a_finding_stay_beside_its_evidence() {
     });
     let ends: Vec<f32> = figure.map(|element| element.rect[0] + element.rect[2]).collect();
     assert!(
-        !ends.is_empty() && ends.iter().all(|end| *end < evidence),
+        !ends.is_empty() && ends.iter().all(|end| *end + 20.0 < evidence),
         "{ends:?} and {evidence}"
     );
 }

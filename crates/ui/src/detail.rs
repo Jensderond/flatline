@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use flatline_core::{
     Analysis, Evidence, FileEvidence, Finding, Kind, NOT_RECORDED, Place, Queries, TemplateEvidence, shorten, texts,
 };
-use regex::Regex;
+use regex::{Captures, Regex};
 use rune::{El, ScrollSpec, Span, Tx, col, el, rich, row, spacer, text};
 
 use crate::controls::{Choice, Look, button, choices, tile_in};
@@ -57,13 +57,13 @@ struct Words {
 
 impl Words {
     fn plain(mut self, words: &str) -> Self {
-        self.text.push_str(&units_kept(words));
+        self.text.push_str(&kept_together(words));
         self
     }
 
     fn styled(mut self, words: &str, style: impl FnOnce(Span) -> Span) -> Self {
         let start = self.text.len();
-        self.text.push_str(&units_kept(words));
+        self.text.push_str(&kept_together(words));
         self.spans.push(style(Span::new(start, self.text.len())));
         self
     }
@@ -77,10 +77,11 @@ impl Words {
     }
 }
 
-/// A line never ends between a figure and its unit.
-fn units_kept(words: &str) -> Cow<'_, str> {
-    static FIGURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d) (ms|s)\b").expect("a valid pattern"));
-    FIGURE.replace_all(words, "$1\u{a0}$2")
+/// A line never ends between a figure and its unit, or inside a Twig tag.
+fn kept_together(words: &str) -> Cow<'_, str> {
+    static TOGETHER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\d (?:ms|s)\b|\{% \w+ %\}").expect("a valid pattern"));
+    TOGETHER.replace_all(words, |found: &Captures| found[0].replace(' ', "\u{a0}"))
 }
 
 /// Names of files, functions and commands, which are shown as code.
