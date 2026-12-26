@@ -152,7 +152,7 @@ fn command(key: &'static str, command: &'static str) -> El {
         .radius(8.0)
         .fill(color(PANEL))
         .border(1.0, color(GRID))
-        .child(code(command, 13.5))
+        .child(code(command, 13.5).wrap().min_w(0.0).shrink())
         .child(copy)
 }
 

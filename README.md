@@ -80,10 +80,16 @@ The add-on records what PHP does while it makes a page. It needs DDEV 1.24.3 or
 newer and PHP 8.2 to 8.6, and changes nothing in the code of your site.
 
 It isn't public: it is on Redkiwi's GitLab, so you need access to that. Clone it
-there, and then run this in the folder of your site:
+once, for all your sites:
 
 ```bash
-ddev add-on get /path/to/ddev-otel-apm
+git clone git@gitlab.redkiwi.nl:infrastructure/ddev-otel-apm.git ~/.ddev-otel-apm
+```
+
+Then run this in the folder of your site:
+
+```bash
+ddev add-on get ~/.ddev-otel-apm
 ddev restart
 ddev apm insights on
 ```

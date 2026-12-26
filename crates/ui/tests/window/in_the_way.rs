@@ -27,7 +27,7 @@ fn every_state_says_what_is_the_matter() {
         (
             "no-addon",
             "brick-and-beam has no ddev-otel-apm add-on",
-            "ddev add-on get ~/Sites/ddev-otel-apm",
+            "[ -d ~/.ddev-otel-apm ] || git clone git@gitlab.redkiwi.nl:infrastructure/ddev-otel-apm.git ~/.ddev-otel-apm && ddev add-on get ~/.ddev-otel-apm",
         ),
         ("php-too-old", "old-lighthouse runs PHP 7.4", ""),
         ("jaeger-off", "Jaeger isn’t running in tide-tables", "ddev restart"),
@@ -77,6 +77,15 @@ fn without_requests_nothing_is_old() {
         let snapshot = states::snapshot(name, NOW).unwrap();
         let old = name.starts_with("old-") && name != "old-tracing-off";
         assert_eq!(snapshot.is_old(), old, "{name}");
+    }
+}
+
+#[test]
+fn a_long_command_wraps_and_keeps_its_button_in_the_window() {
+    for size in [SMALL, LARGE] {
+        let window = window_in("no-addon", size);
+        let copy = window.rect("copy-command");
+        assert!(copy[0] + copy[2] <= size.0, "{size:?} {copy:?}");
     }
 }
 

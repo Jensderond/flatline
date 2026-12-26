@@ -16,8 +16,8 @@ use crate::sql::{self, Verb};
 /// Turns on the measuring of templates and file lookups.
 pub const INSIGHTS_ON: &str = "ddev apm insights on";
 const TRACING_ON: &str = "ddev apm on";
-/// Placeholder: the address of the add-on isn't decided yet.
-const INSTALL: &str = "ddev add-on get ~/Sites/ddev-otel-apm";
+/// DDEV can't install from a private GitLab, only from a folder. The clone is shared by all projects.
+const INSTALL: &str = "[ -d ~/.ddev-otel-apm ] || git clone git@gitlab.redkiwi.nl:infrastructure/ddev-otel-apm.git ~/.ddev-otel-apm && ddev add-on get ~/.ddev-otel-apm";
 
 // ---------------------------------------------------------------- figures
 
