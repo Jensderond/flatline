@@ -85,7 +85,7 @@ fn a_statement_that_does_not_say_what_it_is_for() {
     for sql in ["select nextval('ids')", "call rebuild(?)", "select get_lock('a', 1)"] {
         assert_eq!(
             fixes(Framework::Laravel, &[sql]),
-            ["Check whether the statement has to run in every round."],
+            ["Check whether this query has to run in every round."],
             "{sql}"
         );
     }
@@ -218,7 +218,7 @@ fn the_prompt_has_what_an_agent_needs() {
 
 Problem: N+1 query, 120 ms, 62% of the request.
 The page runs this query 12 times, once in every round of a loop. More items means more queries.
-A fix saves at most 186 ms, with the PHP work of the loop: 192 ms would become about 6.0 ms.
+A fix saves at most 186 ms, including the PHP work in the loop: 192 ms would become about 6.0 ms.
 The same template also has: Slow template (72 ms).
 Usual fix: If the table of the query below is a relation, load it using with([…]). Otherwise get all rows with one whereIn().
 

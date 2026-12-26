@@ -105,10 +105,10 @@ fn lost(state: &State, now: &Analysis) -> Option<String> {
     let changes = compare(before, now).changes;
     let change = changes.iter().find(|change| change.pinned.contains(&at));
     Some(match change.map(|change| change.what) {
-        Some(Became::Gone) => format!("{label} is gone in this load"),
-        Some(_) => format!("{label} is under its limit in this load"),
+        Some(Became::Gone) => format!("{label} is gone in this request"),
+        Some(_) => format!("{label} is under its limit in this request"),
         // This load failed, for one.
-        None => format!("{label} isn’t in this load"),
+        None => format!("{label} isn’t in this request"),
     })
 }
 
@@ -370,7 +370,7 @@ pub(crate) fn jaeger_button(state: &State, layout: &Layout) -> El {
         "jaeger",
         icon,
         label,
-        "Open this trace in Jaeger",
+        "Open this request in Jaeger",
         Look::Normal,
         open_in_jaeger,
     )

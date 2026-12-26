@@ -171,14 +171,19 @@ impl Window {
 
     fn shows(&self, words: &str) -> bool {
         let mut elements = self.app.elements().into_iter();
-        elements.any(|element| element.text.is_some_and(|text| text.contains(words)))
+        elements.any(|element| {
+            element
+                .text
+                .is_some_and(|text| text.replace('\u{a0}', " ").contains(words))
+        })
     }
 
     /// The words that stand completely inside this element, from top to bottom.
     fn words_in(&self, key: &str) -> Vec<String> {
         let mut inside: Vec<ElementInfo> = self.inside(key).filter(|element| element.text.is_some()).collect();
         inside.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap());
-        inside.into_iter().filter_map(|element| element.text).collect()
+        let words = inside.into_iter().filter_map(|element| element.text);
+        words.map(|text| text.replace('\u{a0}', " ")).collect()
     }
 
     /// The boxes of this colour inside this element.

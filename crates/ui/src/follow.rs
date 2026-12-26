@@ -317,7 +317,9 @@ pub(crate) fn status(state: &State) -> El {
     } else if analysis.request.partial {
         label(false, "Incomplete").help("The end of this request never came in. It may have broken off")
     } else if Use::now(state) == Use::Reading {
-        label(true, "Live").help("This page appears again by itself. Other requests are only announced while you read")
+        label(true, "Live").help(
+            "This page appears by itself when you load it again. Other requests are only announced while you read",
+        )
     } else {
         label(true, "Live").help("New requests appear here by themselves")
     }

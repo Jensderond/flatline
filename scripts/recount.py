@@ -9,7 +9,7 @@ LAYERS = ['database', 'templates', 'files', 'http', 'php']
 LOCAL = ('localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal')
 QUERIES = ('n_plus_one', 'repeated_query', 'duplicate_query', 'slow_query', 'schema_lookups')
 MS = 1e6
-NOT_RECORDED = '(statement not recorded)'
+NOT_RECORDED = '(query not recorded)'
 
 
 def value(raw):
@@ -406,7 +406,7 @@ class Recount:
                 say(f'saves {f["max_gain_ms"]:.2f} ms, recounted {saving:.2f}')
             if round(f['max_gain_ms']) > 0:
                 loop = kind in ('n_plus_one', 'repeated_query') and any(row['normalized'] != NOT_RECORDED for row in f['evidence']['statements'])
-                more = ', with the PHP work of the loop' if loop and f['max_gain_ms'] > f['cost_ms'] and shown(f['max_gain_ms']) != shown(f['cost_ms']) else ''
+                more = ', including the PHP work in the loop' if loop and f['max_gain_ms'] > f['cost_ms'] and shown(f['max_gain_ms']) != shown(f['cost_ms']) else ''
                 if f'at most {shown(f["max_gain_ms"])}{more}:' not in f['gain']:
                     say('the sentence about the saving')
             elif f['gain'] and not f['gain'].startswith('Other work runs at the same time'):

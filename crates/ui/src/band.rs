@@ -1,6 +1,6 @@
 //! How long the request took, and which layers that time went to.
 
-use flatline_core::{Analysis, Framework, Layer, LayerTime, texts};
+use flatline_core::{Analysis, Layer, LayerTime, texts};
 use rune::{El, col, el, row, text};
 
 use crate::compare;
@@ -188,10 +188,6 @@ fn pairs(state: &State, now: &Analysis, pinned: &Analysis, layout: &Layout) -> E
     };
     let times: Vec<Option<[f64; 2]>> = (0..shown.len()).map(times).collect();
     let most = times.iter().flatten().flatten().copied().fold(0.0, f64::max);
-    let laravel = state
-        .snapshot
-        .project()
-        .is_some_and(|project| project.site().framework == Framework::Laravel);
     let look = Pair {
         most,
         complete,
@@ -199,7 +195,6 @@ fn pairs(state: &State, now: &Analysis, pinned: &Analysis, layout: &Layout) -> E
     };
     let columns = now.layers.iter().zip(times).map(|(row, times)| {
         let name = match row.layer {
-            Layer::Templates if layout.small() => ["Twig", "Blade"][usize::from(laravel)],
             Layer::Php if complete && layout.left < 440.0 => "PHP",
             layer => name_of(layer, complete, layout),
         };
@@ -245,7 +240,7 @@ fn pair(layer: Layer, name: &'static str, times: Option<[f64; 2]>, look: Pair, l
     };
     column
         .help(format!(
-            "{name}: {}, pinned {}.{} Each moment counts for one layer only.",
+            "{name}: {}, pinned {}.{} Each moment counts only once.",
             ms_or_none(now),
             ms_or_none(pinned),
             about(layer, look.complete)
@@ -268,7 +263,7 @@ fn name_of(layer: Layer, measured: bool, layout: &Layout) -> &'static str {
 
 fn about(layer: Layer, measured: bool) -> &'static str {
     match layer {
-        Layer::Php if measured => " PHP code outside the other four.",
+        Layer::Php if measured => " PHP outside the other four.",
         Layer::Php => " Everything else, templates and files included.",
         _ => "",
     }
@@ -316,7 +311,7 @@ fn layer(
     let (ms, what) = (ms_or_none(time.ms), about(row.layer, measured));
     column
         .help(format!(
-            "{name}: {ms}, {share} of the request.{what} Each moment counts for one layer only."
+            "{name}: {ms}, {share} of the request.{what} Each moment counts only once."
         ))
         .children(drip(0.0, width, long, reds.bar))
         .child(soft(name, small))

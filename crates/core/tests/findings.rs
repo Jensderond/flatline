@@ -488,7 +488,10 @@ fn a_failed_query_or_page_is_an_error() {
 
     let page = |status: u16| request(|r| (r.php(5.0), r.status = status).1).analyze();
     assert!(page(404).findings.is_empty());
-    assert_eq!(only(&page(500)).subject, "The page answers with status 500");
+    let broken = page(500);
+    assert_eq!(only(&broken).subject, "The page answers with status 500");
+    // It must not speak of an exception that isn't there.
+    assert!(only(&broken).fixes[0].contains("log of the site"));
 }
 
 #[test]

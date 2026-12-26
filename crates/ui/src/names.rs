@@ -180,7 +180,7 @@ mod tests {
             ("INSERT queue", "insert queue"),
             ("SELECT", "SELECT"),
             ("PDO::connect", "PDO::connect"),
-            ("statement not recorded", "statement not recorded"),
+            ("query not recorded", "query not recorded"),
         ] {
             assert_eq!(named(Layer::Database, label), name);
         }

@@ -24,4 +24,5 @@ draw() {
 sed 's/viewBox="0 0 1024 1024"/viewBox="100 100 824 824"/' assets/icon/icon.svg > docs/logo.svg
 draw findings ''
 draw compare fixed d
+draw trace '' Enter
 ls -l docs

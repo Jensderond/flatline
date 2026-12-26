@@ -138,7 +138,7 @@ pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
             _ if stopped && state.snapshot.open.as_ref() == Some(&project.name) => "not running".to_owned(),
             (Some(Problem::NoAddon), _) => "no add-on".to_owned(),
             (Some(Problem::PhpTooOld), _) => format!("PHP {}", project.php),
-            (Some(Problem::JaegerOff), _) => "Jaeger is off".to_owned(),
+            (Some(Problem::JaegerOff), _) => "Jaeger isn’t running".to_owned(),
             (Some(Problem::TracingOff), _) => "tracing is off".to_owned(),
             (_, None) => "no requests yet".to_owned(),
             (_, Some(newest)) => {

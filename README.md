@@ -20,7 +20,7 @@ sites in [DDEV](https://ddev.com). It reads the traces that the
 | Repeated query           | the same query runs 10 times or more, spread over the page       |
 | Duplicate query          | exactly the same query, values included, runs twice or more      |
 | Slow query               | one query takes 50 ms or more                                    |
-| Slow template            | a Twig or Blade template takes 50 ms or more itself              |
+| Slow template            | a Twig or Blade template takes 50 ms or more of its own          |
 | Template rendered often  | the same template renders 20 times or more                       |
 | Many file lookups        | PHP looks up 200 files or more, or the same one 10 times or more |
 | Slow or failed HTTP call | a call to another server takes 200 ms or more, or fails          |
@@ -92,7 +92,7 @@ The last command also measures templates and file lookups. That part is new and
 isn't in the version on GitLab yet. Without it Flatline shows everything else,
 and says that it didn't measure those two.
 
-`ddev apm off` stops the recording and `ddev apm on` starts it again. If
+`ddev apm off` turns this tracing off and `ddev apm on` turns it on again. If
 something is missing or off, Flatline says so and gives you the command.
 
 ## Usage
@@ -103,7 +103,12 @@ site. The page appears by itself within 3 seconds.
 The line at the top is the page from start to end: high where a lot happens, and
 dashed where PHP waits for one query or call. Select a finding to see where in
 the page it happened, why it matters, how much a fix can save, and its SQL or
-template. The **Trace** tab shows every step of the page in order.
+template.
+
+The **Trace** tab shows everything that ran, in order. Press Enter on a finding
+to see it there:
+
+![The Trace tab: the templates and queries of the page below each other, with bars that show when they ran, and the queries of the N+1 marked](docs/trace.png)
 
 ### In your browser
 
@@ -183,7 +188,7 @@ so where you paste it is up to you.
 
 - Flatline is for local DDEV sites, not for production. It shows pages and other
   web requests, not commands or queue jobs.
-- Recording makes a page slower: a heavy page by about a third, a small one
+- Tracing makes a page slower: a heavy page by about a third, a small one
   sometimes by more. Use the times to compare, not as the real speed of your
   site.
 - Files that PHP loads with `include` or the autoloader don't count as file
@@ -219,13 +224,14 @@ These scripts do the rest:
 `crates/flatline` is the program, `crates/ui` draws the window, and `crates/web`
 is what `flatline web` adds to that. A request takes this route:
 
-1. `flatline/src/live.rs` follows Docker and Jaeger, through `core/src/docker.rs`
-   and `feed.rs`.
+1. `flatline/src/live.rs` follows Docker and Jaeger, through
+   `core/src/docker.rs` and `feed.rs`.
 2. In `core/src`, `trace.rs` reads the spans, `model.rs` tells what they are
    (queries, templates, calls), `findings.rs` finds the problems, and `texts.rs`
    writes about them. `analysis.rs` holds the result.
 3. `live.rs` puts the requests in a `Snapshot`. `ui/src/follow.rs` decides which
-   one comes on screen, `state.rs` keeps what is selected, and `view.rs` draws it.
+   one comes on screen, `state.rs` keeps what is selected, and `view.rs` draws
+   it.
 
 | To change              | Look in                                                |
 | ---------------------- | ------------------------------------------------------ |

@@ -209,7 +209,7 @@ fn for_request(state: &State) -> Vec<Item> {
     let is_pinned = pinned.is_some_and(|pinned| pinned.request.trace_id == *id);
     let pin = match pinned {
         _ if is_pinned => "Unpin this request",
-        Some(_) => "Pin this one instead",
+        Some(_) => "Pin this instead",
         None => "Pin this request",
     };
     let mut items = vec![

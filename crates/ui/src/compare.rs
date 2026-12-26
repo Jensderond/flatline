@@ -207,7 +207,7 @@ pub(crate) fn unpin_button(state: &State) -> Option<El> {
     shown.then(|| button("unpin", None, "Unpin", FORGET, Look::Plain, unpin).help_keys(["U"]))
 }
 
-const FORGET: &str = "Forget the pinned request";
+const FORGET: &str = "Unpin the pinned request";
 
 // ---------------------------------------------------------------- to a finding and back
 
@@ -443,7 +443,7 @@ fn figures_beside(comparison: &Comparison, now: &Analysis, pinned: &Analysis, la
         .font(BODY)
         .color(color(if changed { INK } else { SOFT }));
     let small = ui(12.0, 17.0, 400.0);
-    let note = |words: &str| text(words.to_owned()).font(small).color(color(SOFT)).wrap();
+    let note = |words: &str| text(words.to_owned()).font(small).color(color(SOFT)).wrap().max_w(NOTE);
     let measured = |figure: &Figure| figure.pinned.is_some() && figure.current.is_some();
     let width = ((layout.left - 41.0) * 0.195).round();
     let widths = if comparison.figures.iter().all(measured) {
@@ -557,6 +557,8 @@ fn unmeasured(pinned: &Analysis, now: &Analysis) -> Option<String> {
 // ---------------------------------------------------------------- the changes
 
 const COLUMN: f32 = 72.0;
+/// The widest line under the figures, so that no single word is left for the next one.
+const NOTE: f32 = 380.0;
 /// The height of a row.
 pub(crate) const ROW: f32 = 34.0;
 
@@ -639,9 +641,9 @@ fn change_row(state: &State, change: &Change, now: &Analysis, pinned: &Analysis,
     let right = |cell: Option<El>| row().w(COLUMN).justify_end().children(cell);
     let dev = change.dev.then(|| text("dev").font(BODY).color(color(SECOND)));
     let help = if change.current.is_empty() {
-        "Double click to see it in the pinned request"
+        "Double-click to see it in the pinned request"
     } else {
-        "Double click to see it"
+        "Double-click to see it"
     };
     let (chosen, opened) = (finding.id.clone(), finding.id.clone());
     let select = |state: &mut State, finding: &str| {

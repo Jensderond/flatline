@@ -618,7 +618,7 @@ fn inspector(state: &State, analysis: &Analysis, rows: &Rows, at: usize, layout:
         buttons.push(button("whole-text", None, label, help, Look::Normal, toggle_text).help_keys(["E"]));
     }
     if let Some(sql) = told.sql {
-        let help = "Copy the whole statement";
+        let help = "Copy the whole query";
         let copy = move |_: &mut State, tx: &mut Tx| copy::copy(sql.clone(), copy::COPIED_SQL, tx);
         let icon = Some(&icons::COPY);
         buttons.push(button("copy-sql", icon, "Copy SQL", help, Look::Normal, copy).help_keys(["C"]));

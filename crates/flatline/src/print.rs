@@ -28,7 +28,7 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
         "{} {}  → {status}{}",
         request.method,
         request.address(),
-        if request.partial { "  (partial)" } else { "" }
+        if request.partial { "  (incomplete)" } else { "" }
     )?;
     if let Some(url) = project.trace_url(&request.trace_id) {
         writeln!(out, "{url}")?;
@@ -46,7 +46,7 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
     }
     match &totals.files {
         Some(files) => writeln!(out, ", {}", counted(files.lookups, "file lookup", "file lookups"))?,
-        None => writeln!(out, ", files not measured")?,
+        None => writeln!(out, ", file lookups not measured")?,
     }
     if let Some(missing) = totals
         .templates
@@ -56,7 +56,7 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
     {
         writeln!(
             out,
-            "{} templates couldn’t be measured apart. Their time is in the template that started them.",
+            "{} templates couldn’t be measured separately. Their time is in the template that started them.",
             count(missing)
         )?;
     }

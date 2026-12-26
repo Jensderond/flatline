@@ -192,7 +192,7 @@ pub(crate) fn banner(state: &State) -> Option<El> {
         ),
         Problem::DockerSilent => ("Docker doesn’t answer", format!("{last} Flatline keeps trying.")),
         Problem::NoProjects | Problem::ProjectStopped => {
-            ("Project stopped", format!("{last} Start it again in its folder:"))
+            ("Project isn’t running", format!("{last} Start it again in its folder:"))
         }
         Problem::JaegerOff => (
             "Jaeger isn’t running",
@@ -264,7 +264,7 @@ pub(crate) fn measuring(state: &State, analysis: &Analysis) -> Option<[El; 2]> {
     if !can_measure_more(state, analysis) {
         return Some([say("Templates and files weren’t measured in this request."), el()]);
     }
-    let label = "Copy the command to turn it on";
+    let label = "Copy the command to measure them";
     let copy = copy_button("copy-insights", label, texts::INSIGHTS_ON, texts::INSIGHTS_ON);
     Some([say("Templates and files aren’t measured."), copy.help_keys(["M"])])
 }

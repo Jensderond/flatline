@@ -443,15 +443,12 @@ fn a_right_click_selects_the_row_and_shows_what_can_be_done() {
     assert_eq!(names(&window)[0], "Unpin this request");
     window.press(Key::Escape);
     window.right_click(&window.trace_id(0));
-    assert_eq!(
-        names(&window)[..2],
-        ["Pin this one instead", "Compare with the pinned one"]
-    );
+    assert_eq!(names(&window)[..2], ["Pin this instead", "Compare with the pinned one"]);
     window.press(Key::Down);
     window.press(Key::Enter);
     assert!(window.has("changes"));
     window.right_click(&window.trace_id(2));
-    assert_eq!(names(&window), ["Pin this one instead", "Open in Jaeger", "Copy path"]);
+    assert_eq!(names(&window), ["Pin this instead", "Open in Jaeger", "Copy path"]);
 }
 
 #[test]
@@ -1002,7 +999,7 @@ fn every_button_says_what_it_does_under_the_pointer() {
     let mut window = Window::open(LARGE);
     for (key, words) in [
         ("pin", "Keep this request to compare with"),
-        ("jaeger", "Open this trace in Jaeger"),
+        ("jaeger", "Open this request in Jaeger"),
         ("keys", "Keyboard shortcuts"),
         ("copy", "Copy this finding as a prompt"),
         ("to-trace", "Mark this finding in the trace"),

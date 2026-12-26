@@ -25,7 +25,7 @@ const KEYS: [(&str, &[&str]); 22] = [
     ("Evidence or prompt", &["V"]),
     ("Whole or shortened SQL", &["E"]),
     ("Pin or unpin this request", &["P"]),
-    ("Forget the pinned request", &["U"]),
+    ("Unpin the pinned request", &["U"]),
     ("Undo pin or unpin", &["Z"]),
     ("Newest request", &["N"]),
     ("Open in Jaeger", &["O"]),

@@ -250,7 +250,7 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
                 format!("PHP waits {cost} for {}{calls}", names.host)
             };
             match &call.error {
-                Some(_) if finding.dev => "Nothing usable answers at this address on your own machine.".to_owned(),
+                Some(_) if finding.dev => "Nothing usable answers at this address on your Mac.".to_owned(),
                 Some(_) => format!("{waits}, and then gets: {}.", names.error.trim_end_matches('.')),
                 None if context.has_company => format!("{waits}."),
                 None => format!("{waits} and does nothing else."),
@@ -360,17 +360,17 @@ fn why_queries(finding: &Finding, queries: &Queries, context: &Context) -> Strin
                 )
             }
         }
-        Kind::DuplicateQuery => format!("{page} runs the very same query {often}.{same_answer}"),
+        Kind::DuplicateQuery => format!("{page} runs exactly the same query {often}.{same_answer}"),
         Kind::RepeatedQuery => {
             let what = if queries.statements.len() == 1 {
-                "the same statement"
+                "the same query"
             } else {
-                "the same statements"
+                "the same queries"
             };
             let values = if queries.statements.iter().all(|row| row.identical) {
                 same_answer
             } else {
-                " A trace holds no values, so it can be the same question or another one each time."
+                " The trace doesn’t hold the values, so they can differ each time."
             };
             format!("{page} runs {what} {often}, spread over the request.{values}")
         }
@@ -420,7 +420,7 @@ fn gain(finding: &Finding, context: &Context) -> String {
         },
         time(finding.max_gain_ms),
         if is_loop && more {
-            ", with the PHP work of the loop"
+            ", including the PHP work in the loop"
         } else {
             ""
         },
@@ -499,7 +499,9 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
 fn error_fix(error: &ErrorEvidence) -> &'static str {
     let message = error.message.to_ascii_lowercase();
     let says = |words: &[&str]| words.iter().any(|word| message.contains(word));
-    if error.sql.is_some() {
+    if error.sql.is_none() && error.exception.is_empty() && error.stack.is_empty() {
+        "Look in the log of the site. The trace has no exception, so it doesn’t say what went wrong."
+    } else if error.sql.is_some() {
         if says(&[
             "doesn't exist",
             "does not exist",
@@ -507,11 +509,11 @@ fn error_fix(error: &ErrorEvidence) -> &'static str {
             "no such table",
             "no such column",
         ]) {
-            "Check the statement against the tables of this database: a migration may be missing."
+            "Check the query against the tables of this database: a migration may be missing."
         } else if says(&["deadlock", "lock wait timeout", "could not serialize"]) {
             "Another transaction held the same rows. Keep transactions short, change rows in a fixed order, and try again when this happens."
         } else {
-            "Start with the message of the database: it says what is wrong with this statement."
+            "Start with the message of the database: it says what is wrong with this query."
         }
     } else if says(&["null variable"]) {
         "Check that the variable has a value before the template uses it."
@@ -714,7 +716,7 @@ fn step(remedy: &Remedy, tables: &str, several: bool, laravel: bool) -> String {
         "is a relation, load it"
     };
     match remedy {
-        Remedy::Unsure => "Check whether the statement has to run in every round.".to_owned(),
+        Remedy::Unsure => "Check whether this query has to run in every round.".to_owned(),
         Remedy::RunOnce => format!("Ask {tables} once, before the loop. The query is the same every time."),
         Remedy::Insert => format!("Write all rows of {tables} with one query."),
         Remedy::Change => format!("Change all rows of {tables} with one query, or once after the loop."),
@@ -901,7 +903,7 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
                 lines.push(indented(&row.sql));
             }
             if queries.statements.len() > STATEMENTS {
-                lines.push(format!("And {} more statements", queries.statements.len() - STATEMENTS));
+                lines.push(format!("And {} more queries", queries.statements.len() - STATEMENTS));
             }
         }
         Evidence::Template(template) if !template.path.is_empty() => {
@@ -1013,7 +1015,7 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
         ),
         (
             "Duplicate queries",
-            format!("{}× the very same one", limits::DUPLICATE_QUERY),
+            format!("{}× exactly the same one", limits::DUPLICATE_QUERY),
             most(same.map(|runs| runs.len()).max()),
         ),
         (
@@ -1031,7 +1033,7 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
         ),
         (
             "Slow templates",
-            format!("{} by itself", time(limits::SLOW_TEMPLATE_MS)),
+            format!("{} own time", time(limits::SLOW_TEMPLATE_MS)),
             templates.map_or(not_measured.to_owned(), |rows| {
                 slowest(rows.iter().map(|row| row.own_ms).collect(), "no templates")
             }),
@@ -1062,7 +1064,7 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
         ("Errors", "any error".to_owned(), "none".to_owned()),
         (
             "Unexplained PHP time",
-            format!("{} without a span", time(limits::UNEXPLAINED_MS)),
+            format!("{} with nothing measured", time(limits::UNEXPLAINED_MS)),
             if model.trace.is_complete() {
                 let gaps = unmeasured(model);
                 let gaps = gaps.iter().map(|(start, end)| ms(end - start));

@@ -108,7 +108,7 @@ fn while_a_project_opens_nothing_is_said_about_its_requests() {
 fn old_data_stays_with_a_banner_and_without_a_bright_red() {
     let expected = [
         ("old-docker-off", "Docker isn’t running", ""),
-        ("old-project-stopped", "Project stopped", "ddev start"),
+        ("old-project-stopped", "Project isn’t running", "ddev start"),
         ("old-jaeger-off", "Jaeger isn’t running", "ddev restart"),
         ("old-jaeger-silent", "Jaeger doesn’t answer", ""),
     ];
@@ -250,9 +250,27 @@ fn what_is_coming_in_is_marked_and_promises_nothing() {
 }
 
 #[test]
+fn the_figures_of_a_finding_stay_beside_its_evidence() {
+    let window = window_in("coming-in", (1920.0, 1080.0));
+    let evidence = window.rect("evidence-top")[0];
+    let elements = window.app.elements().into_iter();
+    let figure = elements.filter(|element| {
+        element
+            .text
+            .as_ref()
+            .is_some_and(|text| text.contains("in this template"))
+    });
+    let ends: Vec<f32> = figure.map(|element| element.rect[0] + element.rect[2]).collect();
+    assert!(
+        !ends.is_empty() && ends.iter().all(|end| *end < evidence),
+        "{ends:?} and {evidence}"
+    );
+}
+
+#[test]
 fn a_request_that_broke_off_does_not_come_in_for_ever() {
     let window = window_in("broken-off", LARGE);
-    assert!(window.shows("Incomplete") && window.shows("nothing more came") && window.shows("unknown page"));
+    assert!(window.shows("Incomplete") && window.shows("nothing more") && window.shows("unknown page"));
     assert!(window.words_in(&window.trace_id(0)).contains(&"incomplete".to_owned()));
     assert!(!window.shows("coming in") && !window.shows("so far") && !window.shows("in yet"));
     assert!(!window.shows("Still"));

@@ -1,5 +1,6 @@
 //! One finding: why it matters, the usual fix and the evidence.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use flatline_core::{
@@ -56,13 +57,13 @@ struct Words {
 
 impl Words {
     fn plain(mut self, words: &str) -> Self {
-        self.text.push_str(words);
+        self.text.push_str(&units_kept(words));
         self
     }
 
     fn styled(mut self, words: &str, style: impl FnOnce(Span) -> Span) -> Self {
         let start = self.text.len();
-        self.text.push_str(words);
+        self.text.push_str(&units_kept(words));
         self.spans.push(style(Span::new(start, self.text.len())));
         self
     }
@@ -74,6 +75,12 @@ impl Words {
     fn show(self) -> El {
         rich(self.text, self.spans).selectable(true)
     }
+}
+
+/// A line never ends between a figure and its unit.
+fn units_kept(words: &str) -> Cow<'_, str> {
+    static FIGURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d) (ms|s)\b").expect("a valid pattern"));
+    FIGURE.replace_all(words, "$1\u{a0}$2")
 }
 
 /// Names of files, functions and commands, which are shown as code.
@@ -192,7 +199,8 @@ fn facts(analysis: &Analysis, finding: &Finding) -> El {
         let here = format!(" in this template, {}", texts::time(finding.cost_in_place_ms));
         facts.push(fact(texts::count(finding.count_in_place), &here));
     }
-    row().gap(14.0).children(facts)
+    // In the widest layout this column is narrower than all four.
+    row().flex_wrap().children(facts.into_iter().map(|fact| fact.mr(14.0)))
 }
 
 fn advice(finding: &Finding) -> El {

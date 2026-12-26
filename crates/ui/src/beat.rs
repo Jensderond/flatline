@@ -849,7 +849,7 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         let words = if names::is_coming_in(analysis, state.window.now_ms.get()) {
             "waiting for more"
         } else {
-            "nothing more came"
+            "nothing more"
         };
         let words = small(words, SOFT);
         chart = chart.child(words.absolute((end + 8.0).round(), layout.band - AXIS - 58.0));

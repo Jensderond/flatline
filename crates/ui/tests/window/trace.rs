@@ -800,7 +800,7 @@ fn a_statement_that_is_not_recorded_cannot_be_copied() {
     ];
     let mut window = Window::with(odd(&spans), LARGE);
     window.click("Trace");
-    window.click(&window.row_with("statement not recorded"));
+    window.click(&window.row_with("query not recorded"));
     assert!(window.app.find("copy-sql").is_none());
 }
 
@@ -996,7 +996,7 @@ fn a_finding_that_is_gone_after_a_new_load_says_so_and_leads_to_the_findings() {
     window.arrives(data::exhibitions_fixed(98, NOW + 5000));
     for later in [6000, 7000] {
         assert!(
-            head(&window).contains("N+1 query is gone in this load"),
+            head(&window).contains("N+1 query is gone in this request"),
             "{}",
             head(&window)
         );
@@ -1031,8 +1031,8 @@ fn only_a_finding_that_is_really_gone_is_called_that() {
         window.arrives(now);
         head(&window)
     };
-    assert!(load(looped(5000, 0, PRICE)).contains("N+1 query is gone in this load"));
-    assert!(load(looped(5000, 8, PRICE)).contains("N+1 query is under its limit in this load"));
+    assert!(load(looped(5000, 0, PRICE)).contains("N+1 query is gone in this request"));
+    assert!(load(looped(5000, 8, PRICE)).contains("N+1 query is under its limit in this request"));
     let other = "SELECT `id`, `value` FROM `prices` WHERE `id` = ?";
     assert!(
         load(looped(5000, 12, other)).contains("Marked: N+1 query"),
@@ -1040,7 +1040,7 @@ fn only_a_finding_that_is_really_gone_is_called_that() {
     );
     let mut failed = looped(5000, 0, PRICE);
     failed.request.status = Some(500);
-    assert!(load(failed).contains("N+1 query isn’t in this load"));
+    assert!(load(failed).contains("N+1 query isn’t in this request"));
     let mut part = looped(5000, 0, PRICE);
     part.request.partial = true;
     assert!(load(part).contains("N+1 query isn’t in this part"));

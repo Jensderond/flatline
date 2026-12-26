@@ -141,7 +141,11 @@ impl Window {
 
     fn shows(&self, words: &str) -> bool {
         let mut elements = self.app.elements().into_iter();
-        elements.any(|element| element.text.is_some_and(|text| text.contains(words)))
+        elements.any(|element| {
+            element
+                .text
+                .is_some_and(|text| text.replace('\u{a0}', " ").contains(words))
+        })
     }
 
     fn element(&self, key: &str) -> ElementInfo {
@@ -781,7 +785,7 @@ fn everything_has_its_place_at_every_size() {
             let right = |key: &str| window.element(key).rect[0] + window.element(key).rect[2];
             assert!(right("figure") <= window.element("counts").rect[0], "{size:?}");
             let small = size.0 < 1100.0;
-            let names = ["Database", if small { "Twig" } else { "Templates" }, "Files", "HTTP"];
+            let names = ["Database", "Templates", "Files", "HTTP"];
             for pair in names.windows(2) {
                 assert!(
                     right(pair[0]) + 3.0 <= window.element(pair[1]).rect[0],
