@@ -28,7 +28,7 @@ mod toolbar;
 mod trace;
 mod view;
 
-use rune::{App, AppSpec, FontSmoothing, Titlebar};
+use rune::{App, AppSpec, ColorScheme, FontSmoothing, Titlebar};
 
 pub use address::PORT;
 pub use rune::Waker;
@@ -67,6 +67,8 @@ fn with(state: impl FnOnce() -> State + 'static) -> App<State> {
     let (x, y) = theme::LIGHTS;
     let app = App::new_with(spec, state)
         .titlebar(Titlebar::new(theme::BAR).traffic_lights(x, y))
+        // Or a Mac in light mode makes the window white, until its first picture.
+        .color_scheme(ColorScheme::Dark)
         .font_smoothing(FontSmoothing::Off)
         .tab_visits_controls(true);
     // About, Quit, Edit with Copy, and Window with Close are there already.

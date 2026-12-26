@@ -191,6 +191,9 @@ so where you paste it is up to you.
 - Tracing makes a page slower: a heavy page by about a third, a small one
   sometimes by more. Use the times to compare, not as the real speed of your
   site.
+- A fatal error or uncaught exception in plain PHP isn't shown when PHP prints
+  it on the page (`display_errors`, on in DDEV): the page then has status 200,
+  and the trace holds no sign of the error.
 - Files that PHP loads with `include` or the autoloader don't count as file
   lookups.
 - Flatline doesn't run your queries again, so it can't tell you which index is

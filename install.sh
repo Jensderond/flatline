@@ -16,7 +16,7 @@ data="$HOME/Library/Application Support/Flatline"
 program=Contents/MacOS/flatline
 
 die() { printf 'flatline: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,/^set /s/^# \{0,1\}//p' "${0##*/}"; } # `main` goes to this folder first
 have() { command -v "$1" >/dev/null 2>&1; }
 # Whether this folder is there, or can be made, and takes files.
 writable() {

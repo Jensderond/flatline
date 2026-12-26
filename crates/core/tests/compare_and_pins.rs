@@ -96,6 +96,20 @@ fn a_difference_that_no_finding_explains_has_to_be_larger() {
 }
 
 #[test]
+fn a_large_share_of_a_small_page_is_called_noise() {
+    let play = |php: f64| request(|r| r.php(php)).analyze();
+    let said = |was: f64, now: f64| {
+        let result = compare(&play(was), &play(now));
+        format!("{}. {}", result.headline, result.summary)
+    };
+    let noise = "About as fast. The same findings as before. A difference of 23 ms is within the noise.";
+    assert_eq!(said(19.0, 42.0), noise);
+    assert_eq!(said(42.0, 19.0), noise);
+    assert_eq!(said(300.0, 323.0), "About as fast. The same findings as before.");
+    assert_eq!(said(19.0, 49.0), "30 ms slower. The same findings as before.");
+}
+
+#[test]
 fn a_loop_with_one_fixed_statement_is_the_same_problem() {
     let play = |both: bool| {
         request(|r| {

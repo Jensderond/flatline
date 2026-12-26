@@ -71,7 +71,8 @@ HTTP, queries, templates, file lookups, and findings that are new, gone or chang
 It says that a difference between two single runs can be noise. A request to another page
 (method and path) is not compared; other values after the `?` are mentioned. A finding counts as changed from 25% and
 at least 20 ms. A request counts as faster or slower from
-10% and 5 ms when a finding explains it, and otherwise from 25% and 25 ms. A finding is gone when it is under its
+10% and 5 ms when a finding explains it, and otherwise from 25% and 25 ms. When a small page is "about as fast" while its
+figures moved by 25% or more, a sentence says that this is within the noise. A finding is gone when it is under its
 limit and less than half of it is left: of the time, and for findings
 measured in counts of the count too. "New" is the mirror image. A request
 with another outcome (failed, redirected, or with an error the pinned one doesn't have) is shown

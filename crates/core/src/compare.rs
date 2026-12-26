@@ -126,9 +126,19 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
     let (was, now) = (outcome(&pinned.request), outcome(&current.request));
     let other_outcome = was != now || changes.iter().any(is_new_error);
     if !other_outcome {
+        let (was, now) = (pinned.totals.duration_ms, current.totals.duration_ms);
+        let moved = headline(&changes, was, now);
+        let mut summary = summary(&changes, pinned, current);
+        if moved.is_none() && (now - was).abs() >= was * limits::UNEXPLAINED_SHARE {
+            // On a small page that can be +125%, right below "About as fast".
+            summary = format!(
+                "{summary} A difference of {} is within the noise.",
+                difference(was, now)
+            );
+        }
         return Comparison {
-            headline: headline(&changes, pinned.totals.duration_ms, current.totals.duration_ms),
-            summary: summary(&changes, pinned, current),
+            headline: moved.unwrap_or_else(|| "About as fast".to_owned()),
+            summary,
             other_outcome,
             other_values: other_values(&pinned.request, &current.request),
             note: NOTE.to_owned(),
@@ -178,7 +188,8 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
     }
 }
 
-fn headline(changes: &[Change], was: f64, now: f64) -> String {
+/// `None` when they are about as fast.
+fn headline(changes: &[Change], was: f64, now: f64) -> Option<String> {
     // A difference that no finding explains is more likely to be noise.
     let explains = if now < was {
         [What::Gone, What::Better]
@@ -195,10 +206,10 @@ fn headline(changes: &[Change], was: f64, now: f64) -> String {
     };
     let moved = (now - was).abs();
     if moved < was * share || moved < least_ms {
-        return "About as fast".to_owned();
+        return None;
     }
     let word = if now < was { "faster" } else { "slower" };
-    format!("{} {word}", difference(was, now))
+    Some(format!("{} {word}", difference(was, now)))
 }
 
 /// From the figures as they are shown, so that the sum is right on screen.
