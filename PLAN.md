@@ -18,7 +18,7 @@ Pieces 2 to 8 follow the mockup and start once the user has approved it.
   marked old. Needs 2.
 - [x] **4. Trace.** Nested, folded timeline under the same time axis, 3,000+ spans, link to Jaeger. Needs 2.
 - [x] **5. Pin and compare.** Pinned requests on disk, comparison, noise note. Needs 2.
-- [ ] **6. Copy, keyboard and controls.** Copy for agent, all shortcuts, menus, tooltips, focus,
+- [x] **6. Copy, keyboard and controls.** Copy for agent, all shortcuts, menus, tooltips, focus,
   reduced motion. Needs 3, 4, 5.
 - [x] **7. Web UI.** `flatline web`: the same UI through a local server on 127.0.0.1, `Host` and `Origin`
   checks, shared pins, "server stopped" state. Needs 3; an early version right after 2 to
