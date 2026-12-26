@@ -20,7 +20,7 @@ new=$app.new
 rm -rf "$new"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 cp target/release/flatline "$new/Contents/MacOS/flatline"
-cp assets/icon/Flatline.icns THIRD-PARTY-LICENSES.txt "$new/Contents/Resources/"
+cp assets/icon/Flatline.icns LICENSE THIRD-PARTY-LICENSES.txt "$new/Contents/Resources/"
 cat > "$new/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -89,8 +89,9 @@ ddev apm insights on
 ```
 
 The last command also measures templates and file lookups. That part is new and
-isn't in the version on GitLab yet. Without it Flatline shows everything else,
-and says that it didn't measure those two.
+still on a branch: run `git switch feat/template-and-file-insights` in the clone
+of the add-on first. Without it Flatline shows everything else, and says that it
+didn't measure those two.
 
 `ddev apm off` turns tracing off and `ddev apm on` turns it on again. If
 something is missing or off, Flatline says so and gives you the command.
@@ -247,5 +248,5 @@ is what `flatline web` adds to that. A request takes this route:
 
 ## License
 
-Flatline doesn't have a license yet. The fonts and libraries inside it have
-their own: see [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+[MIT](LICENSE). The fonts and libraries inside it have their own:
+see [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

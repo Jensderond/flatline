@@ -98,8 +98,8 @@ def main():
 
     out = [
         "Flatline contains the work of others: two fonts, the Rune framework and the Rust\n"
-        "libraries below, each with its licence. This file doesn't give a licence for\n"
-        "Flatline itself. scripts/licenses.py writes it."
+        "libraries below, each with its licence. Flatline's own licence is in\n"
+        "LICENSE. scripts/licenses.py writes this file."
     ]
     for title, text in sections:
         lines = "\n".join(line.rstrip() for line in text.strip().splitlines())

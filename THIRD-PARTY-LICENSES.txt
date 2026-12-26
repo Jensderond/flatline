@@ -1,6 +1,6 @@
 Flatline contains the work of others: two fonts, the Rune framework and the Rust
-libraries below, each with its licence. This file doesn't give a licence for
-Flatline itself. scripts/licenses.py writes it.
+libraries below, each with its licence. Flatline's own licence is in
+LICENSE. scripts/licenses.py writes this file.
 
 ================================================================================
 Sofia Sans (font)
