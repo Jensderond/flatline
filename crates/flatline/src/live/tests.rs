@@ -127,6 +127,7 @@ fn json(id: &str, second: u64) -> Vec<u8> {
     let trace = json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": [{
         "traceId": id, "spanId": "1", "flags": 0x100, "name": "GET", "kind": 2,
         "startTimeUnixNano": second * 1_000_000_000, "endTimeUnixNano": second * 1_000_000_000 + 1_000_000,
+        "attributes": [{ "key": "url.path", "value": { "stringValue": "/" } }],
     }] }] }] } });
     trace.to_string().into_bytes()
 }
@@ -221,6 +222,50 @@ fn new_requests_come_first_and_a_grown_one_replaces_itself() {
     following.look();
     assert_eq!(following.snapshot().requests.len(), limits::KEPT);
     assert_eq!(ids(&following.snapshot())[0], "m149");
+}
+
+#[test]
+fn what_is_no_web_request_is_not_listed() {
+    // What `php-fpm -i` leaves behind: complete, and without a path.
+    let command = |second| {
+        let mut command = request("fpm", second);
+        command.request.path.clear();
+        command
+    };
+    let (mac, mut following) = start();
+    mac.borrow_mut()
+        .jaeger
+        .insert("shop".into(), vec![command(20), request("s1", 15)]);
+    following.look();
+    assert_eq!(ids(&following.snapshot()), ["s1"]);
+    assert_eq!(following.snapshot().projects[1].newest_ms, Some(15_000));
+
+    let (mac, mut following) = start();
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![command(20)]);
+    following.look();
+    assert_eq!(following.snapshot().problem, Some(Problem::NoRequests));
+
+    // While it comes in, it can still be a page.
+    let mut coming_in = command(30);
+    coming_in.request.partial = true;
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![coming_in]);
+    assert!(following.look());
+    assert_eq!(ids(&following.snapshot()), ["fpm"]);
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![command(30)]);
+    assert!(following.look());
+    assert!(following.snapshot().requests.is_empty());
+}
+
+#[test]
+fn after_a_request_it_looks_again_soon() {
+    let (mac, mut following) = start();
+    following.look();
+    assert!(following.pause() < PAUSE, "the rest of it can be there already");
+    following.look();
+    assert_eq!(following.pause(), PAUSE);
+    mac.borrow_mut().jaeger.insert("shop".into(), vec![request("s3", 30)]);
+    following.look();
+    assert!(following.pause() < PAUSE);
 }
 
 #[test]

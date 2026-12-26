@@ -89,3 +89,14 @@ What turned out different from, or more precise than, what the spec assumed.
   and gives no advice that needs the SQL. The add-on now patches that one
   OpenTelemetry file when the web image is built, at no measurable cost. The setting that puts the SQL on
   every span is not an option: it made the distro drop thousands of spans on heavy pages.
+
+## The final fixes (2026-12-26)
+
+- **`php-fpm -i` is recorded as a request**: a span `GET ` with an empty `url.path`. The add-on ran it for `ddev apm`
+  and `ddev apm insights on`. It now switches tracing off for that one run, and Flatline leaves out complete traces
+  without a path.
+- **Reading twenty large traces at the start held up the first page load.** With 3,300 spans each that took 1.3 s in a
+  release build and 4 s in a debug build, and nothing else was asked meanwhile. Now the newest page comes first,
+  reading stops after 0.3 s, and new requests go before the rest.
+- Plain PHP that dies with `display_errors` on leaves no trace of the error: one span, status 200, no event.
+- Rune sends a window to the screen together with its first picture, so it doesn't open white.

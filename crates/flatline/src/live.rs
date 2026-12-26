@@ -15,6 +15,8 @@ use crate::pins::Keeper;
 
 /// Between two questions to Docker and to Jaeger of the open project.
 const PAUSE: Duration = Duration::from_secs(1);
+/// The same when something came in: the rest of a request, or more of many, can be there already.
+const PAUSE_SHORT: Duration = Duration::from_millis(100);
 /// Between two questions to Jaeger of a project that isn't open, for its newest request in the menu.
 const PAUSE_OTHERS: Duration = Duration::from_secs(5);
 /// Opening waits this long for the newest request of every project. One that doesn't answer isn't waited for longer.
@@ -134,8 +136,7 @@ fn follow(mut following: Following<impl Projects>, asked: &Receiver<Asked>, tell
         if following.look() {
             tell(following.snapshot());
         }
-        let pause = if following.is_waiting() { QUICK / 2 } else { PAUSE };
-        match asked.recv_timeout(pause) {
+        match asked.recv_timeout(following.pause()) {
             Ok(first) => {
                 let mut is_pin = false;
                 for asked in std::iter::once(first).chain(asked.try_iter()) {
@@ -209,6 +210,8 @@ struct Following<P> {
     unknown: bool,
     /// With Jaeger of the open project.
     jaeger: Contact,
+    /// Requests came in at the last look.
+    more: bool,
     /// The project that was opened hasn't been told about yet.
     switched: bool,
     problem: Option<Problem>,
@@ -246,6 +249,7 @@ impl<P: Projects> Following<P> {
             stopped: false,
             unknown: false,
             jaeger: Contact::default(),
+            more: false,
             switched: false,
             problem: None,
             requests: HashMap::new(),
@@ -458,6 +462,17 @@ impl<P: Projects> Following<P> {
         }
     }
 
+    /// How long until the next look.
+    fn pause(&self) -> Duration {
+        if self.is_waiting() {
+            QUICK / 2
+        } else if self.more {
+            PAUSE_SHORT
+        } else {
+            PAUSE
+        }
+    }
+
     /// Whether Jaeger of the open project still has to answer, or a request to pin isn't there yet.
     fn is_waiting(&self) -> bool {
         !self.pinning.is_empty() || self.is_fetching()
@@ -483,6 +498,7 @@ impl<P: Projects> Following<P> {
         }
         let until = Instant::now() + QUICK;
         let mut news = false;
+        self.more = false;
         while let Some((name, arrivals)) = if self.is_fetching() {
             let left = until.saturating_duration_since(Instant::now());
             self.arrivals.1.recv_timeout(left).ok()
@@ -511,11 +527,14 @@ impl<P: Projects> Following<P> {
         if arrivals.is_empty() {
             return forgot && is_open;
         }
+        self.more |= is_open;
         let requests = self.requests.entry(name.to_owned()).or_default();
         for analysis in arrivals {
             // A trace that was still coming in arrives again.
             requests.retain(|known| known.request.trace_id != analysis.request.trace_id);
-            requests.push(Arc::new(analysis));
+            if analysis.request.is_web() {
+                requests.push(Arc::new(analysis));
+            }
         }
         requests.sort_by_key(|analysis| std::cmp::Reverse(analysis.request.started_at_ms));
         requests.truncate(limits::KEPT);

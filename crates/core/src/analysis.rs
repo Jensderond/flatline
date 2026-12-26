@@ -34,7 +34,7 @@ pub struct Analysis {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub trace_id: String,
-    /// Empty when the trace doesn't say, as for a command.
+    /// Empty when the trace doesn't say.
     pub method: String,
     pub path: String,
     /// What comes after the `?`, without values that look like a secret.
@@ -223,6 +223,12 @@ impl Trace {
 }
 
 impl Request {
+    /// False for a trace of something else, such as `php-fpm -i`, which older versions of the add-on run: it has no path.
+    /// While a trace is coming in, that isn't known yet.
+    pub fn is_web(&self) -> bool {
+        self.partial || !self.path.is_empty()
+    }
+
     /// The path with its query. Both parts tell people which page this is.
     pub fn address(&self) -> String {
         match &self.query {

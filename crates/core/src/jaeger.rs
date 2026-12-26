@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::http::{self, Response};
+use crate::limits;
 use crate::project::Project;
 
 pub struct Jaeger {
@@ -31,6 +32,8 @@ pub struct Summary {
     /// Nanoseconds since 1970.
     pub start: u64,
     pub spans: usize,
+    /// False for what surely isn't a web request, see [`Request::is_web`](crate::Request::is_web).
+    pub is_web: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +50,8 @@ struct RawSummary {
     min_start_time_unix_nano: Value,
     #[serde(default)]
     span_count: usize,
+    #[serde(default)]
+    root_operation_name: String,
 }
 
 /// How far back the last requests are looked for. What this costs depends on how many are asked for, and not on this.
@@ -85,11 +90,13 @@ impl Jaeger {
         // Asked in whole seconds, so a second after the known one. Then there is mostly nothing to read. One in the
         // future says nothing about what comes next.
         let from = known.map(|known| UNIX_EPOCH + Duration::from_millis(known + 1000));
-        let found = match from.filter(|from| *from <= now) {
-            Some(from) => self.summaries(from, now + AHEAD, 1, None)?,
-            None => self.latest(1)?,
-        };
-        let newest = found.first().map(|summary| summary.start / 1_000_000);
+        let from = from.filter(|from| *from <= now).unwrap_or(now - FAR_BACK);
+        let mut found = self.summaries(from, now + AHEAD, 1, None)?;
+        if found.first().is_some_and(|summary| !summary.is_web) {
+            found = self.summaries(from, now + AHEAD, limits::AT_START, None)?;
+        }
+        let newest = found.iter().find(|summary| summary.is_web);
+        let newest = newest.map(|summary| summary.start / 1_000_000);
         Ok(newest.filter(|newest| Some(*newest) != known))
     }
 
@@ -125,6 +132,8 @@ impl Jaeger {
                 .unwrap_or(0),
             trace_id: raw.trace_id,
             spans: raw.span_count,
+            // The name is the method and the path. It is empty while the request is coming in.
+            is_web: !raw.root_operation_name.ends_with(' '),
         };
         Ok(answer.summaries.into_iter().map(read).collect())
     }
@@ -294,7 +303,8 @@ pub(crate) mod tests {
             [Summary {
                 trace_id: "ab".into(),
                 start: 17,
-                spans: 3
+                spans: 3,
+                is_web: true
             }]
         );
         let asked = asked.join().unwrap().remove(0);
@@ -318,6 +328,17 @@ pub(crate) mod tests {
         let asked = asked.join().unwrap();
         assert!(asked[1].contains("startTimeMin=1970-01-01T00%3A00%3A01Z"), "{asked:?}");
         assert!(!asked[3].contains("startTimeMin=2255"), "{asked:?}");
+    }
+
+    #[test]
+    fn the_newest_trace_is_a_web_request() {
+        // What `php-fpm -i` leaves behind, before a page.
+        let command = "HTTP/1.1 200 OK\r\n\r\n{\"summaries\":[{\"traceId\":\"cd\",\"rootOperationName\":\"GET \",\"minStartTimeUnixNano\":\"19000000\"}]}";
+        let both = "HTTP/1.1 200 OK\r\n\r\n{\"summaries\":[{\"traceId\":\"cd\",\"rootOperationName\":\"GET \",\"minStartTimeUnixNano\":\"19000000\"},{\"traceId\":\"ab\",\"rootOperationName\":\"GET /\",\"minStartTimeUnixNano\":\"17000000\"}]}";
+        let (jaeger, asked) = server(vec![command, both, command, command]);
+        assert_eq!(jaeger.newest(None).unwrap(), Some(17));
+        assert_eq!(jaeger.newest(Some(17)).unwrap(), None);
+        assert_eq!(asked.join().unwrap().len(), 4);
     }
 
     #[test]

@@ -215,7 +215,8 @@ fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
 /// The last page that was loaded, or else the last request.
 fn newest(jaeger: &Jaeger) -> Result<Option<Trace>, String> {
     let arrivals = Feed::new().poll(jaeger).map_err(|error| error.to_string())?;
-    let mut traces: Vec<Trace> = arrivals.into_iter().map(|arrival| arrival.trace).collect();
+    let traces = arrivals.into_iter().map(|arrival| arrival.trace);
+    let mut traces: Vec<Trace> = traces.filter(|trace| trace.request().is_web()).collect();
     let page = traces.iter().rposition(|trace| trace.request().page_load);
     let Some(chosen) = page.or(traces.len().checked_sub(1)) else {
         return Ok(None);
