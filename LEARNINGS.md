@@ -100,3 +100,11 @@ What turned out different from, or more precise than, what the spec assumed.
   reading stops after 0.3 s, and new requests go before the rest.
 - Plain PHP that dies with `display_errors` on leaves no trace of the error: one span, status 200, no event.
 - Rune sends a window to the screen together with its first picture, so it doesn't open white.
+
+## Final test (2026-12-26)
+
+- The add-on's own `php-fpm -i` was recorded as a request without a path. Commands that start PHP themselves
+  have to do so with tracing off.
+- Reading a project's last 20 requests before looking for new ones made a new page wait up to 5 s. The newest
+  comes first now, the rest in short rounds: at most 1.3 s on the Craft test site's homepage.
+- A fatal error in plain PHP that still answers 200 leaves nothing in the trace, so Flatline can't show it.
