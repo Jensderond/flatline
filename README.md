@@ -88,10 +88,8 @@ ddev restart
 ddev apm insights on
 ```
 
-The last command also measures templates and file lookups. That part is new and
-still on a branch: run `git switch feat/template-and-file-insights` in the clone
-of the add-on first. Without it Flatline shows everything else, and says that it
-didn't measure those two.
+The last command also measures templates and file lookups. Without it Flatline
+shows everything else, and says that it didn't measure those two.
 
 `ddev apm off` turns tracing off and `ddev apm on` turns it on again. If
 something is missing or off, Flatline says so and gives you the command.
