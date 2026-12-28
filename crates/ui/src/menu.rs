@@ -65,8 +65,12 @@ impl Item {
 // ---------------------------------------------------------------- opening and closing
 
 impl State {
-    /// While the menu of a row is open that row has to stay, so new data waits.
+    /// While the menu of a row is open that row has to stay, and so does the line under a drag. New data waits.
     pub(crate) fn holds_still(&self) -> bool {
+        self.part.drag.is_some() || self.has_row_menu()
+    }
+
+    fn has_row_menu(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.of != Of::Projects)
     }
 
@@ -159,7 +163,7 @@ impl State {
         let Some(marked) = self.menu.as_ref().and_then(|menu| menu.marked.clone()) else {
             return;
         };
-        if self.holds_still() {
+        if self.has_row_menu() {
             let chosen = items(self).into_iter().find(|item| item.name == marked && !item.off);
             self.menu = None;
             if let Some(chosen) = chosen {

@@ -44,6 +44,9 @@ pub(crate) struct Trace {
 struct Made {
     analysis: Arc<Analysis>,
     version: u64,
+    whole: Rc<Rows>,
+    /// Those in this part of the request.
+    part: Option<Range>,
     rows: Rc<Rows>,
 }
 
@@ -52,23 +55,37 @@ impl Trace {
         self.open.insert(key, open);
         self.version += 1;
     }
+
+    /// The rows move away from under the pointer.
+    pub fn leave_row(&mut self) {
+        self.over = None;
+    }
 }
 
 impl State {
     fn rows(&self) -> Option<Rc<Rows>> {
         let analysis = self.analysis()?;
-        let trace = &self.trace;
+        let (trace, part) = (&self.trace, self.part());
         let mut made = trace.made.borrow_mut();
-        if let Some(made) = &*made
-            && Arc::ptr_eq(&made.analysis, analysis)
-            && made.version == trace.version
-        {
+        let known = made
+            .as_ref()
+            .filter(|made| Arc::ptr_eq(&made.analysis, analysis) && made.version == trace.version);
+        if let Some(made) = known.filter(|made| made.part == part) {
             return Some(made.rows.clone());
         }
-        let rows = Rc::new(Rows::new(analysis, finding(self), &trace.open));
+        let whole = match known {
+            Some(made) => made.whole.clone(),
+            None => Rc::new(Rows::new(analysis, finding(self), &trace.open)),
+        };
+        let rows = match part {
+            Some(part) => Rc::new(whole.within(&analysis.tree, &part)),
+            None => whole.clone(),
+        };
         *made = Some(Made {
             analysis: analysis.clone(),
             version: trace.version,
+            whole,
+            part,
             rows: rows.clone(),
         });
         Some(rows)
@@ -193,9 +210,9 @@ pub(crate) fn received(state: &mut State) {
     if made.analysis.request.trace_id != now.request.trace_id {
         return;
     }
-    let selected = state.trace.row.and_then(|key| made.rows.position(key));
+    let selected = state.trace.row.and_then(|key| made.whole.position(key));
     let (open, row) = made
-        .rows
+        .whole
         .found_again(&made.analysis, now, finding(state), &state.trace.open, selected);
     state.trace.open = open;
     // The request itself is always the first row.

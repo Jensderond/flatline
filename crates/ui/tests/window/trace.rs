@@ -15,7 +15,7 @@ const RED: u32 = 0xc30f23;
 
 impl Window {
     /// The keys of the rows on screen, from top to bottom.
-    fn rows(&self) -> Vec<String> {
+    pub(super) fn rows(&self) -> Vec<String> {
         let [_, top, _, height] = self.rect("trace");
         let elements = self.app.elements().into_iter();
         let rows = elements.filter(|element| {
@@ -28,7 +28,7 @@ impl Window {
     }
 
     /// The words in the selected row.
-    fn row(&self) -> String {
+    pub(super) fn row(&self) -> String {
         let keys = self.rows();
         let on = |key: &&String| !self.boxes_in(key, SELECTED).is_empty();
         let selected = keys.iter().find(on).expect("a row is selected and in sight");
@@ -42,7 +42,7 @@ impl Window {
         words.join(" ")
     }
 
-    fn row_with(&self, words: &str) -> String {
+    pub(super) fn row_with(&self, words: &str) -> String {
         let keys = self.rows();
         let found = keys.iter().find(|key| self.words(key).contains(words));
         found
@@ -50,23 +50,23 @@ impl Window {
             .clone()
     }
 
-    fn all_rows(&self) -> Vec<String> {
+    pub(super) fn all_rows(&self) -> Vec<String> {
         self.rows().iter().map(|key| self.words(key)).collect()
     }
 
-    fn is_marked(&self, key: &str) -> bool {
+    pub(super) fn is_marked(&self, key: &str) -> bool {
         self.boxes_in(key, ACCENT).iter().any(|area| area[2] == 3.0)
     }
 
     /// Shows a finding in the trace.
-    fn show(&mut self, id: &str) {
+    pub(super) fn show(&mut self, id: &str) {
         self.click("Findings");
         self.click(id);
         self.press(Key::Enter);
     }
 
     /// Where a bar of this row starts and ends, in points of the chart.
-    fn bars(&mut self, key: &str, ink: u32) -> Option<[f32; 2]> {
+    pub(super) fn bars(&mut self, key: &str, ink: u32) -> Option<[f32; 2]> {
         let pixels = self.app.capture_subtree_pixels(key).expect("it can be painted");
         let (width, rgba) = (pixels.size().0 as usize, pixels.rgba());
         let line = &rgba[26 * width * 4..][..width * 4];
@@ -83,7 +83,7 @@ impl Window {
         self.app.frame(0.02);
     }
 
-    fn analysis(&self) -> Arc<Analysis> {
+    pub(super) fn analysis(&self) -> Arc<Analysis> {
         self.app.state.analysis().expect("a request is open").clone()
     }
 

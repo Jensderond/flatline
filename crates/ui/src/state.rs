@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flatline_core::{Analysis, Finding, ListItem};
+use flatline_core::{Analysis, Finding, ListItem, Range};
 use rune::{Key, TextEdit, Tx, Waker};
 
 use crate::address::{self, Address};
@@ -12,6 +12,7 @@ use crate::compare::{self, Compare};
 use crate::follow::Follow;
 use crate::gather::{Entry, Opened};
 use crate::menu::Menu;
+use crate::part::{self, Part};
 use crate::snapshot::Snapshot;
 use crate::tabs::Tab;
 use crate::theme::Reds;
@@ -66,6 +67,7 @@ pub struct State {
     pub(crate) picked: bool,
     pub(crate) follow: Follow,
     pub(crate) tab: Tab,
+    pub(crate) part: Part,
     pub(crate) trace: Trace,
     pub(crate) compare: Compare,
     pub(crate) pane: Pane,
@@ -98,6 +100,7 @@ impl State {
             picked: false,
             follow: Follow::default(),
             tab: Tab::Findings,
+            part: Part::default(),
             trace: Trace::default(),
             compare: Compare::default(),
             pane: Pane::Main,
@@ -152,7 +155,7 @@ impl State {
     }
 
     pub(crate) fn first_finding(&self) -> Option<String> {
-        finding_ids(self.analysis()?).into_iter().next()
+        finding_ids(self.analysis()?, self.part().as_ref()).into_iter().next()
     }
 
     // ------------------------------------------------------------ choosing
@@ -164,6 +167,7 @@ impl State {
             return;
         }
         self.request = Some(trace_id.to_owned());
+        self.part = Part::default();
         self.show_first_finding(tx);
         self.pointer = None;
         self.peek = None;
@@ -188,6 +192,13 @@ impl State {
         self.finding = Some(id.to_owned());
         self.picked = true;
         self.peek = None;
+        // It was chosen somewhere else than in the list, so it has to come in sight.
+        if self
+            .finding()
+            .is_some_and(|finding| !part::is_in(finding, self.part.shown.as_ref()))
+        {
+            self.part.shown = None;
+        }
     }
 
     /// Of the findings at this moment the first one, or the next one if it was selected already.
@@ -196,7 +207,9 @@ impl State {
             return;
         }
         let Some(analysis) = self.analysis() else { return };
-        let here: Vec<&Finding> = crate::beat::findings_at(analysis, ms, slack);
+        let mut here: Vec<&Finding> = crate::beat::findings_at(analysis, ms, slack);
+        // Not one that is just past the edge.
+        here.retain(|finding| part::is_in(finding, self.part().as_ref()));
         let now = here
             .iter()
             .position(|finding| Some(&finding.id) == self.finding.as_ref());
@@ -224,6 +237,7 @@ impl State {
     /// Nothing that was selected or typed is about the next project.
     pub(crate) fn leave_project(&mut self) {
         self.request = None;
+        self.part = Part::default();
         self.finding = None;
         self.picked = false;
         self.prompt = false;
@@ -369,7 +383,7 @@ impl State {
             Pane::Main if self.tab == Tab::Compare => compare::step(self, by, tx),
             Pane::Main => {
                 let Some(analysis) = self.analysis() else { return };
-                let rows = finding_ids(analysis);
+                let rows = finding_ids(analysis, self.part().as_ref());
                 if let Some((id, at)) = beside(&rows, self.finding.as_ref(), by) {
                     self.select_finding(&id);
                     if at == 0 {
@@ -395,9 +409,9 @@ pub(crate) fn detail_key(finding: &str) -> String {
     format!("detail-{finding}")
 }
 
-/// In the order of the list.
-pub(crate) fn finding_ids(analysis: &Analysis) -> Vec<String> {
-    let findings = analysis.list().into_iter().filter_map(|item| match item {
+/// In the order of the list, of the whole request or of a part.
+pub(crate) fn finding_ids(analysis: &Analysis, part: Option<&Range>) -> Vec<String> {
+    let findings = part::listed(analysis, part).into_iter().filter_map(|item| match item {
         ListItem::Finding(finding) => Some(finding.id.clone()),
         ListItem::Group(_) => None,
     });

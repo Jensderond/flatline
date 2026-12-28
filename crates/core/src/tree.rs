@@ -53,6 +53,27 @@ pub struct TreeSpan {
     pub lookups: u32,
     pub files_ms: f64,
     pub failed: bool,
+    /// Whether its start is in the heartbeat.
+    #[serde(default, skip_serializing_if = "Beat::is_loud")]
+    pub beat: Beat,
+}
+
+/// How the start of a query, template or call shows in the heartbeat. Other work never does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Beat {
+    #[default]
+    Loud,
+    /// Only happens in development.
+    Dev,
+    /// Not at all, such as connecting to the database.
+    Silent,
+}
+
+impl Beat {
+    fn is_loud(&self) -> bool {
+        *self == Self::Loud
+    }
 }
 
 /// What a span did. Spans with the same work fold into one row.
@@ -254,6 +275,7 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
     }
 
     let shared = shared_times(model, &order, &children);
+    let beats = beats(model);
     let mut works = Works::default();
     let tree_spans = order
         .iter()
@@ -300,6 +322,7 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
                 lookups: files.0 as u32,
                 files_ms: files.1,
                 failed: span.failed || span.exception.is_some(),
+                beat: beats[*i],
             }
         });
     (
@@ -315,6 +338,25 @@ pub(crate) fn build(model: &Model) -> (Tree, Vec<u32>) {
         },
         index,
     )
+}
+
+/// Per span of the trace how it shows in the heartbeat.
+fn beats(model: &Model) -> Vec<Beat> {
+    let of = |dev: bool| if dev { Beat::Dev } else { Beat::Loud };
+    let mut beats: Vec<Beat> = (0..model.trace.spans.len())
+        .map(|i| match model.roles[i] {
+            Role::Request | Role::Php => Beat::Loud,
+            Role::Template if model.inside[i] == Some(i) => Beat::Loud,
+            _ => Beat::Silent,
+        })
+        .collect();
+    for query in &model.queries {
+        beats[query.span] = of(model.statements[query.statement].schema);
+    }
+    for call in &model.calls {
+        beats[call.span] = of(call.is_local());
+    }
+    beats
 }
 
 /// Per span of the trace that stands for several renders: how long those took together.
