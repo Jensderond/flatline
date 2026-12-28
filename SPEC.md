@@ -80,7 +80,9 @@ The pinned request next to the current one: duration, duration without outgoing
 HTTP, queries, templates, file lookups, and findings that are new, gone or changed.
 It says that a difference between two single runs can be noise. A request to another page
 (method and path) is not compared; other values after the `?` are mentioned. A finding counts as changed from 25% and
-at least 20 ms. A request counts as faster or slower from
+at least 20 ms. For a loop, a template that renders often and file
+lookups less than 20 ms will do when their count moved the same way, by 25% and at least 5: counts have no noise.
+A request counts as faster or slower from
 10% and 5 ms when a finding explains it, and otherwise from 25% and 25 ms. When a small page is "about as fast" while its
 figures moved by 25% or more, a sentence says that this is within the noise. A finding is gone when it is under its
 limit and less than half of it is left: of the time, and for findings
@@ -141,8 +143,9 @@ For scripts and coding agents; the window can do more. `flatline --help` has the
 - `requests`: the last requests, with a trace ID, host and time each. For one page also the middle time.
 - `inspect`: the findings of one request, by trace ID or as the newest load of a page. Numbered, so that `--prompt 1`
   gives the prompt of the first. `--findings` leaves out the trace, also in the JSON.
-- `compare`: two requests, or two sets of loads, of which it takes the ones in the middle. It says when the times of the
-  sets overlap.
+- `compare`: two requests, or two sets of loads, of which it takes the ones in the middle. With at least 3 loads on each
+  side, only whether the times of the sets overlap decides if it says faster or slower. It also lists every query that ran
+  more or less often, because what took the place of a loop is no finding.
 - `skill`: a skill for coding agents. It is only written to `~/.claude/skills` when asked for with `--install`.
 
 ## New data: changes to ddev-otel-apm

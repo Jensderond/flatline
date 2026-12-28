@@ -110,6 +110,7 @@ fn text_from_a_trace_stays_in_its_block() {
             "Where: ",
             "Query",
             "File: ",
+            "Rendered by, ",
             "Between: ",
             "Looked up ",
             "Call: ",

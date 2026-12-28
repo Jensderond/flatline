@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use flatline_core::{
     Analysis, Arrival, Docker, Feed, Finding, Finished, Jaeger, ListItem, Pins, Problem, Project, Request, Trace,
-    compare, limits, same_page, texts,
+    changed_queries, compare, limits, same_page, texts,
 };
 use serde_json::{Value, json};
 
@@ -229,15 +229,13 @@ pub fn compare_two(asked: &Compare) -> Result<String, String> {
             *words = without_pin(words);
         }
     }
-    if !result.other_outcome
-        && let Some(note) = about_loads(&before_loads, &after_loads)
-    {
-        result.note = note;
-    }
+    let result = result.of_sets(&before_loads, &after_loads);
+    let queries = changed_queries(&before, &after);
     if !asked.json {
         return Ok(print::comparison(
             [(&before, &before_loads), (&after, &after_loads)],
             &result,
+            &queries,
         ));
     }
     let side = |analysis: &Analysis, loads: &[f64]| {
@@ -245,6 +243,8 @@ pub fn compare_two(asked: &Compare) -> Result<String, String> {
             "request": analysis.request,
             "duration_ms": analysis.totals.duration_ms,
             "loads_ms": loads,
+            "queries": analysis.totals.queries,
+            "schema_queries": analysis.totals.schema_queries,
         })
     };
     let changes = result.changes.iter().map(|change| {
@@ -289,26 +289,8 @@ pub fn compare_two(asked: &Compare) -> Result<String, String> {
         "after": side(&after, &after_loads),
         "figures": figures.collect::<Vec<_>>(),
         "changes": changes.collect::<Vec<_>>(),
+        "queries": queries,
     }))
-}
-
-/// What several loads say about the difference. `None` for one load on each side. Both from quick to slow.
-fn about_loads(before: &[f64], after: &[f64]) -> Option<String> {
-    const ENOUGH: usize = 3;
-    match (before.len(), after.len()) {
-        (1, 1) => return None,
-        (ENOUGH.., ENOUGH..) => {}
-        _ => {
-            return Some("Give at least 3 loads of each side to tell a real difference in time from noise.".to_owned());
-        }
-    }
-    let overlap = before[0] <= after[after.len() - 1] && after[0] <= before[before.len() - 1];
-    Some(if overlap {
-        "The times of both sides overlap, so the difference in time can be noise. These are the loads in the middle."
-            .to_owned()
-    } else {
-        "The times of both sides don’t overlap, so the difference in time is probably real. These are the loads in the middle.".to_owned()
-    })
 }
 
 // ---------------------------------------------------------------- what they need
@@ -623,16 +605,6 @@ mod tests {
         let mut partial = load("a2", 2, 30, "", 200);
         partial.request.partial = true;
         assert!(refused(partial).contains("incomplete"));
-    }
-
-    #[test]
-    fn says_whether_the_times_of_two_sets_can_be_told_apart() {
-        let said = |before: &[f64], after: &[f64]| about_loads(before, after).unwrap_or_default();
-        assert_eq!(said(&[1.0], &[2.0]), "");
-        assert!(said(&[1.0, 2.0, 3.0], &[2.0]).contains("at least 3"));
-        assert!(said(&[10.0, 12.0, 14.0], &[13.0, 15.0, 16.0]).contains(" overlap,"));
-        assert!(said(&[13.0, 15.0, 16.0], &[10.0, 12.0, 14.0]).contains(" overlap,"));
-        assert!(said(&[20.0, 21.0, 22.0], &[10.0, 12.0, 14.0]).contains("don’t overlap"));
     }
 
     #[test]

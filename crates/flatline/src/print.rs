@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatline_core::texts::{self, count, counted, percent, time};
 use flatline_core::{
-    Analysis, Comparison, Evidence, Finding, Finished, ListItem, Place, Project, Row, Tree, What, shorten,
+    Analysis, Comparison, Evidence, Finding, Finished, ListItem, Place, Project, QueryChange, Row, Tree, What, shorten,
 };
 
 /// A closed pipe, as in `flatline inspect … | head`, is no error.
@@ -72,13 +72,18 @@ fn spread(times: &[f64]) -> String {
 }
 
 /// Each side with how long all its loads took.
-pub fn comparison(sides: [(&Analysis, &[f64]); 2], result: &Comparison) -> String {
+pub fn comparison(sides: [(&Analysis, &[f64]); 2], result: &Comparison, queries: &[QueryChange]) -> String {
     let mut out = String::new();
-    let _ = write_comparison(&mut out, sides, result);
+    let _ = write_comparison(&mut out, sides, result, queries);
     out.trim_end().to_owned()
 }
 
-fn write_comparison(out: &mut String, sides: [(&Analysis, &[f64]); 2], result: &Comparison) -> std::fmt::Result {
+fn write_comparison(
+    out: &mut String,
+    sides: [(&Analysis, &[f64]); 2],
+    result: &Comparison,
+    queries: &[QueryChange],
+) -> std::fmt::Result {
     let [(before, _), (after, _)] = sides;
     writeln!(out, "{} {}\n", after.request.method, after.request.full_address())?;
     for (name, (side, loads)) in ["Before", "After"].iter().zip(sides) {
@@ -104,6 +109,15 @@ fn write_comparison(out: &mut String, sides: [(&Analysis, &[f64]); 2], result: &
             say(figure.current),
             change.unwrap_or_default()
         )?;
+        if figure.name == "Queries" && before.totals.schema_queries + after.totals.schema_queries > 0 {
+            writeln!(
+                out,
+                "  {:<13} {:>12} → {}",
+                "  of which dev",
+                count(before.totals.schema_queries),
+                count(after.totals.schema_queries)
+            )?;
+        }
     }
     if !result.changes.is_empty() {
         writeln!(out, "\nFindings")?;
@@ -137,38 +151,30 @@ fn write_comparison(out: &mut String, sides: [(&Analysis, &[f64]); 2], result: &
             if change.dev { " [dev]" } else { "" },
             subject_and_place(finding)
         )?;
-        write_statements(out, &was, &now)?;
     }
-    Ok(())
+    write_queries(out, queries)
 }
 
-/// Per statement how often it ran on each side, as far as that changed.
-fn write_statements(out: &mut String, was: &[&Finding], now: &[&Finding]) -> std::fmt::Result {
-    const STATEMENTS: usize = 6;
-    let mut rows: Vec<(&str, &str, [usize; 2])> = Vec::new();
-    for (side, findings) in [was, now].into_iter().enumerate() {
-        for finding in findings {
-            let Evidence::Queries(queries) = &finding.evidence else {
-                continue;
-            };
-            for row in &queries.statements {
-                match rows.iter_mut().find(|(known, ..)| *known == row.normalized) {
-                    Some((.., counts)) => counts[side] += row.count,
-                    None => {
-                        let mut counts = [0; 2];
-                        counts[side] = row.count;
-                        rows.push((&row.normalized, &row.sql, counts));
-                    }
-                }
-            }
-        }
+/// Which queries came, went, or ran more or less often.
+fn write_queries(out: &mut String, queries: &[QueryChange]) -> std::fmt::Result {
+    const QUERIES: usize = 10;
+    if queries.is_empty() {
+        return Ok(());
     }
-    // Of a finding on one side only, the other side can have run it a few times without that being a finding.
-    let both = !was.is_empty() && !now.is_empty();
-    rows.retain(|(.., [was, now])| both && was != now);
-    for (_, sql, [was, now]) in rows.iter().take(STATEMENTS) {
-        let sql = one_line(sql, 120);
-        writeln!(out, "          {}× → {}×: {sql}", count(*was), count(*now))?;
+    writeln!(out, "\nQueries that ran more or less often")?;
+    for change in queries.iter().take(QUERIES) {
+        let runs = |n: usize| {
+            if n == 0 {
+                "–".to_owned()
+            } else {
+                format!("{}×", count(n))
+            }
+        };
+        let sql = one_line(&change.sql, 140);
+        writeln!(out, "  {:>7} → {:<7} {sql}", runs(change.before), runs(change.after))?;
+    }
+    if queries.len() > QUERIES {
+        writeln!(out, "  … {} more, all of them with --json", queries.len() - QUERIES)?;
     }
     Ok(())
 }
@@ -227,7 +233,10 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis, trace:
         out,
         "\n{}  {}, {}",
         time(totals.duration_ms),
-        counted(totals.queries, "query", "queries"),
+        match totals.schema_queries {
+            0 => counted(totals.queries, "query", "queries"),
+            dev => format!("{} ({} [dev])", counted(totals.queries, "query", "queries"), count(dev)),
+        },
         counted(totals.spans, "span", "spans")
     )?;
     match &totals.templates {
@@ -288,7 +297,11 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis, trace:
                 }
             }
         }
-        writeln!(out, "\nPrompt for a finding: add --prompt and its number.")?;
+        writeln!(
+            out,
+            "\nCosts don’t overlap: a template’s time leaves out its queries, calls and file lookups. What fixes save at most can."
+        )?;
+        writeln!(out, "Prompt for a finding: add --prompt and its number.")?;
     }
     write_templates(out, analysis)?;
     if !trace {

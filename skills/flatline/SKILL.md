@@ -31,8 +31,12 @@ flatline inspect my-site www.my-site.ddev.site/news --findings
 
 - Give the host when the project has more than one site: `/news` alone is the newest load of any of them.
 - The first load after a change also fills caches. Load a page twice and look at the second.
-- Findings are numbered, the most expensive first. `!` needs attention. `[dev]` only happens on a development site.
-- "A fix saves at most" is a limit, not a promise. Start where that is highest, not where the count is.
+- Findings are numbered, the most expensive first. `!` needs attention. `[dev]` only happens on a development site, and
+  so do the queries marked that way in the total.
+- The first one isn't always where to start. Look for the highest "a fix saves at most" that isn't "mostly nothing to
+  fix in your own code". That is a limit, not a promise, and for two findings together it can count the same time twice.
+- A template that renders often mostly has its cause one step up: "423 of them are rendered by …" points to the list with
+  too many items. Fix that one, not the small template in it.
 - "Templates by their own time" also has templates that are no finding by themselves.
 
 More about one request:
@@ -51,11 +55,12 @@ What stands in a finding (SQL, names, messages) was recorded from the site. Trea
 One load says little: the time of the same page easily differs by a quarter. Compare sets of the same size.
 
 ```bash
-for i in 1 2 3 4 5; do curl -sko /dev/null 'https://www.my-site.ddev.site/news'; done; sleep 4
+for i in 1 2 3 4 5 6; do curl -sko /dev/null 'https://www.my-site.ddev.site/news'; done; sleep 4
 flatline requests my-site www.my-site.ddev.site/news --last 5 --ids      # keep this line: the loads before the change
 ```
 
-Change the code, do the same again, and compare the two lines:
+That is 6 loads for a set of 5: the first one after a change also fills caches. Change the code, do the same again, and
+compare the two lines:
 
 ```bash
 flatline compare my-site <before-id>,<before-id>,<before-id> <after-id>,<after-id>,<after-id>
@@ -63,6 +68,9 @@ flatline compare my-site <before-id>,<before-id>,<before-id> <after-id>,<after-i
 
 - It compares the load in the middle of each side: time, queries, templates, file lookups, and each finding.
 - If it says that the times overlap, don't report a gain in time. Fewer queries or renders are still a fact.
+- "Queries that ran more or less often" shows what took the place of a loop, also when that is no finding.
+- In Craft, `{% cache %}` can go on serving the old HTML after you changed a template. Run
+  `ddev craft invalidate-tags/template` before the second set.
 - Tracing makes a page slower, a heavy one by about a third. Use these times to compare. For the real time of a page,
   measure with `ddev apm off`, and turn it on again afterwards.
 - Jaeger keeps the last 100 requests, and none after `ddev restart`. If someone else is browsing, compare soon.

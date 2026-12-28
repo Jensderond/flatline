@@ -151,3 +151,7 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
 - Craft looks up the same few folders and cache files dozens of times by itself. Advice for the code of the site is wrong
   there, and so is "write all rows of queue with one query" when images are missing.
 - The size of the answer isn't in the trace: the add-on has to record that first.
+- "Same" for 1,388 → 525 file lookups, because it took less than 20 ms, sent the reader the wrong way. Counts need their
+  own limit: they have no noise.
+- Craft's Twig always looks whether a template changed, also with dev mode off (`auto_reload` in `View.php`, 5.12). Only
+  `{% cache %}` can go on serving the old HTML.

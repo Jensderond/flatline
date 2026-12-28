@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::finding::{
-    ErrorEvidence, Evidence, FileEvidence, Finding, HttpEvidence, Kind, PathLookups, Place, Queries, Range,
+    Caller, ErrorEvidence, Evidence, FileEvidence, Finding, HttpEvidence, Kind, PathLookups, Place, Queries, Range,
     StatementRuns, TemplateEvidence, TemplateLookups,
 };
 use crate::intervals::{Interval, burst_intervals, clip, covered, gaps, merge, ms};
@@ -530,6 +530,21 @@ impl Finder<'_> {
                 names
             };
             let parents = template.spans.iter().filter_map(|i| model.trace.spans[*i].parent);
+            let mut callers: Vec<Caller> = Vec::new();
+            for i in &template.spans {
+                let span = &model.trace.spans[*i];
+                let Some(caller) = span.parent.and_then(|parent| model.template_of(parent)) else {
+                    continue;
+                };
+                match callers.iter_mut().find(|known| known.template == caller.name) {
+                    Some(known) => known.count += calls_of(span),
+                    None => callers.push(Caller {
+                        template: caller.name.clone(),
+                        count: calls_of(span),
+                    }),
+                }
+            }
+            callers.sort_by_key(|caller| std::cmp::Reverse(caller.count));
             let children = template.spans.iter().filter_map(|i| children.get(i)).flatten();
             let evidence = Evidence::Template(TemplateEvidence {
                 path: template.path.clone(),
@@ -540,6 +555,7 @@ impl Finder<'_> {
                 self_ms: template.self_ms,
                 rendered_by: names(parents.collect()),
                 renders: names(children.copied().collect()),
+                mostly_by: callers.into_iter().next(),
             });
             let place = Place::Template {
                 name: template.name.clone(),

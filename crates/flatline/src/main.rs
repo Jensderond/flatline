@@ -42,6 +42,16 @@ skill     --install puts it in ~/.claude/skills/flatline, where Claude Code find
 
 A page is /path, host/path or a whole address. Quote it for the shell when it has a ? or &.";
 
+const SKILL_USAGE: &str = "\
+Tells a coding agent how to find what is slow with Flatline, and how to check a fix.
+
+  flatline skill             print it
+  flatline skill --install   write it to ~/.claude/skills/flatline/SKILL.md, for Claude Code
+
+Installing replaces an earlier version of this skill, also when you changed something in it. It
+doesn’t touch another skill in that place. After that, ./install.sh of Flatline keeps it up to
+date, and ./install.sh --uninstall removes it.";
+
 const TRY_HELP: &str = "`flatline --help` shows what you can type.";
 
 #[derive(Debug, PartialEq)]
@@ -55,6 +65,7 @@ enum Command {
     Compare(ask::Compare),
     /// Whether to install it.
     Skill(bool),
+    SkillHelp,
 }
 
 fn main() -> ExitCode {
@@ -72,6 +83,10 @@ fn main() -> ExitCode {
     let result = match command {
         Command::Help => {
             print::to_stdout(USAGE);
+            Ok(())
+        }
+        Command::SkillHelp => {
+            print::to_stdout(SKILL_USAGE);
             Ok(())
         }
         Command::Version => {
@@ -108,7 +123,8 @@ fn main() -> ExitCode {
 /// What was typed after `flatline`, or what is wrong with it.
 fn read(words: &[String]) -> Result<Command, String> {
     if words.iter().any(|word| word == "--help" || word == "-h") {
-        return Ok(Command::Help);
+        let is_skill = words.first().is_some_and(|word| word == "skill");
+        return Ok(if is_skill { Command::SkillHelp } else { Command::Help });
     }
     match words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
         None => Ok(Command::Window),
@@ -315,6 +331,7 @@ mod tests {
         for help in ["--help", "-h", "web --help", "inspect -h"] {
             assert_eq!(typed(help), Ok(Command::Help), "{help}");
         }
+        assert_eq!(typed("skill --help"), Ok(Command::SkillHelp));
         for version in ["--version", "-V"] {
             assert_eq!(typed(version), Ok(Command::Version), "{version}");
         }

@@ -4,7 +4,9 @@
 mod common;
 
 use common::{close, request, site};
-use flatline_core::{Analysis, Comparison, Framework, Pin, PinError, Pins, What, compare, same_page};
+use flatline_core::{
+    Analysis, Comparison, Evidence, Framework, Pin, PinError, Pins, What, changed_queries, compare, same_page,
+};
 
 const IMAGE: &str = "select * from `images` where `id` = ?";
 const TAG: &str = "select * from `tags` where `id` = ?";
@@ -50,6 +52,102 @@ fn a_fixed_problem_is_gone() {
         ("240 ms slower", "1 new finding.")
     );
     assert_eq!(rows(&back), [(What::New, true), (What::Same, false)]);
+}
+
+/// Cards that a list renders, each with an icon.
+fn cards(count: usize, ms: f64) -> Analysis {
+    request(|r| {
+        r.php(10.0);
+        r.template("list.twig", |r| {
+            for _ in 0..count {
+                r.template("icon.twig", |r| r.php(ms));
+            }
+        });
+        for _ in 0..3 {
+            r.template("icon.twig", |r| r.php(ms));
+        }
+    })
+    .analyze()
+}
+
+#[test]
+fn a_count_that_moved_is_a_change_however_little_time_it_takes() {
+    let change = |before: &Analysis, after: &Analysis| rows(&compare(before, after))[0].0;
+    assert_eq!(change(&cards(400, 0.02), &cards(20, 0.02)), What::Better);
+    assert_eq!(change(&cards(20, 0.02), &cards(400, 0.02)), What::Worse);
+    assert_eq!(change(&cards(400, 0.02), &cards(380, 0.02)), What::Same, "5% less");
+    assert_eq!(change(&cards(20, 0.02), &cards(24, 0.02)), What::Same, "only 4 more");
+    assert_eq!(
+        change(&cards(60, 0.5), &cards(30, 3.0)),
+        What::Worse,
+        "time that clearly moved wins"
+    );
+}
+
+#[test]
+fn says_which_template_renders_another_one_so_often() {
+    let analysis = cards(40, 1.0);
+    let icons = &analysis.findings[0];
+    let Evidence::Template(template) = &icons.evidence else {
+        panic!("{icons:?}")
+    };
+    let caller = template.mostly_by.as_ref().unwrap();
+    assert_eq!(
+        (caller.template.as_str(), caller.count, icons.count),
+        ("list.twig", 40, 43)
+    );
+    assert!(
+        icons.why.ends_with("40 of them are rendered by list.twig."),
+        "{}",
+        icons.why
+    );
+    assert!(
+        icons.prompt.contains("\nRendered by, 40×: list.twig\n"),
+        "{}",
+        icons.prompt
+    );
+}
+
+#[test]
+fn the_times_of_two_sets_say_whether_it_became_faster() {
+    let (before, after) = (page(None, 100.0), page(None, 91.0));
+    let one = || compare(&before, &after);
+    assert_eq!(one().headline, "About as fast");
+    let said = |before: &[f64], after: &[f64]| {
+        let result = one().of_sets(before, after);
+        (result.headline, result.note)
+    };
+    assert_eq!(said(&[90.0], &[81.0]), (one().headline, one().note));
+    let (headline, note) = said(&[87.0, 90.0, 98.0], &[80.0, 81.0, 84.0]);
+    assert_eq!(headline, "9.0 ms faster");
+    assert!(note.contains("don’t overlap"), "{note}");
+    assert_eq!(said(&[80.0, 81.0, 84.0], &[87.0, 90.0, 98.0]).0, "9.0 ms slower");
+    let (headline, note) = said(&[87.0, 90.0, 98.0], &[70.0, 71.0, 87.0]);
+    assert_eq!(headline, "No clear difference in time");
+    assert!(note.contains(" overlap,"), "{note}");
+    assert!(said(&[1.0, 2.0, 3.0], &[2.0]).1.contains("at least 3 loads"));
+    // A difference within the noise isn't spoken of when the sets can be told apart.
+    let (small, smaller) = (page(None, 20.0), page(None, 1.0));
+    let result = compare(&small, &smaller);
+    assert!(result.summary.contains("within the noise"), "{}", result.summary);
+    let result = result.of_sets(&[60.0, 61.0, 62.0], &[40.0, 41.0, 42.0]);
+    assert_eq!(result.summary, "The same findings as before.");
+}
+
+#[test]
+fn shows_which_queries_took_the_place_of_a_loop() {
+    let together = "select * from `images` where `id` in (?, ?)";
+    let fixed = request(|r| {
+        r.query(together, 5.0);
+        r.query("select * from `orders`", 60.0);
+        r.query("SHOW FULL COLUMNS FROM `images`", 1.0);
+    });
+    let changes = changed_queries(&page(Some(5.0), 60.0), &fixed.analyze());
+    let changes: Vec<(&str, usize, usize)> = changes
+        .iter()
+        .map(|change| (change.sql.as_str(), change.before, change.after))
+        .collect();
+    assert_eq!(changes, [(IMAGE, 12, 0), (together, 0, 1)]);
 }
 
 #[test]

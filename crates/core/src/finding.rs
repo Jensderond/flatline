@@ -163,6 +163,16 @@ pub struct TemplateEvidence {
     pub self_ms: f64,
     pub rendered_by: Vec<String>,
     pub renders: Vec<String>,
+    /// The template that renders it most.
+    #[serde(default)]
+    pub mostly_by: Option<Caller>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Caller {
+    pub template: String,
+    /// How many of the renders it does. At least: with very many, not every render has its place recorded.
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -6,6 +6,7 @@ use crate::analysis::{Analysis, Layer, Request};
 use crate::finding::{Evidence, Finding, Kind};
 use crate::limits;
 use crate::matching::{self, Match};
+use crate::sql::{self, Verb};
 use crate::texts::{one_line, time};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -408,15 +409,108 @@ fn what(kind: Kind, was: (bool, Option<Amount>), now: (bool, Option<Amount>)) ->
     if was.0 && is_solved(now.1, was.1) {
         return What::New;
     }
-    let ms = |amount: Option<Amount>| amount.map_or(0.0, |amount| amount.ms);
-    let (was, difference) = (ms(was.1), ms(now.1) - ms(was.1));
-    if difference.abs() < limits::CHANGED_MS || difference.abs() < was * limits::CHANGED_SHARE {
-        What::Same
-    } else if difference < 0.0 {
-        What::Better
-    } else {
-        What::Worse
+    let moved = |of: fn(Amount) -> f64, least: f64| {
+        let (was, now) = (was.1.map_or(0.0, of), now.1.map_or(0.0, of));
+        let difference = now - was;
+        (difference.abs() >= least && difference.abs() >= was * limits::CHANGED_SHARE).then_some(difference)
+    };
+    let is_about_count = matches!(
+        kind,
+        Kind::NPlusOne
+            | Kind::RepeatedQuery
+            | Kind::DuplicateQuery
+            | Kind::TemplateRenderedOften
+            | Kind::ManyFileLookups
+    );
+    // Fewer that take as long together solve nothing.
+    let in_count = || {
+        let count = moved(|amount| amount.count, limits::CHANGED_COUNT)?;
+        let time = moved(|amount| amount.ms, 0.0)?;
+        (is_about_count && count * time > 0.0).then_some(time)
+    };
+    match moved(|amount| amount.ms, limits::CHANGED_MS).or_else(in_count) {
+        None => What::Same,
+        Some(difference) if difference < 0.0 => What::Better,
+        Some(_) => What::Worse,
     }
+}
+
+impl Comparison {
+    /// The same, when the two are the loads in the middle of two sets. `before` and `after`: how long each load took, from
+    /// quick to slow. Whether the times of the sets overlap says more than how far the two are apart.
+    #[must_use]
+    pub fn of_sets(mut self, before: &[f64], after: &[f64]) -> Self {
+        const ENOUGH: usize = 3;
+        let (loads_before, loads_after) = (before.len(), after.len());
+        if self.other_outcome || (loads_before, loads_after) == (1, 1) {
+            return self;
+        }
+        if loads_before.min(loads_after) < ENOUGH {
+            "Give at least 3 loads of each side to tell a real difference in time from noise."
+                .clone_into(&mut self.note);
+            return self;
+        }
+        if let Some(noise) = self.summary.find(" A difference of ") {
+            self.summary.truncate(noise);
+        }
+        let overlap = before[0] <= after[loads_after - 1] && after[0] <= before[loads_before - 1];
+        let (was, now) = (before[(loads_before - 1) / 2], after[(loads_after - 1) / 2]);
+        self.headline = if overlap {
+            "No clear difference in time".to_owned()
+        } else {
+            let word = if now < was { "faster" } else { "slower" };
+            format!("{} {word}", difference(was, now))
+        };
+        self.note = if overlap {
+            "The times of both sides overlap, so a difference in time can be noise. The figures are of the loads in the middle."
+        } else {
+            "The times of both sides don’t overlap, so the difference in time is probably real. The figures are of the loads in the middle."
+        }
+        .to_owned();
+        self
+    }
+}
+
+/// A query that didn't run as often in both requests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueryChange {
+    pub sql: String,
+    pub before: usize,
+    pub after: usize,
+}
+
+/// All queries that ran more or less often, also those that are no finding: what took the place of a loop is there. The
+/// largest difference first. Without questions about the structure of tables.
+pub fn changed_queries(before: &Analysis, after: &Analysis) -> Vec<QueryChange> {
+    let mut changes: Vec<(u64, QueryChange)> = Vec::new();
+    for (is_after, tree) in [(false, &before.tree), (true, &after.tree)] {
+        for span in &tree.spans {
+            let work = &tree.works[span.work as usize];
+            if work.layer != Layer::Database || work.schema || sql::verb(&work.detail) == Verb::Other {
+                continue;
+            }
+            let at = changes.iter().position(|(id, _)| *id == work.id).unwrap_or_else(|| {
+                let change = QueryChange {
+                    sql: work.detail.clone(),
+                    before: 0,
+                    after: 0,
+                };
+                changes.push((work.id, change));
+                changes.len() - 1
+            });
+            let change = &mut changes[at].1;
+            let count = if is_after {
+                &mut change.after
+            } else {
+                &mut change.before
+            };
+            *count += span.calls as usize;
+        }
+    }
+    let mut changes: Vec<QueryChange> = changes.into_iter().map(|(_, change)| change).collect();
+    changes.retain(|change| change.before != change.after);
+    changes.sort_by_key(|change| std::cmp::Reverse(change.before.abs_diff(change.after)));
+    changes
 }
 
 /// PHP outside queries, templates, files and calls.

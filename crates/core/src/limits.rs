@@ -57,6 +57,8 @@ pub const STILL_THERE: f64 = 0.5;
 /// Otherwise it changed when its cost moved by at least this share and this much time.
 pub const CHANGED_SHARE: f64 = 0.25;
 pub const CHANGED_MS: f64 = 20.0;
+/// Less time will do when its count moved along with its time, by at least that share and this much: counts have no noise.
+pub const CHANGED_COUNT: f64 = 5.0;
 /// Findings with other SQL or another name can only be the same problem when neither takes more than this many times as
 /// long as the other.
 pub const COMPARABLE: f64 = 2.0;

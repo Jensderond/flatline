@@ -88,6 +88,9 @@ pub struct Totals {
     /// All work of the database, connecting and fetching included.
     pub database_ms: f64,
     pub queries: usize,
+    /// How many of those ask for the structure of tables, which mostly only happens in development.
+    #[serde(default)]
+    pub schema_queries: usize,
     pub spans: usize,
     /// `None` when not measured, which is not the same as 0.
     pub templates: Option<TemplateTotals>,
@@ -242,6 +245,7 @@ impl Analysis {
                 without_http_ms: duration_ms,
                 database_ms: 0.0,
                 queries: 0,
+                schema_queries: 0,
                 spans: outline.spans,
                 templates: None,
                 files: None,
@@ -416,6 +420,11 @@ fn totals(model: &Model) -> Totals {
         without_http_ms: ms(model.duration().saturating_sub(http)),
         database_ms: ms(covered(model.database().map(|(_, interval)| interval).collect())),
         queries: model.queries.len(),
+        schema_queries: model
+            .queries
+            .iter()
+            .filter(|query| model.statements[query.statement].schema)
+            .count(),
         spans: model.trace.span_count(),
         templates: model.templates.as_ref().map(|rows| match root {
             Some(root) => TemplateTotals {

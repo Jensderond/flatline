@@ -2,7 +2,10 @@
 //! names and relations aren't in there, so they aren't in the advice either.
 
 use crate::analysis::{Analysis, Check, Layer, Request, SpanCount, Totals};
-use crate::finding::{ErrorEvidence, Evidence, FileEvidence, Finding, Group, Kind, Place, Queries, StatementRuns};
+use crate::finding::{
+    Caller, ErrorEvidence, Evidence, FileEvidence, Finding, Group, Kind, Place, Queries, StatementRuns,
+    TemplateEvidence,
+};
 use crate::findings::unmeasured;
 use crate::intervals::ms;
 use crate::limits;
@@ -252,10 +255,18 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
                 own
             }
         }
-        Evidence::Template(_) => {
+        Evidence::Template(template) => {
             let each = time(finding.cost_ms / finding.count.max(1) as f64);
+            let caller = match main_caller(finding, template) {
+                Some(caller) if names.tables => format!(
+                    " {} of them are rendered by {}.",
+                    count(caller.count),
+                    one_line(&caller.template)
+                ),
+                _ => String::new(),
+            };
             format!(
-                "A render takes {each} on average, and {} of them add up to {cost}.",
+                "A render takes {each} on average, and {} of them add up to {cost}.{caller}",
                 count(finding.count)
             )
         }
@@ -569,6 +580,13 @@ fn is_mostly_framework(files: &FileEvidence) -> bool {
     };
     let all = count(false);
     all > 0 && count(true) * 2 > all
+}
+
+/// Of a template that renders often, the one that renders it at least half of the time. Its loop is the cause then.
+fn main_caller<'a>(finding: &Finding, template: &'a TemplateEvidence) -> Option<&'a Caller> {
+    let caller = template.mostly_by.as_ref()?;
+    (finding.kind == Kind::TemplateRenderedOften && caller.count > 1 && caller.count * 2 >= finding.count)
+        .then_some(caller)
 }
 
 /// Craft makes an image in another size when it is asked for, and the trace doesn't say why it couldn't.
@@ -965,9 +983,9 @@ fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> Strin
     if request.method == "GET" && !finding.dev {
         lines.push(
             if page_is_whole {
-                "To check your work, load the page in the block again, with its address quoted for the shell, and run flatline compare with the name of the DDEV project and the trace ID in the block."
+                "To check your work, first load the page in the block 6 times, with its address quoted for the shell. Do the same after the change, and compare both sets with flatline compare: flatline skill shows how. One load on each side says little about time."
             } else {
-                "To check your work, the page has to be loaded again. Its address in the block doesn’t work as it is, because a value in it was left out: ask for one that does. Then run flatline compare with the name of the DDEV project and the trace ID in the block."
+                "To check your work, load the page 6 times before the change and 6 times after it, and compare both sets with flatline compare: flatline skill shows how. The address in the block doesn’t work as it is, because a value in it was left out: ask for one that does."
             }
             .to_owned(),
         );
@@ -1026,10 +1044,18 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
                 lines.push(format!("And {} more queries", queries.statements.len() - STATEMENTS));
             }
         }
-        Evidence::Template(template) if !template.path.is_empty() => {
-            lines.push(format!("File: {}", one_line(&template.path)));
+        Evidence::Template(template) => {
+            if !template.path.is_empty() {
+                lines.push(format!("File: {}", one_line(&template.path)));
+            }
+            if let Some(caller) = main_caller(finding, template) {
+                lines.push(format!(
+                    "Rendered by, {}×: {}",
+                    count(caller.count),
+                    one_line(&caller.template)
+                ));
+            }
         }
-        Evidence::Template(_) => {}
         Evidence::Gap { before, after } => lines.push(format!("Between: {before}, and {after}")),
         Evidence::Files(files) => {
             let paths = files.top_paths.iter().take(PATHS);

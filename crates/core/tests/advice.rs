@@ -234,7 +234,7 @@ Trace: 5f
 ```
 
 Find the code that causes this and fix it. The page must look the same afterwards.
-To check your work, load the page in the block again, with its address quoted for the shell, and run flatline compare with the name of the DDEV project and the trace ID in the block."
+To check your work, first load the page in the block 6 times, with its address quoted for the shell. Do the same after the change, and compare both sets with flatline compare: flatline skill shows how. One load on each side says little about time."
     );
     assert!(
         finding.fixes[0].starts_with("If images is a relation"),
