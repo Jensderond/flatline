@@ -115,4 +115,30 @@ What turned out different from, or more precise than, what the spec assumed.
   that answer 500, and 404s for videos and other files, about 40 to 50 ms each. The trace has no exception; Craft's
   log says `FsObjectNotFoundException` with the name of the file.
 - Craft can start `queue/run` over the web. One run made a trace of 650,000 spans. While it was there, Flatline used 1.5 GB of memory
-  and Jaeger 2 to 3.6 GB. Not solved yet.
+  and Jaeger 2 to 3.6 GB. Solved, see below.
+
+## A trace of 650,000 spans (2026-12-28)
+
+Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small page every 5 s, a Jaeger of its own and
+`flatline web`. Nothing else asked that Jaeger anything.
+
+| | No Flatline | Before | After |
+|---|---|---|---|
+| Jaeger's CPU while it grows | 11% | 139% | 25% |
+| Jaeger's CPU in the 20 s after it | 0% | 153% | 29%, of which most is counting the spans once |
+| Jaeger's CPU when it is there already | – | 133% | 13% |
+| Jaeger's memory, at most | 560 MB | 3.2 GB | 1.2 GB for a few seconds, otherwise 670 MB |
+| Flatline's memory, at most | – | 3.8 GB | 57 MB |
+| A new page appears after | – | 1.3 to 11.4 s, the last not before the end | 0.4 to 1.2 s |
+
+- **It was Flatline.** Jaeger's memory store copies a whole trace for every question that matches it, also for a
+  summary: 1.5 to 3.5 s for this one, asked every second. The last hour's long requests were asked for in the same way,
+  so it went on after the run had ended.
+- A trace matches when any one of its spans does. So one that grows matches every recent period.
+- **`/api/v3/spans` copies only the spans that match.** Asking it for spans of the kind `server` gives every request with
+  its address, status and time in 0.1 s, whatever the size of the store. It gives no number of spans.
+- Jaeger 2.23 refuses a period that starts and ends at the same moment. Ask for one nanosecond more.
+- 50,000 spans take Flatline 0.1 s to read and analyse and about 2.4 MB to keep, so the limit is there for Jaeger.
+- Looking through 650,000 spans still costs Jaeger 10 to 20% of a core until 100 newer traces have pushed them out.
+  Only not recording the queue prevents that. That is up to the add-on: OpenTelemetry's PHP SDK has
+  `OTEL_PHP_EXCLUDED_URLS` for it, not tried yet with the distro that the add-on uses.

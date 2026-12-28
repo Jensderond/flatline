@@ -213,7 +213,7 @@ fn for_request(state: &State) -> Vec<Item> {
     let mut items = vec![
         item(pin, &icons::PIN, compare::pin)
             .key("P")
-            .off(now.request.partial && !is_pinned),
+            .off(!compare::is_whole(now) && !is_pinned),
     ];
     if !is_pinned && pinned.is_some_and(|pinned| same_page(&now.request, &pinned.request)) {
         let compare = item("Compare with the pinned one", &icons::TRACE, |state, _| {

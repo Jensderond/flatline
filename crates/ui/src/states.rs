@@ -252,7 +252,7 @@ fn can_measure_more(state: &State, analysis: &Analysis) -> bool {
 /// While a request comes in this isn't known yet.
 fn not_measured(analysis: &Analysis) -> bool {
     let totals = &analysis.totals;
-    !analysis.request.partial && (totals.templates.is_none() || totals.files.is_none())
+    !analysis.request.partial && analysis.too_large.is_none() && (totals.templates.is_none() || totals.files.is_none())
 }
 
 /// Beside the tabs.
@@ -267,6 +267,24 @@ pub(crate) fn measuring(state: &State, analysis: &Analysis) -> Option<[El; 2]> {
     let label = "Copy the command to measure them";
     let copy = copy_button("copy-insights", label, texts::INSIGHTS_ON, texts::INSIGHTS_ON);
     Some([say("Templates and files aren’t measured."), copy.help_keys(["M"])])
+}
+
+// ---------------------------------------------------------------- too large
+
+/// Under every tab, because there is nothing for any of them.
+pub(crate) fn too_large(analysis: &Analysis) -> El {
+    let say = |words: String| text(words).font(BODY).color(color(SOFT)).wrap().max_w(720.0);
+    col()
+        .key("too-large")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .px(20.0)
+        .pt(18.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default())
+        .child(text(texts::TOO_LARGE).role("heading").font(HEADING).color(color(INK)))
+        .children(texts::too_large(analysis).map(say))
 }
 
 // ---------------------------------------------------------------- nothing wrong

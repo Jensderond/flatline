@@ -29,6 +29,33 @@ pub struct Analysis {
     /// What was checked, for a request without findings.
     pub checks: Vec<Check>,
     pub tree: Tree,
+    /// Set when the trace has too many spans to read. Then there are only the request, its duration and
+    /// `totals.spans`, of which this says what it is worth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub too_large: Option<SpanCount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpanCount {
+    Exact,
+    /// It was still growing when it was counted.
+    AtLeast,
+    /// Jaeger needs too long to count them.
+    Unknown,
+}
+
+/// What is known of a trace that is too large to read.
+#[derive(Debug, Clone)]
+pub struct Outline {
+    pub trace_id: String,
+    /// Nanoseconds since 1970, like `end`.
+    pub start: u64,
+    pub end: u64,
+    pub spans: usize,
+    pub count: SpanCount,
+    /// Only the request's own span. `None` while the request runs.
+    pub request: Option<Trace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +187,65 @@ impl Analysis {
             near,
             groups,
             tree,
+            too_large: None,
+        }
+    }
+
+    /// Of a trace that is too large to read: which request it is, and how long it took.
+    pub fn too_large(outline: &Outline) -> Self {
+        let request = outline.request.as_ref().map(Trace::request);
+        let mut request = request.unwrap_or_else(|| Request {
+            trace_id: outline.trace_id.clone(),
+            method: String::new(),
+            path: String::new(),
+            query: None,
+            status: None,
+            started_at_ms: outline.start / 1_000_000,
+            page_load: false,
+            partial: true,
+        });
+        request.trace_id.clone_from(&outline.trace_id);
+        let (start, end) = match &outline.request {
+            Some(trace) => trace
+                .root
+                .map_or((outline.start, outline.end), |root| trace.spans[root].interval()),
+            None => (outline.start, outline.end),
+        };
+        let duration_ms = ms(end.saturating_sub(start).max(1));
+        let layers = [Layer::Database, Layer::Templates, Layer::Files, Layer::Http, Layer::Php];
+        Self {
+            request,
+            totals: Totals {
+                duration_ms,
+                without_http_ms: duration_ms,
+                database_ms: 0.0,
+                queries: 0,
+                spans: outline.spans,
+                templates: None,
+                files: None,
+            },
+            layers: layers.map(|layer| LayerTime { layer, time: None }).to_vec(),
+            heartbeat: Heartbeat {
+                starts: vec![0; limits::HEARTBEAT_POINTS],
+                dev_starts: vec![0; limits::HEARTBEAT_POINTS],
+                waits: Vec::new(),
+                gaps: vec![Range {
+                    start_ms: 0.0,
+                    end_ms: duration_ms,
+                }],
+            },
+            findings: Vec::new(),
+            near: Vec::new(),
+            groups: Vec::new(),
+            checks: Vec::new(),
+            tree: Tree {
+                spans: Vec::new(),
+                works: Vec::new(),
+                request: None,
+                duration_ms,
+                templates_without_span: 0,
+            },
+            too_large: Some(outline.count),
         }
     }
 

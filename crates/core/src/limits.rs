@@ -1,6 +1,8 @@
 //! Every threshold of the analysis. Change them here and nowhere else. Only what makes repeats a loop is in `loops.rs`
 //! and `intervals::bursts`, because that has to be the same as in the add-on's `analyze.php`.
 
+use std::time::Duration;
+
 /// The same statement this often in a row is an N+1, spread out it is a repeated query.
 pub const REPEATED_QUERY: usize = 10;
 /// Exactly the same SQL text, without placeholders.
@@ -36,6 +38,11 @@ pub const LOOKUPS_IN_GAP: f64 = 0.05;
 /// As many traces as the add-on lets Jaeger keep, and as many as Flatline reads of them when it starts.
 pub const KEPT: usize = 100;
 pub const AT_START: usize = 20;
+/// A trace with more spans than this isn't read. Jaeger copies the whole trace for every question about it, and one of
+/// 650,000 spans, which a queue that runs over the web can make, keeps it busy for seconds.
+pub const LARGEST: usize = 50_000;
+/// How long one that is still growing isn't counted again.
+pub const COUNTED: Duration = Duration::from_secs(300);
 
 /// PHP waits for one query or HTTP call of at least this long.
 pub const WAITING_MS: f64 = 50.0;

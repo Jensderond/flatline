@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use flatline_core::texts::{count, counted, percent, time};
+use flatline_core::texts::{self, count, counted, percent, time};
 use flatline_core::{Analysis, Evidence, Finding, ListItem, Project, Row, Tree, shorten};
 
 /// A closed pipe, as in `flatline inspect … | head`, is no error.
@@ -32,6 +32,16 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
     )?;
     if let Some(url) = project.trace_url(&request.trace_id) {
         writeln!(out, "{url}")?;
+    }
+    if analysis.too_large.is_some() {
+        writeln!(
+            out,
+            "\n{}  {}\n\n{}",
+            time(totals.duration_ms),
+            texts::spans(analysis),
+            texts::TOO_LARGE
+        )?;
+        return writeln!(out, "{}", texts::too_large(analysis).join("\n"));
     }
     write!(
         out,

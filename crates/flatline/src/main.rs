@@ -10,7 +10,7 @@ mod web;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use flatline_core::{Analysis, Docker, Feed, Jaeger, Problem, Project, Trace, limits, texts};
+use flatline_core::{Analysis, Arrival, Docker, Feed, Jaeger, Problem, Project, Trace, limits, texts};
 
 const USAGE: &str = "\
 Shows what made a page of a local DDEV site slow.
@@ -151,11 +151,12 @@ fn inspect(arguments: &Arguments) -> Result<String, String> {
         (Some(jaeger), None | Some(Problem::TracingOff)) => jaeger,
         (_, problem) => return Err(notice(problem.unwrap_or(Problem::JaegerOff), Some(&project))),
     };
-    let trace = match &arguments.trace_id {
-        Some(id) => wait_for(&jaeger, id)?,
-        None => newest(&jaeger)?.ok_or_else(|| notice(problem.unwrap_or(Problem::NoRequests), Some(&project)))?,
+    let analysis = match &arguments.trace_id {
+        Some(id) => Analysis::new(&wait_for(&jaeger, id)?, &project.site()),
+        None => {
+            newest(&jaeger, &project)?.ok_or_else(|| notice(problem.unwrap_or(Problem::NoRequests), Some(&project)))?
+        }
     };
-    let analysis = Analysis::new(&trace, &project.site());
     if arguments.json {
         let output = serde_json::json!({ "project": project, "analysis": analysis });
         serde_json::to_string_pretty(&output).map_err(|error| error.to_string())
@@ -213,20 +214,24 @@ fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
 }
 
 /// The last page that was loaded, or else the last request.
-fn newest(jaeger: &Jaeger) -> Result<Option<Trace>, String> {
-    let arrivals = Feed::new().poll(jaeger).map_err(|error| error.to_string())?;
-    let traces = arrivals.into_iter().map(|arrival| arrival.trace);
-    let mut traces: Vec<Trace> = traces.filter(|trace| trace.request().is_web()).collect();
-    let page = traces.iter().rposition(|trace| trace.request().page_load);
-    let Some(chosen) = page.or(traces.len().checked_sub(1)) else {
+fn newest(jaeger: &Jaeger, project: &Project) -> Result<Option<Analysis>, String> {
+    let request = |arrival: &Arrival| match arrival {
+        Arrival::Read(trace) => Some(trace.request()),
+        Arrival::TooLarge(outline) => outline.request.as_ref().map(Trace::request),
+    };
+    let mut arrivals = Feed::new().poll(jaeger).map_err(|error| error.to_string())?;
+    arrivals.retain(|arrival| request(arrival).is_none_or(|request| request.is_web()));
+    let is_page = |arrival: &Arrival| request(arrival).is_some_and(|request| request.page_load);
+    let page = arrivals.iter().rposition(is_page);
+    let Some(chosen) = page.or(arrivals.len().checked_sub(1)) else {
         return Ok(None);
     };
-    let trace = traces.swap_remove(chosen);
-    if trace.is_complete() {
-        Ok(Some(trace))
-    } else {
-        wait_for(jaeger, trace.id()).map(Some)
-    }
+    let trace = match arrivals.swap_remove(chosen) {
+        Arrival::TooLarge(outline) => return Ok(Some(Analysis::too_large(&outline))),
+        Arrival::Read(trace) if trace.is_complete() => trace,
+        Arrival::Read(trace) => wait_for(jaeger, trace.id())?,
+    };
+    Ok(Some(Analysis::new(&trace, &project.site())))
 }
 
 fn notice(problem: Problem, project: Option<&Project>) -> String {

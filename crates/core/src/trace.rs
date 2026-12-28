@@ -120,14 +120,28 @@ impl Trace {
     /// Reads the answer of Jaeger's `/api/v3/traces/<id>`. Bytes that aren't UTF-8 become `�`.
     pub fn from_json(json: &[u8]) -> Result<Self, TraceError> {
         let answer: Answer = serde_json::from_str(&String::from_utf8_lossy(json))?;
-        let raw: Vec<RawSpan> = answer
-            .result
-            .resource_spans
-            .into_iter()
-            .flat_map(|resource| resource.scope_spans)
-            .flat_map(|scope| scope.spans)
-            .collect();
-        Self::from_raw(raw)
+        Self::from_raw(answer.result.into_spans().collect())
+    }
+
+    /// Reads the answer of Jaeger's `/api/v3/spans`: spans of several requests. Each becomes a trace of its own.
+    #[cfg(feature = "native")]
+    pub(crate) fn several_from_json(json: &[u8]) -> Result<Vec<Self>, TraceError> {
+        let answer: SpansAnswer = serde_json::from_str(&String::from_utf8_lossy(json))?;
+        let mut traces: Vec<Vec<RawSpan>> = Vec::new();
+        for span in answer.result.spans.into_spans() {
+            match traces.iter_mut().find(|trace| trace[0].trace_id == span.trace_id) {
+                Some(trace) => trace.push(span),
+                None => traces.push(vec![span]),
+            }
+        }
+        traces.into_iter().map(Self::from_raw).collect()
+    }
+
+    /// When its first span started, in nanoseconds since 1970, and when its last one ended.
+    #[cfg(feature = "native")]
+    pub(crate) fn period(&self) -> (u64, u64) {
+        let start = self.spans.first().map_or(0, |span| span.start);
+        (start, self.spans.iter().map(|span| span.end).max().unwrap_or(start))
     }
 
     fn from_raw(mut raw: Vec<RawSpan>) -> Result<Self, TraceError> {
@@ -237,6 +251,30 @@ struct Answer {
 #[serde(default, rename_all = "camelCase")]
 struct TracesData {
     resource_spans: Vec<ResourceSpans>,
+}
+
+impl TracesData {
+    fn into_spans(self) -> impl Iterator<Item = RawSpan> {
+        let scopes = self
+            .resource_spans
+            .into_iter()
+            .flat_map(|resource| resource.scope_spans);
+        scopes.flat_map(|scope| scope.spans)
+    }
+}
+
+#[cfg(feature = "native")]
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SpansAnswer {
+    result: SpansData,
+}
+
+#[cfg(feature = "native")]
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SpansData {
+    spans: TracesData,
 }
 
 #[derive(Deserialize, Default)]

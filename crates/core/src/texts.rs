@@ -1,7 +1,7 @@
 //! Every sentence that Flatline says about a request. Only what follows from the trace: bound values, field
 //! names and relations aren't in there, so they aren't in the advice either.
 
-use crate::analysis::{Check, Layer, Request, Totals};
+use crate::analysis::{Analysis, Check, Layer, Request, SpanCount, Totals};
 use crate::finding::{ErrorEvidence, Evidence, Finding, Group, Kind, Place, Queries, StatementRuns};
 use crate::findings::unmeasured;
 use crate::intervals::ms;
@@ -51,6 +51,35 @@ pub fn count(n: usize) -> String {
 /// `1 query`, `1,498 queries`.
 pub fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", count(n), if n == 1 { one } else { many })
+}
+
+/// Of a request: `1,498 spans`, or as much as is known of one that is too large.
+pub fn spans(analysis: &Analysis) -> String {
+    let spans = counted(analysis.totals.spans, "span", "spans");
+    match analysis.too_large {
+        None | Some(SpanCount::Exact) => spans,
+        Some(SpanCount::AtLeast) => format!("more than {spans}"),
+        Some(SpanCount::Unknown) => "too many spans to count".to_owned(),
+    }
+}
+
+pub const TOO_LARGE: &str = "Too large to analyse";
+
+/// Why there are no findings and no trace, and what to do.
+pub fn too_large(analysis: &Analysis) -> [String; 2] {
+    let has = if analysis.request.partial { "already has" } else { "has" };
+    let why = if analysis.totals.spans > limits::LARGEST || analysis.too_large == Some(SpanCount::Unknown) {
+        format!(
+            "Flatline reads up to {}, because larger traces take Jaeger seconds and gigabytes of memory.",
+            count(limits::LARGEST)
+        )
+    } else {
+        "Together they hold more than Flatline reads.".to_owned()
+    };
+    [
+        format!("This request {has} {}. {why}", spans(analysis)),
+        "Jaeger has the whole trace, but showing it can take long.".to_owned(),
+    ]
 }
 
 pub fn percent(share: f64) -> String {

@@ -19,6 +19,8 @@ mod following;
 mod in_the_way;
 #[path = "window/media.rs"]
 mod media;
+#[path = "window/too_large.rs"]
+mod too_large;
 #[path = "window/trace.rs"]
 mod trace;
 

@@ -8,7 +8,7 @@ use flatline_ui::Snapshot;
 use crate::data;
 use crate::recorder::Recorder;
 
-pub const NAMES: [&str; 28] = [
+pub const NAMES: [&str; 30] = [
     "server-stopped",
     "docker-off",
     "docker-silent",
@@ -37,6 +37,8 @@ pub const NAMES: [&str; 28] = [
     "old-fixed",
     "failed-after-pin",
     "missing-media",
+    "too-large",
+    "too-large-coming-in",
 ];
 
 pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
@@ -73,6 +75,12 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
             for (at, media) in data::missing_media(now_ms - 94_000).into_iter().skip(3).enumerate() {
                 snapshot.requests.insert(9 + at, Arc::new(media));
             }
+            snapshot
+        }
+        "too-large" | "too-large-coming-in" => {
+            let mut snapshot = data::snapshot(now_ms);
+            let queue = data::queue_run(now_ms, name == "too-large");
+            snapshot.requests.insert(0, Arc::new(queue));
             snapshot
         }
         "old-fixed" => Snapshot {

@@ -19,7 +19,7 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let findings = analysis.findings.iter().filter(|finding| !finding.dev).count();
     let choice = |tab: Tab, name, key, help, press: fn(&mut State, &mut Tx)| Choice {
         name,
-        count: (tab == Tab::Findings).then(|| texts::count(findings)),
+        count: (tab == Tab::Findings && analysis.too_large.is_none()).then(|| texts::count(findings)),
         on: state.tab == tab,
         help,
         key,
@@ -80,6 +80,9 @@ pub(crate) fn open(state: &mut State, tab: Tab) {
 
 pub(crate) fn pane(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let pane = row().key("pane").grow(1.0).min_h(0.0);
+    if analysis.too_large.is_some() {
+        return pane.child(states::too_large(analysis));
+    }
     match (state.tab, state.finding()) {
         (Tab::Trace, _) => pane.child(trace::view(state, analysis, layout)),
         (Tab::Compare, _) => pane.child(compare::view(state, analysis, layout)),

@@ -217,7 +217,9 @@ fn filter(state: &State) -> El {
 }
 
 fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
-    let durations = state.snapshot.requests.iter().map(|a| a.totals.duration_ms);
+    // Next to minutes of a queue, every page would have the same bar. So that one is just full.
+    let read = state.snapshot.requests.iter().filter(|a| a.too_large.is_none());
+    let durations = read.map(|a| a.totals.duration_ms);
     let slowest = durations.fold(1.0, f64::max);
     let one = |analysis, inset| request(state, analysis, slowest, layout, width, inset, cx);
     let mut rows: Vec<El> = Vec::new();
@@ -367,7 +369,7 @@ fn is_roomy(layout: &Layout) -> bool {
 /// How long a request took, next to the slowest one.
 fn bar(part: f64, width: f32, inset: f32, ink: u32) -> El {
     el().absolute(10.0 + inset, 45.0)
-        .size(((width - 37.0 - inset) * part as f32).max(2.0), 2.0)
+        .size(((width - 37.0 - inset) * part.min(1.0) as f32).max(2.0), 2.0)
         .radius(1.0)
         .fill(color(ink))
 }
@@ -418,10 +420,12 @@ fn request(
         None => el(),
     };
     let queries = match totals.queries {
+        _ if analysis.too_large.is_some() => texts::spans(analysis),
         1 => "1 query".to_owned(),
         n => format!("{} queries", texts::count(n)),
     };
     let findings = match analysis.findings.iter().filter(|finding| !finding.dev).count() {
+        _ if analysis.too_large.is_some() => "too large".to_owned(),
         _ if names::is_coming_in(analysis, cx.unix_ms()) => "coming in".to_owned(),
         _ if request.partial => "incomplete".to_owned(),
         0 => "no findings".to_owned(),

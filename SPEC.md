@@ -152,6 +152,11 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
   (`/api/v3`, plain HTTP on 127.0.0.1). New requests are found through trace summaries;
   full traces are loaded for the requests
   in the list, to show their findings.
+- **Very large traces:** a trace with more than 50,000 spans, or more than 128 MB, isn't read. A question may not make
+  Jaeger copy more than those 50,000 spans either, because it copies whole traces for a summary too. When it would,
+  Flatline only asks for the requests' own spans, until that period is over. Requests that are still coming in are then
+  not shown until they are complete. A trace that grows is read again when it has doubled, is complete or stops growing,
+  and not at every look.
 - Jaeger keeps traces in memory and loses them on `ddev restart`. Flatline stores
   pinned requests on disk; everything else may disappear.
 - **Web UI:** a small local server gives the browser what the Mac app reads directly
@@ -172,6 +177,7 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
 | No requests yet | a flat line, and "load a page" |
 | Request without findings | a flat line, and what was checked |
 | Trace still coming in | partial figures, marked as such |
+| Trace too large to read | the request with its time and number of spans, that it is too large to analyse, and the link to Jaeger; it can't be pinned |
 | Jaeger stops answering | last data stays, marked as old |
 
 ## Design

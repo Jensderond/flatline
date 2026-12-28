@@ -63,8 +63,13 @@ fn id(analysis: &Analysis) -> &str {
 pub(crate) fn beside(state: &State) -> Option<&Arc<Analysis>> {
     let now = state.analysis()?;
     let pinned = state.snapshot.pinned.as_ref()?;
-    let comparable = same_page(&now.request, &pinned.request) && id(now) != id(pinned) && !now.request.partial;
+    let comparable = same_page(&now.request, &pinned.request) && id(now) != id(pinned) && is_whole(now);
     (state.tab == Tab::Compare && comparable).then_some(pinned)
+}
+
+/// Whether it can be pinned or compared: all of it is here.
+pub(crate) fn is_whole(analysis: &Analysis) -> bool {
+    !analysis.request.partial && analysis.too_large.is_none()
 }
 
 /// Whether someone reads a comparison, or waits for one: then other pages don't come in between.
@@ -76,7 +81,7 @@ pub(crate) fn is_read(state: &State) -> bool {
 /// The newest request of the pinned page, apart from the pinned one itself.
 fn newest(state: &State) -> Option<&Arc<Analysis>> {
     let pinned = state.snapshot.pinned.as_ref()?;
-    let mut requests = state.snapshot.requests.iter();
+    let mut requests = state.snapshot.requests.iter().filter(|other| other.too_large.is_none());
     requests.find(|other| id(other) != id(pinned) && same_page(&other.request, &pinned.request))
 }
 
@@ -119,7 +124,7 @@ pub(crate) fn pin(state: &mut State, tx: &mut Tx) {
     if pinned.is_some_and(|pinned| id(pinned) == id(now)) {
         return unpin(state, tx);
     }
-    if now.request.partial {
+    if !is_whole(now) {
         state.toast = Some(Toast::new(not_whole(now, tx.unix_ms()), false, tx));
         return;
     }
@@ -168,7 +173,9 @@ pub(crate) fn answered(state: &mut State, tx: &mut Tx) {
 
 /// Why a request can't be pinned.
 fn not_whole(now: &Analysis, now_ms: i64) -> &'static str {
-    if names::is_coming_in(now, now_ms) {
+    if now.too_large.is_some() {
+        "This request is too large to pin"
+    } else if names::is_coming_in(now, now_ms) {
         "Wait until the whole request is in"
     } else {
         "The end of this request never came in, so it can’t be pinned"
@@ -189,7 +196,7 @@ pub(crate) fn pin_button(state: &State, layout: &Layout) -> El {
             (layout.pick("Pin instead", "Pin this instead"), help, Look::Normal)
         }
     };
-    if now.request.partial {
+    if !is_whole(now) {
         return disabled(
             "pin",
             Some(&icons::PIN),

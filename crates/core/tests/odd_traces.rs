@@ -3,7 +3,7 @@
 mod common;
 
 use common::{answer, close, request, site};
-use flatline_core::{Analysis, Framework, Kind, Trace, TraceError, compare};
+use flatline_core::{Analysis, Framework, Kind, Outline, SpanCount, Trace, TraceError, compare, texts};
 use serde_json::{Value, json};
 
 fn analyze(spans: &[Value]) -> Analysis {
@@ -358,4 +358,38 @@ fn renders_that_share_a_span_do_not_get_the_templates_of_a_called_site() {
     let analysis = analyze(&r.spans());
     let shared = analysis.tree.spans.iter().find_map(|span| span.shared_ms);
     assert!(close(shared.unwrap(), 108.0), "{shared:?}");
+}
+
+#[test]
+fn a_trace_that_is_too_large_says_what_is_known_of_it() {
+    let trace = common::request(|r| r.php(1500.0)).trace();
+    let outline = |spans, count, request| Outline {
+        trace_id: "5f".into(),
+        start: common::START,
+        end: common::START + 1_500_000_000,
+        spans,
+        count,
+        request,
+    };
+    let done = Analysis::too_large(&outline(650_001, SpanCount::Exact, Some(trace)));
+    assert_eq!((done.request.path.as_str(), done.request.status), ("/yarn", Some(200)));
+    assert!(done.findings.is_empty() && !done.request.partial);
+    assert_eq!(done.totals.duration_ms, 1500.0);
+    let [why, _] = texts::too_large(&done);
+    assert!(
+        why.starts_with("This request has 650,001 spans. Flatline reads up to 50,000,"),
+        "{why}"
+    );
+
+    let growing = Analysis::too_large(&outline(50_176, SpanCount::AtLeast, None));
+    assert!(growing.request.partial && growing.request.is_web());
+    assert_eq!(texts::spans(&growing), "more than 50,176 spans");
+    let [why, _] = texts::too_large(&Analysis::too_large(&outline(0, SpanCount::Unknown, None)));
+    assert!(why.contains("too many spans to count. Flatline reads up to"), "{why}");
+    // Few spans with very long texts.
+    let [why, _] = texts::too_large(&Analysis::too_large(&outline(9_000, SpanCount::Exact, None)));
+    assert!(
+        why.contains("9,000 spans. Together they hold more than Flatline reads."),
+        "{why}"
+    );
 }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flatline_core::{Analysis, JaegerAddress, Project};
+use flatline_core::{Analysis, JaegerAddress, Outline, Project, SpanCount, Trace};
 use flatline_ui::{Listed, Snapshot};
 
 use crate::recorder::Recorder;
@@ -307,6 +307,30 @@ pub fn missing_media(at: u64) -> Vec<Analysis> {
         one(37, "/uploads/images/model-ship.jpg", None, 404),
         one(38, "/uploads/images/lighthouse.svg", None, 404),
     ]
+}
+
+/// Craft's queue that ran over the web, with a trace that is too large to read. While it runs, its address isn't known.
+#[allow(dead_code, reason = "not every test that has this file uses it")]
+pub fn queue_run(now_ms: u64, done: bool) -> Analysis {
+    let (start, end) = ((now_ms - 190_000) * 1_000_000, (now_ms - 4_000) * 1_000_000);
+    let text = |key: &str, value: &str| serde_json::json!({ "key": key, "value": { "stringValue": value } });
+    let own = serde_json::json!({ "result": { "resourceSpans": [{ "scopeSpans": [{ "spans": [{
+        "traceId": "c4a5", "spanId": "1", "kind": 2, "startTimeUnixNano": start, "endTimeUnixNano": end,
+        "attributes": [
+            text("http.request.method", "POST"),
+            text("url.path", "/actions/queue/run"),
+            text("http.response.status_code", "200"),
+        ],
+    }] }] }] } });
+    let own = Trace::from_json(own.to_string().as_bytes()).expect("a trace");
+    Analysis::too_large(&Outline {
+        trace_id: "c4a5".to_owned(),
+        start,
+        end,
+        spans: if done { 648_213 } else { 50_688 },
+        count: if done { SpanCount::Exact } else { SpanCount::AtLeast },
+        request: done.then_some(own),
+    })
 }
 
 fn about_in(mut r: Recorder) -> Analysis {

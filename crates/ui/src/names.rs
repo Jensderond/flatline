@@ -1,6 +1,6 @@
 //! Shorter names for where there is little room.
 
-use flatline_core::{Analysis, Finding, Kind, Layer, Media, Place, Request, Work};
+use flatline_core::{Analysis, Finding, Kind, Layer, Media, Place, Request, Work, limits};
 use rune::LocalTime;
 
 /// The name of a template or file without its folders, unless the name says too little by itself.
@@ -142,7 +142,9 @@ const BROKE_OFF_MS: i64 = 60_000;
 /// Whether the rest of a partial request can still be expected.
 pub fn is_coming_in(analysis: &Analysis, now_ms: i64) -> bool {
     let last = analysis.request.started_at_ms as i64 + analysis.totals.duration_ms as i64;
-    analysis.request.partial && now_ms - last < BROKE_OFF_MS
+    // Of one that is too large it isn't known sooner that it still grows.
+    let counted = analysis.too_large.map_or(0, |_| limits::COUNTED.as_millis() as i64);
+    analysis.request.partial && now_ms - last < BROKE_OFF_MS + counted
 }
 
 /// `just now`, `10s ago`, and when that will read differently, in milliseconds since 1970. In steps of ten seconds:

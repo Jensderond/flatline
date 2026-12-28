@@ -1,6 +1,6 @@
 //! How long the request took, and which layers that time went to.
 
-use flatline_core::{Analysis, Layer, LayerTime, texts};
+use flatline_core::{Analysis, Layer, LayerTime, SpanCount, texts};
 use rune::{El, col, el, row, text};
 
 use crate::compare;
@@ -79,7 +79,11 @@ fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El
     };
     let totals = &analysis.totals;
     let mut rows = vec![(totals.queries, "query", "queries")];
-    if pinned.is_none() {
+    if analysis.too_large.is_some() {
+        // What it did isn't known, and maybe not even how many spans it has.
+        rows.clear();
+    }
+    if pinned.is_none() && analysis.too_large != Some(SpanCount::Unknown) {
         rows.push((totals.spans, "span", "spans"));
     }
     rows.extend(totals.templates.as_ref().map(|t| (t.renders, "template", "templates")));
@@ -91,13 +95,23 @@ fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El
     );
     let mut said: Vec<String> = rows
         .iter()
-        .map(|(n, one, many)| format!("{} {}", texts::count(*n), if *n == 1 { one } else { many }))
+        .map(|(n, one, many)| texts::counted(*n, one, many))
         .collect();
+    if analysis.too_large.is_some() {
+        said = vec![texts::spans(analysis)];
+    }
     said.extend(pinned.map(|pinned| format!("pinned {}", texts::time(pinned.totals.duration_ms))));
     let number = |words: String, ink: u32| text(words).font(figures(size, line, 700.0)).color(color(ink));
     let word = |words: &'static str| text(words).font(ui(size, line, 400.0)).color(color(SOFT));
     let before = pinned.map(|pinned| number(texts::time(pinned.totals.duration_ms), SECOND));
-    let numbers = rows.iter().map(|(n, ..)| number(texts::count(*n), INK));
+    let more = if analysis.too_large == Some(SpanCount::AtLeast) {
+        "+"
+    } else {
+        ""
+    };
+    let numbers = rows
+        .iter()
+        .map(|(n, ..)| number(format!("{}{more}", texts::count(*n)), INK));
     let numbers: Vec<El> = before.into_iter().chain(numbers).collect();
     let words = rows.iter().map(|(n, one, many)| word(if *n == 1 { one } else { many }));
     let words: Vec<El> = pinned.map(|_| word("pinned")).into_iter().chain(words).collect();
@@ -294,6 +308,7 @@ fn layer(
         let style = ui(11.0, 14.0, 400.0);
         // The totals come with the last span.
         let missing = match (analysis.request.partial, coming_in) {
+            _ if analysis.too_large.is_some() => "read",
             (_, true) => "in yet",
             (true, false) => "received",
             (false, false) => "measured",

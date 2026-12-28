@@ -10,8 +10,8 @@ pub(crate) struct Response {
     pub body: Vec<u8>,
 }
 
-/// More than any trace. Stops an answer that never ends.
-const MAX_BODY: u64 = 512 << 20;
+/// More than any trace that is read. Stops an answer that never ends.
+const MAX_BODY: u64 = 128 << 20;
 const MAX_LINE: u64 = 64 << 10;
 
 pub(crate) trait Socket: Read + Write {
@@ -118,7 +118,7 @@ fn read_response(mut stream: impl BufRead) -> Result<Response> {
     } else if let Some(length) = length {
         read_exactly(&mut stream, length, &mut body)?;
     } else {
-        stream.take(MAX_BODY).read_to_end(&mut body)?;
+        read_to_end(stream, &mut body)?;
     }
     Ok(Response { status, body })
 }
@@ -134,7 +134,7 @@ fn read_line(stream: &mut impl BufRead) -> Result<String> {
 
 fn read_exactly(stream: &mut impl BufRead, length: u64, body: &mut Vec<u8>) -> Result<()> {
     if body.len() as u64 + length > MAX_BODY {
-        return Err(invalid("the answer is too large"));
+        return Err(Error::new(ErrorKind::FileTooLarge, "the answer is too large"));
     }
     let read = stream.take(length).read_to_end(body)?;
     if (read as u64) < length {
@@ -142,6 +142,13 @@ fn read_exactly(stream: &mut impl BufRead, length: u64, body: &mut Vec<u8>) -> R
     } else {
         Ok(())
     }
+}
+
+fn read_to_end(stream: impl BufRead, body: &mut Vec<u8>) -> Result<()> {
+    if stream.take(MAX_BODY + 1).read_to_end(body)? as u64 > MAX_BODY {
+        return Err(Error::new(ErrorKind::FileTooLarge, "the answer is too large"));
+    }
+    Ok(())
 }
 
 fn invalid(message: &str) -> Error {
@@ -187,6 +194,18 @@ mod tests {
         assert!(read("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhello").is_err());
         assert!(read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc").is_err());
         assert!(read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabc").is_err());
+    }
+
+    #[test]
+    fn refuses_an_answer_that_is_too_large_before_reading_it() {
+        let length = MAX_BODY + 1;
+        for head in [
+            format!("Content-Length: {length}\r\n\r\n"),
+            format!("Transfer-Encoding: chunked\r\n\r\n{length:x}\r\n"),
+        ] {
+            let error = read(&format!("HTTP/1.1 200 OK\r\n{head}")).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::FileTooLarge, "{head}");
+        }
     }
 
     #[test]
