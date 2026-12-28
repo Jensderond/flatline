@@ -108,3 +108,11 @@ What turned out different from, or more precise than, what the spec assumed.
 - Reading a project's last 20 requests before looking for new ones made a new page wait up to 5 s. The newest
   comes first now, the rest in short rounds: at most 1.3 s on the Craft test site's homepage.
 - A fatal error in plain PHP that still answers 200 leaves nothing in the trace, so Flatline can't show it.
+
+## Sites without their uploads (2026-12-28)
+
+- On a local Craft site without its uploads, every page is followed by a handful of `assets/generate-transform` requests
+  that answer 500, and 404s for videos and other files, about 40 to 50 ms each. The trace has no exception; Craft's
+  log says `FsObjectNotFoundException` with the name of the file.
+- Craft can start `queue/run` over the web. One run made a trace of 650,000 spans. While it was there, Flatline used 1.5 GB of memory
+  and Jaeger 2 to 3.6 GB. Not solved yet.

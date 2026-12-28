@@ -1,6 +1,6 @@
 //! Shorter names for where there is little room.
 
-use flatline_core::{Analysis, Finding, Kind, Layer, Place, Request, Work};
+use flatline_core::{Analysis, Finding, Kind, Layer, Media, Place, Request, Work};
 use rune::LocalTime;
 
 /// The name of a template or file without its folders, unless the name says too little by itself.
@@ -113,6 +113,15 @@ pub fn page(request: &Request) -> String {
     }
 }
 
+/// What tells an image or file from the others of its page: `model-ship.jpg`, `transformId=104`.
+pub fn media(request: &Request) -> &str {
+    let name = request.path.rsplit('/').next().unwrap_or_default();
+    match (request.media(), &request.query) {
+        (Some(Media::Transform), Some(query)) if !query.is_empty() => query,
+        _ => name,
+    }
+}
+
 /// `14:05`, or `25 Dec, 14:05` when that was another day.
 pub fn moment(at: LocalTime, now: LocalTime) -> String {
     const MONTHS: [&str; 12] = [
@@ -149,6 +158,11 @@ pub fn age(started_ms: u64, now_ms: i64) -> (String, i64) {
         _ => (format!("{}d ago", seconds / 86_400), (seconds / 86_400 + 1) * 86_400),
     };
     (text, started + next * 1000)
+}
+
+/// The same where there is little room: `now`, `10s`.
+pub fn short_age(age: &str) -> String {
+    age.trim_end_matches(" ago").trim_start_matches("just ").to_owned()
 }
 
 #[cfg(test)]

@@ -99,11 +99,9 @@ impl State {
 
     /// The menu key, for the row that the arrow keys are at.
     pub(crate) fn open_menu_below_row(&mut self) {
-        let is_hidden = self.pane == Pane::Requests
-            && !self
-                .listed()
-                .any(|analysis| Some(&analysis.request.trace_id) == self.request.as_ref());
-        // A menu that has no row to stand below would take the keys without being seen.
+        // A menu that has no row to stand below would take the keys without being seen. The row of a closed group isn't
+        // about the request in it.
+        let is_hidden = self.pane == Pane::Requests && self.request_row() != self.request;
         if let Some(row) = self.selected_row().filter(|_| !is_hidden) {
             self.open_row_menu(At::Below(row));
         }

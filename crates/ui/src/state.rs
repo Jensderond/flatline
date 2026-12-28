@@ -10,6 +10,7 @@ use rune::{Key, TextEdit, Tx, Waker};
 use crate::address::{self, Address};
 use crate::compare::{self, Compare};
 use crate::follow::Follow;
+use crate::gather::{Entry, Opened};
 use crate::menu::Menu;
 use crate::snapshot::Snapshot;
 use crate::tabs::Tab;
@@ -69,6 +70,7 @@ pub struct State {
     pub(crate) compare: Compare,
     pub(crate) pane: Pane,
     pub(crate) filter: TextEdit,
+    pub(crate) opened: Opened,
     pub(crate) whole_sql: bool,
     /// The finding shows its prompt instead of the evidence.
     pub(crate) prompt: bool,
@@ -100,6 +102,7 @@ impl State {
             compare: Compare::default(),
             pane: Pane::Main,
             filter: TextEdit::new(""),
+            opened: Opened::new(),
             whole_sql: false,
             prompt: false,
             show_side: true,
@@ -232,6 +235,7 @@ impl State {
         }
         self.compare = Compare::default();
         self.filter = TextEdit::new("");
+        self.opened.clear();
     }
 
     pub(crate) fn toggle_side(&mut self, tx: &mut Tx) {
@@ -300,11 +304,15 @@ impl State {
             }
             Key::Enter => {
                 tx.blur();
-                let first = self.listed().next().map(|first| first.request.trace_id.clone());
-                let listed = self
-                    .listed()
-                    .any(|analysis| Some(&analysis.request.trace_id) == self.request.as_ref());
-                if let Some(first) = first.filter(|_| !listed) {
+                // The first one that can be seen, or the first in a group when there is nothing else.
+                let entries = self.entries();
+                let seen = entries.iter().find_map(|entry| match entry {
+                    Entry::One(one) => Some(*one),
+                    Entry::Media(group) => group.requests.first().copied().filter(|_| group.open),
+                });
+                let first = seen.or_else(|| self.listed().next());
+                let first = first.map(|first| first.request.trace_id.clone());
+                if let Some(first) = first.filter(|_| self.request_row().is_none()) {
                     self.select_request(&first, tx);
                 }
                 self.go_to_main();
@@ -318,7 +326,7 @@ impl State {
     /// The key of the selected row in the list that the arrow keys are for.
     pub(crate) fn selected_row(&self) -> Option<String> {
         match (self.pane, self.tab) {
-            (Pane::Requests, _) => self.request.clone(),
+            (Pane::Requests, _) => self.request_row(),
             (Pane::Main, Tab::Findings) => self.finding.clone(),
             (Pane::Main, Tab::Trace) => trace::selected_row(self),
             (Pane::Main, Tab::Compare) => compare::selected_row(self),
@@ -356,16 +364,7 @@ impl State {
     /// This many rows further.
     pub(crate) fn step(&mut self, by: isize, tx: &mut Tx) {
         match self.pane {
-            Pane::Requests => {
-                let rows: Vec<String> = self
-                    .listed()
-                    .map(|analysis| analysis.request.trace_id.clone())
-                    .collect();
-                if let Some((id, _)) = beside(&rows, self.request.as_ref(), by) {
-                    self.select_request(&id, tx);
-                    tx.scroll_into_view_in("requests", id);
-                }
-            }
+            Pane::Requests => self.step_requests(by, tx),
             Pane::Main if self.tab == Tab::Trace => trace::step(self, by),
             Pane::Main if self.tab == Tab::Compare => compare::step(self, by, tx),
             Pane::Main => {

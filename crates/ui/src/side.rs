@@ -1,9 +1,10 @@
 //! The requests of a project, with the project itself above them.
 
 use flatline_core::{Analysis, Problem, Project, texts};
-use rune::{Cx, El, ScrollSpec, Shape, Tx, col, el, row, spacer, text, text_input};
+use rune::{Color, Cx, El, ScrollSpec, Shape, Tx, col, el, row, spacer, text, text_input};
 
 use crate::controls::{Look, Pressed, button, edge_right, icons, keycap, list, list_row, tile_in};
+use crate::gather::{Entry, Gathered};
 use crate::state::{Pane, State};
 use crate::theme::*;
 use crate::{menu, names};
@@ -218,18 +219,25 @@ fn filter(state: &State) -> El {
 fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
     let durations = state.snapshot.requests.iter().map(|a| a.totals.duration_ms);
     let slowest = durations.fold(1.0, f64::max);
-    let rows: Vec<El> = state
-        .listed()
-        .map(|analysis| request(state, analysis, slowest, layout, width, cx))
-        .collect();
-    let shown = |id: &String| state.listed().any(|analysis| analysis.request.trace_id == *id);
-    let selected = state.request.clone().filter(shown);
+    let one = |analysis, inset| request(state, analysis, slowest, layout, width, inset, cx);
+    let mut rows: Vec<El> = Vec::new();
+    for entry in state.entries() {
+        match entry {
+            Entry::One(analysis) => rows.push(one(analysis, 0.0)),
+            Entry::Media(group) => {
+                rows.push(media(state, &group, slowest, layout, width, cx));
+                if group.open {
+                    rows.extend(group.requests.iter().map(|analysis| one(analysis, INSET)));
+                }
+            }
+        }
+    }
     let height = state.window.heights[0].clone();
     let list = list(
         col().key("requests"),
         Pane::Requests,
         "Requests, newest first",
-        selected,
+        state.request_row(),
     );
     let list = list
         .on_scroll_offset(move |place| height.set(place.viewport[1]))
@@ -247,15 +255,141 @@ fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
     list.children(rows)
 }
 
-fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
+/// How far the requests of an open group stand in: under its name.
+const INSET: f32 = 20.0;
+
+/// The images and files that came after a page.
+fn media(state: &State, group: &Gathered, slowest: f64, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
+    let reds = state.reds();
+    // The request on screen is one of them, and can't be seen.
+    let on = !group.open && state.request.as_ref().is_some_and(|id| group.has(id));
+    let active = on && state.pane == Pane::Requests;
+    let soft = color(if active { SOFT_ON } else { SOFT });
+    let meta = figures(meta_size(layout), 18.0, 400.0);
+    let small = |words: String| text(words).font(meta).color(soft);
+
+    let failed = group.failed();
+    let count: usize = failed.values().sum();
+    let tile = |words: String| tile_in(reds, &words, ui(11.0, 15.0, 700.0), 5.0);
+    // Two of them fit.
+    let tiles = match failed.len() {
+        0 => vec![small("no errors".to_owned())],
+        1 | 2 => failed
+            .iter()
+            .map(|(status, n)| tile(format!("{n}× {status}")))
+            .collect(),
+        _ => vec![tile(format!("{count} failed"))],
+    };
+    let longest = group.requests.iter().map(|one| one.totals.duration_ms);
+    let longest = longest.fold(0.0, f64::max);
+    let newest = group.requests.iter().map(|one| one.request.started_at_ms).max();
+    let (age, next) = names::age(newest.unwrap_or_default(), cx.unix_ms());
+    cx.wake_at_unix(next);
+
+    let name = group.name();
+    let what = if group.open { "Hide" } else { "Show" };
+    let help = match count {
+        0 => format!("{what} the images and files that were asked for after this page"),
+        _ => format!(
+            "{what} the images and files that were asked for after this page. {count} failed: usually the original isn’t on this Mac"
+        ),
+    };
+    let failures = match count {
+        0 => String::new(),
+        _ => format!(", {count} failed"),
+    };
+    let icon = if group.open { &icons::DOWN } else { &icons::RIGHT };
+    let key = group.key.clone();
+    let row_ = col()
+        .key(group.key.clone())
+        .label(format!("{what} {name}, in the background{failures}"))
+        .help(help)
+        .focusable(true)
+        .hover_group()
+        .h(52.0)
+        .px(10.0)
+        .pt(7.0)
+        .radius(7.0)
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            tx.instant();
+            state.toggle_group(&key);
+        })
+        .child(
+            row()
+                .h(18.0)
+                .items_center()
+                .child(
+                    row()
+                        .w(INSET)
+                        .ml(-2.0)
+                        .mr(2.0)
+                        .child(rune::icon(icon, 14.0).color(soft).group_color(color(INK))),
+                )
+                .child(text(name).font(MEDIUM).color(color(INK)).truncate())
+                .child(spacer())
+                .child(small(format!("up to {}", texts::time(longest)))),
+        )
+        .child(
+            row()
+                .h(18.0)
+                .mt(1.0)
+                .pl(INSET)
+                .gap(6.0)
+                .items_center()
+                .child(tag("background", soft))
+                .children(tiles)
+                .child(spacer())
+                .child(small(names::short_age(&age)).a11y_hidden()),
+        )
+        .child(bar(
+            longest / slowest,
+            width,
+            INSET,
+            if on { reds.bar } else { reds.dim },
+        ));
+    list_row(row_, "requests", on, active, SIDE_ROW_HOVER)
+}
+
+/// Not filled: it says what kind of request it is, and not that something is wrong.
+fn tag(words: &'static str, ink: Color) -> El {
+    let words = text(words).font(ui(11.0, 15.0, 500.0)).color(ink);
+    row().px(4.0).radius(4.0).border(1.0, color(EDGE)).child(words)
+}
+
+fn meta_size(layout: &Layout) -> f32 {
+    if is_roomy(layout) { 12.0 } else { 11.5 }
+}
+
+fn is_roomy(layout: &Layout) -> bool {
+    !layout.docked() || layout.size >= Size::Large
+}
+
+/// How long a request took, next to the slowest one.
+fn bar(part: f64, width: f32, inset: f32, ink: u32) -> El {
+    el().absolute(10.0 + inset, 45.0)
+        .size(((width - 37.0 - inset) * part as f32).max(2.0), 2.0)
+        .radius(1.0)
+        .fill(color(ink))
+}
+
+/// `inset`: how far it stands in, as one of a group.
+fn request(
+    state: &State,
+    analysis: &Analysis,
+    slowest: f64,
+    layout: &Layout,
+    width: f32,
+    inset: f32,
+    cx: &Cx<State>,
+) -> El {
     let (request, totals, reds) = (&analysis.request, &analysis.totals, state.reds());
     let on = state
         .analysis()
         .is_some_and(|open| open.request.trace_id == request.trace_id);
     let active = on && state.pane == Pane::Requests;
     let soft = color(if active { SOFT_ON } else { SOFT });
-    let roomy = !layout.docked() || layout.size >= Size::Large;
-    let meta = figures(if roomy { 12.0 } else { 11.5 }, 18.0, 400.0);
+    let roomy = is_roomy(layout) && inset == 0.0;
+    let meta = figures(meta_size(layout), 18.0, 400.0);
     let small = |words: String| text(words).font(meta).color(soft);
 
     let time = texts::time(totals.duration_ms);
@@ -263,10 +397,11 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     let path_style = mono(12.5, 18.0, 400.0);
     let pinned = state.snapshot.pinned.as_ref();
     let pinned = pinned.is_some_and(|pinned| pinned.request.trace_id == request.trace_id);
-    let room =
-        width - if pinned { 77.0 } else { 55.0 } - rune::text::measure(&time, &[], ui(14.0, 18.0, 700.0), None).0;
+    let room = width - inset - if pinned { 77.0 } else { 55.0 } - rune::text::measure(&time, &[], time_style, None).0;
     let page = names::page(request);
-    let path = names::middle(&page, |path| rune::text::measure(path, &[], path_style, None).0 <= room);
+    // In a group they all start the same.
+    let shown = if inset > 0.0 { names::media(request) } else { &page };
+    let path = names::middle(shown, |path| rune::text::measure(path, &[], path_style, None).0 <= room);
     let cut = path != page;
     let path = text(path).font(path_style).color(color(INK));
     let path = if cut { path.help(&page).label(&page) } else { path };
@@ -295,14 +430,13 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
     };
     let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
     cx.wake_at_unix(next);
-    let age = age.trim_end_matches(" ago").trim_start_matches("just ").to_owned();
 
     let (id, with_menu) = (request.trace_id.clone(), request.trace_id.clone());
-    let part = (totals.duration_ms / slowest) as f32;
     let row_ = menu::on_row(col(), move |state, tx| state.select_request(&with_menu, tx))
         .key(id.clone())
         .h(52.0)
-        .px(10.0)
+        .pl(10.0 + inset)
+        .pr(10.0)
         .pt(7.0)
         .radius(7.0)
         .on_press(move |state: &mut State, tx: &mut Tx| {
@@ -337,13 +471,13 @@ fn request(state: &State, analysis: &Analysis, slowest: f64, layout: &Layout, wi
                 .child(small(queries))
                 .child(small(findings))
                 .child(spacer())
-                .child(small(age).a11y_hidden()),
+                .child(small(names::short_age(&age)).a11y_hidden()),
         )
-        .child(
-            el().absolute(10.0, 45.0)
-                .size(((width - 37.0) * part).max(2.0), 2.0)
-                .radius(1.0)
-                .fill(color(if on { reds.bar } else { reds.dim })),
-        );
+        .child(bar(
+            totals.duration_ms / slowest,
+            width,
+            inset,
+            if on { reds.bar } else { reds.dim },
+        ));
     list_row(row_, "requests", on, active, SIDE_ROW_HOVER)
 }

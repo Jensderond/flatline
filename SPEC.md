@@ -58,6 +58,12 @@ window. Page loads and failed requests are followed until you select an older on
 read a trace, a comparison or a finding you picked, only a new load of the same page takes
 over; others show as "1 newer request".
 
+Images and files that a page asks for by itself (Craft's image transforms, `.jpg`, `.mp4`, `.js` and so on) come after
+it, and reach PHP when they are missing. Two or more of them, with no page load in between, are one row with the tag
+"background": how many, how many failed with which status, and the longest time. It opens to show them one by one. They
+never take over the window and aren't announced as newer, also not when they fail. Other background work, such as
+`/api/` or Craft's queue, keeps its own rows.
+
 ### Trace
 
 The nested timeline of the request. Repeated spans are folded into one row

@@ -12,6 +12,7 @@ mod copy;
 mod detail;
 mod findings;
 mod follow;
+mod gather;
 mod keys;
 mod lanes;
 mod menu;

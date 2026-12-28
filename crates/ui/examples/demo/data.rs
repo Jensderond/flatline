@@ -286,6 +286,29 @@ pub fn about(seed: u32, at: u64) -> Analysis {
     about_in(Recorder::new(seed, at))
 }
 
+/// What a page asks for when the site has none of its uploads, newest first.
+#[allow(dead_code, reason = "not every test that has this file uses it")]
+pub fn missing_media(at: u64) -> Vec<Analysis> {
+    let one = |seed: u32, path: &str, query: Option<&str>, status: u16| {
+        let mut r = Recorder::new(seed, at + 600 - u64::from(seed) * 5);
+        boot(&mut r, 1.6);
+        let mut analysis = analyze(r, path, status);
+        analysis.request.query = query.map(str::to_owned);
+        analysis
+    };
+    let transform = "/actions/assets/generate-transform";
+    vec![
+        one(31, transform, Some("transformId=104"), 500),
+        one(32, transform, Some("transformId=99"), 500),
+        one(33, transform, Some("transformId=74"), 500),
+        one(34, transform, Some("transformId=94"), 500),
+        one(35, transform, Some("transformId=109"), 500),
+        one(36, "/uploads/images/harbour-at-dawn.mp4", None, 404),
+        one(37, "/uploads/images/model-ship.jpg", None, 404),
+        one(38, "/uploads/images/lighthouse.svg", None, 404),
+    ]
+}
+
 fn about_in(mut r: Recorder) -> Analysis {
     r.php(28.0);
     r.query(sql::INFO, 0.7);

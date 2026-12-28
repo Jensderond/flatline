@@ -17,6 +17,8 @@ mod controls;
 mod following;
 #[path = "window/in_the_way.rs"]
 mod in_the_way;
+#[path = "window/media.rs"]
+mod media;
 #[path = "window/trace.rs"]
 mod trace;
 

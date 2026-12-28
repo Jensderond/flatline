@@ -35,7 +35,7 @@ fn screen(state: &str, keys: &str, size: (f32, f32)) -> Window {
 
 impl Window {
     /// The key of what has the focus.
-    fn focused(&self) -> String {
+    pub(super) fn focused(&self) -> String {
         let mut elements = self.app.elements().into_iter();
         let focused = elements.find(|element| element.focused);
         focused.and_then(|element| element.key).unwrap_or_default()

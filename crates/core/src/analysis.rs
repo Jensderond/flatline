@@ -238,12 +238,18 @@ impl Request {
     }
 
     /// Whether this new request takes the place of the one on screen: a page load, a request that fails, or
-    /// the same page again. Others are only listed.
+    /// the same page again. Others are only listed, and so are images and files for a page: they come after it, also
+    /// when they fail.
     pub fn takes_over(&self, on_screen: Option<&Request>) -> bool {
-        // A picture that isn't there is no reason to leave a page.
+        let again = on_screen.is_some_and(|other| same_page(self, other));
+        if self.media().is_some() {
+            // The images of a page can differ in their query only.
+            return again && on_screen.is_some_and(|other| self.query == other.query);
+        }
+        // A file that isn't there is no reason to leave a page.
         let missing_file = self.status == Some(404) && is_file(&self.path);
         let failed = self.status.is_some_and(|status| status >= 400) && !missing_file;
-        self.page_load || failed || on_screen.is_some_and(|other| same_page(self, other))
+        self.page_load || failed || again
     }
 }
 
@@ -441,6 +447,16 @@ mod tests {
         assert!(follows("POST", "/other", 422));
         assert!(!follows("GET", "/uploads/a.jpg", 404));
         assert!(!on_screen.takes_over(None));
+
+        // Images of a page that can't be made.
+        assert!(!follows("GET", "/uploads/a.jpg", 500));
+        let transform = |id: u8| Request {
+            query: Some(format!("transformId={id}")),
+            ..request("GET", "/actions/assets/generate-transform", 500)
+        };
+        assert!(!transform(1).takes_over(None) && !transform(1).takes_over(Some(&on_screen)));
+        assert!(!transform(1).takes_over(Some(&transform(2))));
+        assert!(transform(1).takes_over(Some(&transform(1))), "the same one again");
     }
 
     #[test]

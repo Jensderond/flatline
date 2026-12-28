@@ -492,6 +492,17 @@ fn a_failed_query_or_page_is_an_error() {
     assert_eq!(only(&broken).subject, "The page answers with status 500");
     // It must not speak of an exception that isn't there.
     assert!(only(&broken).fixes[0].contains("log of the site"));
+
+    let image = request(|r| {
+        r.php(5.0);
+        (r.path, r.status) = ("/actions/assets/generate-transform".into(), 500);
+    });
+    let image = image.analyze();
+    assert_eq!(
+        only(&image).why,
+        "Craft couldn’t make this image. It answers with status 500."
+    );
+    assert!(only(&image).fixes[0].contains("original image is missing here"));
 }
 
 #[test]

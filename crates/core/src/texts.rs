@@ -7,6 +7,7 @@ use crate::findings::unmeasured;
 use crate::intervals::ms;
 use crate::limits;
 use crate::loops;
+use crate::media::Media;
 use crate::model::Model;
 use crate::project::{Problem, Project};
 use crate::secrets::{has_mask, masked};
@@ -269,6 +270,9 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
             };
             let is_exception = !error.exception.is_empty() || !error.stack.is_empty();
             let status = context.request.status;
+            if let (true, Some(status)) = (is_unmade_image(error, context), status) {
+                return format!("Craft couldn’t make this image. It answers with status {status}.");
+            }
             if is_exception && finding.count == 1 && status.is_some_and(|status| status >= 400) {
                 return format!("The request fails{place}.");
             }
@@ -488,12 +492,22 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
             one("Set a short timeout, and handle the failure so the page still works.")
         }
         (Evidence::Http(_), _) => one("Cache the answer, or fetch it in a queue job. Set a short timeout."),
+        (Evidence::Error(error), _) if is_unmade_image(error, context) => vec![
+            "Copy the uploads of the site to this Mac: usually the original image is missing here. The newest log in storage/logs names the file.".to_owned(),
+            "Or leave it: a page doesn’t wait for its images, so this doesn’t make it slower.".to_owned(),
+        ],
         (Evidence::Error(error), _) => one(error_fix(error)),
         (Evidence::Gap { .. }, _) if context.totals.templates.is_none() => {
             vec![format!("Measure templates first: {INSIGHTS_ON}")]
         }
         (Evidence::Gap { .. }, _) => one("Profile this stretch with Xdebug or XHProf."),
     }
+}
+
+/// Craft makes an image in another size when it is asked for, and the trace doesn't say why it couldn't.
+fn is_unmade_image(error: &ErrorEvidence, context: &Context) -> bool {
+    let is_unexplained = error.sql.is_none() && error.exception.is_empty() && error.stack.is_empty();
+    is_unexplained && context.request.media() == Some(Media::Transform)
 }
 
 fn error_fix(error: &ErrorEvidence) -> &'static str {
