@@ -80,6 +80,29 @@ fn main() {
     measure("pointer over the line", &mut app, |app, i| {
         app.pointer_move(750.0 + (i % 600) as f32, 150.0);
     });
+    app.pointer_move(750.0, 150.0);
+    app.pointer_down(750.0, 150.0);
+    measure("drag over the line", &mut app, |app, i| {
+        app.pointer_move(770.0 + (i % 600) as f32, 150.0);
+    });
+    assert!(app.find("beat-drag").is_some(), "it is a drag");
+    app.pointer_up(1100.0, 150.0);
+    app.frame(1.0 / 60.0);
+    assert!(app.find("part").is_some(), "a part is shown");
+    press(&mut app, Key::Escape);
+    app.frame(1.0 / 60.0);
+    assert!(app.find("part").is_none(), "the whole request is shown");
+    // Every frame shows a part, or the whole request again.
+    measure("let go, and back", &mut app, |app, i| {
+        if i % 2 == 0 {
+            app.pointer_move(750.0, 150.0);
+            app.pointer_down(750.0, 150.0);
+            app.pointer_move(1100.0, 150.0);
+            app.pointer_up(1100.0, 150.0);
+        } else {
+            press(app, Key::Escape);
+        }
+    });
 }
 
 /// 600 frames, each after `act`.

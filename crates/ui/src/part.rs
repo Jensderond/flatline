@@ -9,6 +9,7 @@ use crate::controls::{Look, button, icons};
 use crate::state::State;
 use crate::tabs::Tab;
 use crate::theme::*;
+use crate::trace;
 
 /// Up to this many points it is a click.
 const CLICK: f32 = 4.0;
@@ -24,6 +25,15 @@ pub(crate) struct Part {
     pub drag: Option<[f32; 2]>,
     /// The second click of two.
     is_second: bool,
+    /// What was selected before the first of two clicks.
+    before: Option<Selected>,
+}
+
+/// The finding, whether it was picked, and the row in the trace.
+struct Selected {
+    finding: Option<String>,
+    picked: bool,
+    row: trace::Selected,
 }
 
 impl State {
@@ -68,7 +78,24 @@ impl State {
         }
     }
 
-    /// Whether this click is the second of the two that show the whole request: the first one did what a click does.
+    fn selected(&self) -> Selected {
+        Selected {
+            finding: self.finding.clone(),
+            picked: self.picked,
+            row: self.trace.selected(),
+        }
+    }
+
+    /// As it was before the first of the two clicks, which did what a click does.
+    fn undo_click(&mut self) {
+        if let Some(before) = self.part.before.take() {
+            self.finding = before.finding;
+            self.picked = before.picked;
+            self.trace.select(before.row);
+        }
+    }
+
+    /// Whether this click is the second of the two that show the whole request.
     pub(crate) fn is_second_click(&self) -> bool {
         self.part.is_second
     }
@@ -122,6 +149,9 @@ pub(crate) fn draggable(chart: El, scale: Scale) -> El {
             match drag.phase {
                 Phase::Down => {
                     state.part.is_second = state.part.shown.is_some() && drag.clicks.is_multiple_of(2);
+                    if !state.part.is_second {
+                        state.part.before = state.part.shown.map(|_| state.selected());
+                    }
                 }
                 Phase::Move => {
                     let is_drag = state.part.drag.is_some() || drag.dx.abs() > CLICK;
@@ -141,6 +171,7 @@ pub(crate) fn draggable(chart: El, scale: Scale) -> El {
         })
         .on_double_press(|state: &mut State, tx: &mut Tx| {
             tx.instant();
+            state.undo_click();
             state.show_whole(tx);
         })
 }

@@ -96,6 +96,33 @@ fn a_drag_shows_only_that_part_and_a_double_click_all_of_it() {
 }
 
 #[test]
+fn a_double_click_keeps_what_was_selected() {
+    let mut window = Window::open(LARGE);
+    window.drags(0.42, 0.74);
+    let selected = window.app.state.finding().unwrap().id.clone();
+    // A click there goes to the next one of the findings at that moment.
+    window.clicks(0.6, 1);
+    assert_ne!(window.app.state.finding().unwrap().id, selected);
+    window.app.frame(2.0);
+    let selected = window.app.state.finding().unwrap().id.clone();
+    window.clicks(0.6, 2);
+    assert!(window.is_whole());
+    assert_eq!(window.app.state.finding().unwrap().id, selected);
+
+    window.types("t");
+    window.drags(0.25, 0.8);
+    window.clicks(0.9, 1);
+    assert!(window.row().contains("exhibition-card.twig"), "{}", window.row());
+    window.app.frame(2.0);
+    window.clicks(0.1, 1);
+    assert!(!window.row().contains("exhibition-card.twig"), "{}", window.row());
+    window.app.frame(0.02);
+    window.clicks(0.1, 1);
+    assert!(window.is_whole());
+    assert!(window.row().contains("exhibition-card.twig"), "{}", window.row());
+}
+
+#[test]
 fn a_part_can_be_dragged_backwards_past_the_edge_and_in_a_part() {
     let mut window = Window::open(LARGE);
     let total = window.app.state.analysis().unwrap().totals.duration_ms;

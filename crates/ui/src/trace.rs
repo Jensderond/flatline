@@ -40,6 +40,9 @@ pub(crate) struct Trace {
     made: RefCell<Option<Made>>,
 }
 
+/// The keys of the selected row and of the one that a click selected.
+pub(crate) type Selected = [Option<u64>; 2];
+
 /// The rows, kept until something changes them.
 struct Made {
     analysis: Arc<Analysis>,
@@ -59,6 +62,14 @@ impl Trace {
     /// The rows move away from under the pointer.
     pub fn leave_row(&mut self) {
         self.over = None;
+    }
+
+    pub fn selected(&self) -> Selected {
+        [self.row, self.clicked]
+    }
+
+    pub fn select(&mut self, [row, clicked]: Selected) {
+        (self.row, self.clicked) = (row, clicked);
     }
 }
 
