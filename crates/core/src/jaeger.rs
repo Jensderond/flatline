@@ -4,10 +4,12 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::analysis::{Outline, Request, SpanCount};
 use crate::http::{self, Response};
+use crate::intervals::ms;
 use crate::limits;
 use crate::project::Project;
 use crate::trace::Trace;
@@ -42,6 +44,14 @@ pub struct Summary {
     pub spans: usize,
     /// The request's own span is there, which comes last, and so is the parent of every other.
     pub is_whole: bool,
+}
+
+/// A request that has ended, without what it did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Finished {
+    #[serde(flatten)]
+    pub request: Request,
+    pub duration_ms: f64,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +119,51 @@ impl Jaeger {
             .filter(|request| !request.path.is_empty());
         let newest = started.map(|request| request.started_at_ms).max();
         Ok(newest.filter(|newest| Some(*newest) != known))
+    }
+
+    /// The web requests that Jaeger still has, newest first, as far as they have ended. Quick for traces of any size.
+    pub fn finished(&self) -> Result<Vec<Finished>, JaegerError> {
+        let now = SystemTime::now();
+        let requests = self.requests(now - FAR_BACK, now + AHEAD, limits::KEPT, None)?;
+        let mut finished: Vec<Finished> = requests
+            .iter()
+            .map(|trace| Finished {
+                request: trace.request(),
+                duration_ms: ms(trace.root.map_or(0, |root| {
+                    let (start, end) = trace.spans[root].interval();
+                    end - start
+                })),
+            })
+            .filter(|one| !one.request.path.is_empty())
+            .collect();
+        finished.sort_by_key(|one| std::cmp::Reverse(one.request.started_at_ms));
+        Ok(finished)
+    }
+
+    /// What is known of a request whose trace is too large to read. `None` for one that can be read, or that has not ended.
+    pub fn too_large(&self, trace_id: &str) -> Result<Option<Outline>, JaegerError> {
+        let now = SystemTime::now();
+        let requests = self.requests(now - FAR_BACK, now + AHEAD, limits::KEPT, None)?;
+        let Some(request) = requests.into_iter().find(|request| request.id() == trace_id) else {
+            return Ok(None);
+        };
+        let (start, end) = request.period();
+        let (spans, count, period) = match self.summary(trace_id, start) {
+            Ok(Some(summary)) if summary.spans > limits::LARGEST => {
+                (summary.spans, SpanCount::Exact, (summary.start, summary.end))
+            }
+            Ok(_) => return Ok(None),
+            Err(JaegerError::TooSlow) => (0, SpanCount::Unknown, (start, end)),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Outline {
+            trace_id: trace_id.to_owned(),
+            start: period.0,
+            end: period.1,
+            spans,
+            count,
+            request: Some(request),
+        }))
     }
 
     /// Traces with a span that started in this period, newest first. Jaeger reads every span of each, about 9 ms for a

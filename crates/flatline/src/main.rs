@@ -1,29 +1,46 @@
-//! `flatline` opens the window, `flatline web` shows it in the browser. `flatline inspect <project> [trace-id] [--json]` prints the analysis of one request.
+//! `flatline` opens the window and `flatline web` shows it in the browser. The other commands print an answer: `ask.rs`.
 
+mod ask;
 mod awake;
 mod live;
 mod local;
 mod pins;
 mod print;
+mod skill;
 mod web;
 
 use std::process::ExitCode;
-use std::time::Duration;
-
-use flatline_core::{Analysis, Arrival, Docker, Feed, Jaeger, Problem, Project, Trace, limits, texts};
 
 const USAGE: &str = "\
 Shows what made a page of a local DDEV site slow.
 
 Usage:
-  flatline                                         open the window
-  flatline web [--port <port>] [--no-open]         show the same in your browser
-  flatline inspect <project> [trace-id] [--json]   print the findings of one request
+  flatline                                     open the window
+  flatline web [--port <port>] [--no-open]     show the same in your browser
+  flatline requests <project> [page]           list the last requests, with their trace IDs
+  flatline inspect <project> [request]         print the findings of one request
+  flatline compare <project> <before> [after]  print what got better or worse
+  flatline skill [--install]                   print how a coding agent can use Flatline
   flatline --help | --version
 
-web      Only this Mac can reach it, at http://127.0.0.1:4170 or the port you choose.
-         --no-open starts it without opening the browser.
-inspect  Without a trace ID: the last page that was loaded. --json prints everything Flatline knows.";
+web       Only this Mac can reach it, at http://127.0.0.1:4170 or the port you choose.
+          --no-open starts it without opening the browser.
+requests  With a page only the loads of that page, and the time in the middle.
+          --last 5     at most the last 5
+          --ids        only their trace IDs, as compare takes them. Of a page without a ? only
+                       the loads without one
+          --json       for scripts
+inspect   The request is a trace ID or a page, of which it takes the newest load. Without one: the
+          last page that anyone loaded.
+          --findings   leave out the trace
+          --prompt 1   print only the prompt for finding 1, ready for Claude Code
+          --json       everything Flatline knows. With --findings a much shorter version
+compare   Before and after are trace IDs. Give several loads as id,id,id to compare those in the
+          middle. Before can also be the word pinned. Without after: the newest load of that page.
+          --json       for scripts
+skill     --install puts it in ~/.claude/skills/flatline, where Claude Code finds it.
+
+A page is /path, host/path or a whole address. Quote it for the shell when it has a ? or &.";
 
 const TRY_HELP: &str = "`flatline --help` shows what you can type.";
 
@@ -33,14 +50,11 @@ enum Command {
     Version,
     Window,
     Web(web::Options),
-    Inspect(Arguments),
-}
-
-#[derive(Debug, PartialEq)]
-struct Arguments {
-    project: String,
-    trace_id: Option<String>,
-    json: bool,
+    Requests(ask::Requests),
+    Inspect(ask::Inspect),
+    Compare(ask::Compare),
+    /// Whether to install it.
+    Skill(bool),
 }
 
 fn main() -> ExitCode {
@@ -73,7 +87,14 @@ fn main() -> ExitCode {
             awake::stay_awake();
             web::run(&options)
         }
-        Command::Inspect(arguments) => inspect(&arguments).map(|output| print::to_stdout(&output)),
+        Command::Requests(asked) => ask::requests(&asked).map(|output| print::to_stdout(&output)),
+        Command::Inspect(asked) => ask::inspect(&asked).map(|output| print::to_stdout(&output)),
+        Command::Compare(asked) => ask::compare_two(&asked).map(|output| print::to_stdout(&output)),
+        Command::Skill(false) => {
+            print::to_stdout(skill::TEXT.trim_end());
+            Ok(())
+        }
+        Command::Skill(true) => skill::install().map(|output| print::to_stdout(&output)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -93,30 +114,154 @@ fn read(words: &[String]) -> Result<Command, String> {
         None => Ok(Command::Window),
         Some(("--version" | "-V", [])) => Ok(Command::Version),
         Some(("web", rest)) => read_web_options(rest).map(Command::Web),
-        Some(("inspect", rest)) => read_arguments(rest).map(Command::Inspect),
+        Some(("requests", rest)) => read_requests(rest).map(Command::Requests),
+        Some(("inspect", rest)) => read_inspect(rest).map(Command::Inspect),
+        Some(("compare", rest)) => read_compare(rest).map(Command::Compare),
+        Some(("skill", [])) => Ok(Command::Skill(false)),
+        Some(("skill", [option])) if option == "--install" => Ok(Command::Skill(true)),
+        Some(("skill", [word, ..])) => Err(format!("skill has no “{word}”, only --install.")),
         Some(("--version" | "-V", [word, ..])) => Err(format!("“{word}” can’t go with --version.")),
         Some((word, _)) => Err(format!("there is no “{word}”.")),
     }
 }
 
-fn read_arguments(words: &[String]) -> Result<Arguments, String> {
-    let (options, names): (Vec<&String>, Vec<&String>) = words.iter().partition(|word| word.starts_with('-'));
-    if let Some(option) = options.iter().find(|option| **option != "--json") {
-        return Err(format!("inspect has no option “{option}”, only --json."));
+/// Splits the options from the rest. `known` are those that this command has.
+fn sort<'a>(command: &str, words: &'a [String], known: &[&str]) -> Result<(Vec<&'a str>, Vec<&'a str>), String> {
+    let (options, rest): (Vec<&str>, Vec<&str>) =
+        words.iter().map(String::as_str).partition(|word| word.starts_with('-'));
+    if let Some(option) = options.iter().find(|option| !known.contains(option)) {
+        let known = known.join(" and ");
+        return Err(format!("{command} has no option “{option}”, only {known}."));
     }
-    let (project, trace_id) = match names.as_slice() {
-        [] => return Err("inspect needs the name of a running project, as in `flatline inspect my-site`.".to_owned()),
+    let twice = options
+        .iter()
+        .enumerate()
+        .find(|(at, option)| options[..*at].contains(option));
+    match twice {
+        Some((_, option)) => Err(format!("{option} is there twice.")),
+        None => Ok((options, rest)),
+    }
+}
+
+/// Takes an option with its number, 1 or more, out of the words.
+fn take_number(words: &[String], option: &str, problem: &str) -> Result<(Option<usize>, Vec<String>), String> {
+    let mut words = words.to_vec();
+    let Some(at) = words.iter().position(|word| word == option) else {
+        return Ok((None, words));
+    };
+    let number = words.get(at + 1).and_then(|number| number.parse().ok());
+    let number = number.filter(|number| *number > 0).ok_or(problem)?;
+    words.drain(at..=at + 1);
+    if words.iter().any(|word| word == option) {
+        return Err(format!("{option} is there twice."));
+    }
+    Ok((Some(number), words))
+}
+
+fn is_trace_id(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn needs_project(command: &str) -> String {
+    format!("{command} needs the name of a running project, as in `flatline {command} my-site`.")
+}
+
+fn read_requests(words: &[String]) -> Result<ask::Requests, String> {
+    let (last, words) = take_number(words, "--last", "--last needs a number, as in --last 5.")?;
+    let (options, rest) = sort("requests", &words, &["--json", "--ids", "--last"])?;
+    let (project, page) = match rest[..] {
+        [] => return Err(needs_project("requests")),
         [project] => (project, None),
-        [project, trace_id] => (project, Some((*trace_id).clone())),
+        [project, page] => {
+            let read = ask::Page::read(page);
+            let read = read.ok_or_else(|| format!("“{page}” isn’t a page: that is /path, host/path or an address."))?;
+            (project, Some(read))
+        }
+        [_, _, word, ..] => return Err(format!("requests takes a project and a page, so “{word}” is too much.")),
+    };
+    if options.len() > 1 {
+        return Err("--json can’t go with --ids.".to_owned());
+    }
+    Ok(ask::Requests {
+        project: project.to_owned(),
+        page,
+        last,
+        json: options.contains(&"--json"),
+        ids: options.contains(&"--ids"),
+    })
+}
+
+fn read_inspect(words: &[String]) -> Result<ask::Inspect, String> {
+    let problem = "--prompt needs the number of a finding, as in --prompt 1.";
+    let (prompt, words) = take_number(words, "--prompt", problem)?;
+    let (options, rest) = sort("inspect", &words, &["--json", "--findings", "--prompt"])?;
+    let (project, which) = match rest[..] {
+        [] => return Err(needs_project("inspect")),
+        [project] => (project, ask::Which::LastPage),
+        [project, request] => {
+            let which = match ask::Page::read(request) {
+                Some(page) => ask::Which::Page(page),
+                None if is_trace_id(request) => ask::Which::Trace(request.to_owned()),
+                None => {
+                    return Err(format!(
+                        "“{request}” isn’t a trace ID, and not a page either: that is /path, host/path or an address."
+                    ));
+                }
+            };
+            (project, which)
+        }
         [_, _, word, ..] => {
             return Err(format!(
-                "inspect takes a project and a trace ID, so “{word}” is too much."
+                "inspect takes a project and a trace ID or page, so “{word}” is too much."
             ));
         }
     };
-    Ok(Arguments {
-        project: (*project).clone(),
-        trace_id,
+    if prompt.is_some() && !options.is_empty() {
+        return Err(format!("--prompt can’t go with {}.", options[0]));
+    }
+    Ok(ask::Inspect {
+        project: project.to_owned(),
+        which,
+        json: options.contains(&"--json"),
+        findings: options.contains(&"--findings"),
+        prompt,
+    })
+}
+
+fn read_compare(words: &[String]) -> Result<ask::Compare, String> {
+    let (options, rest) = sort("compare", words, &["--json"])?;
+    let side = |word: &str| {
+        let ids: Vec<String> = word.split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
+        if ids.is_empty() || !ids.iter().all(|id| is_trace_id(id)) {
+            return Err(format!(
+                "“{word}” isn’t a trace ID. `flatline requests {}` lists them.",
+                rest[0]
+            ));
+        }
+        Ok(ask::Side::Traces(ids))
+    };
+    let (before, after) = match rest[..] {
+        [] => return Err(needs_project("compare")),
+        [_] => {
+            return Err("compare needs the trace ID of the request before the change, or the word pinned.".to_owned());
+        }
+        [_, before] => (before, None),
+        [_, before, after] => (before, Some(side(after)?)),
+        [_, _, _, word, ..] => {
+            return Err(format!(
+                "compare takes a project and two requests, so “{word}” is too much. Put several loads of one side together: id,id,id."
+            ));
+        }
+    };
+    let before = if before == "pinned" {
+        ask::Side::Pinned
+    } else {
+        side(before)?
+    };
+    Ok(ask::Compare {
+        project: rest[0].to_owned(),
+        before,
+        after,
         json: !options.is_empty(),
     })
 }
@@ -142,125 +287,26 @@ fn read_web_options(words: &[String]) -> Result<web::Options, String> {
     Ok(options)
 }
 
-fn inspect(arguments: &Arguments) -> Result<String, String> {
-    let project = find_project(&arguments.project)?;
-    let jaeger = Jaeger::of(&project);
-    let problem = project.problem();
-    // With tracing off, earlier traces can still be read.
-    let jaeger = match (jaeger, problem) {
-        (Some(jaeger), None | Some(Problem::TracingOff)) => jaeger,
-        (_, problem) => return Err(notice(problem.unwrap_or(Problem::JaegerOff), Some(&project))),
-    };
-    let analysis = match &arguments.trace_id {
-        Some(id) => Analysis::new(&wait_for(&jaeger, id)?, &project.site()),
-        None => {
-            newest(&jaeger, &project)?.ok_or_else(|| notice(problem.unwrap_or(Problem::NoRequests), Some(&project)))?
-        }
-    };
-    if arguments.json {
-        let output = serde_json::json!({ "project": project, "analysis": analysis });
-        serde_json::to_string_pretty(&output).map_err(|error| error.to_string())
-    } else {
-        Ok(print::report(&project, &analysis))
-    }
-}
-
-fn find_project(name: &str) -> Result<Project, String> {
-    let projects = Docker::new().projects().map_err(|error| match error {
-        flatline_core::DockerError::Off => notice(Problem::DockerOff, None),
-        error => error.to_string(),
-    })?;
-    if projects.is_empty() {
-        return Err(notice(Problem::NoProjects, None));
-    }
-    let names: Vec<String> = projects.iter().map(|project| project.name.clone()).collect();
-    let found = projects
-        .into_iter()
-        .find(|project| project.name.eq_ignore_ascii_case(name));
-    found.ok_or_else(|| format!("{name} isn’t running. Running projects: {}", names.join(", ")))
-}
-
-/// The trace, once it is complete or no longer grows.
-fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
-    const TRIES: usize = 20;
-    const PAUSE: Duration = Duration::from_millis(250);
-    /// This many times the same number of spans: nothing more is coming.
-    const STABLE: usize = 8;
-    let mut last: Option<Trace> = None;
-    let mut stable = 0;
-    for _ in 0..TRIES {
-        let trace = jaeger
-            .trace(id)
-            .map_err(|error| error.to_string())?
-            .map(|json| Trace::from_json(&json));
-        if let Some(Ok(trace)) = trace {
-            let same = last
-                .as_ref()
-                .is_some_and(|last| last.span_count() == trace.span_count());
-            stable = if same { stable + 1 } else { 0 };
-            if same && (trace.is_complete() || stable >= STABLE) {
-                return Ok(trace);
-            }
-            last = Some(trace);
-        }
-        std::thread::sleep(PAUSE);
-    }
-    last.ok_or_else(|| {
-        format!(
-            "trace {id} isn’t in Jaeger. It keeps the last {} traces, and none after a restart.",
-            limits::KEPT
-        )
-    })
-}
-
-/// The last page that was loaded, or else the last request.
-fn newest(jaeger: &Jaeger, project: &Project) -> Result<Option<Analysis>, String> {
-    let request = |arrival: &Arrival| match arrival {
-        Arrival::Read(trace) => Some(trace.request()),
-        Arrival::TooLarge(outline) => outline.request.as_ref().map(Trace::request),
-    };
-    let mut arrivals = Feed::new().poll(jaeger).map_err(|error| error.to_string())?;
-    arrivals.retain(|arrival| request(arrival).is_none_or(|request| request.is_web()));
-    let is_page = |arrival: &Arrival| request(arrival).is_some_and(|request| request.page_load);
-    let page = arrivals.iter().rposition(is_page);
-    let Some(chosen) = page.or(arrivals.len().checked_sub(1)) else {
-        return Ok(None);
-    };
-    let trace = match arrivals.swap_remove(chosen) {
-        Arrival::TooLarge(outline) => return Ok(Some(Analysis::too_large(&outline))),
-        Arrival::Read(trace) if trace.is_complete() => trace,
-        Arrival::Read(trace) => wait_for(jaeger, trace.id())?,
-    };
-    Ok(Some(Analysis::new(&trace, &project.site())))
-}
-
-fn notice(problem: Problem, project: Option<&Project>) -> String {
-    // Without what only the window does: this command doesn't keep looking.
-    let notice = texts::notice(problem, project);
-    let commands = notice.commands.join(&format!("\n{}\n  ", notice.then));
-    let commands = if commands.is_empty() {
-        commands
-    } else {
-        format!("\n  {commands}")
-    };
-    format!("{}. {}{commands}", notice.title, notice.text)
-}
-
 #[cfg(test)]
 mod tests {
+    use flatline_core::Problem;
+
     use super::*;
+    use crate::ask::{Compare, Inspect, Page, Requests, Side, Which, notice};
 
     fn typed(line: &str) -> Result<Command, String> {
         let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
         read(&words)
     }
 
-    fn inspected(trace_id: Option<&str>, json: bool) -> Command {
-        Command::Inspect(Arguments {
+    fn inspected(which: Which) -> Inspect {
+        Inspect {
             project: "lab".to_owned(),
-            trace_id: trace_id.map(str::to_owned),
-            json,
-        })
+            which,
+            json: false,
+            findings: false,
+            prompt: None,
+        }
     }
 
     #[test]
@@ -279,8 +325,71 @@ mod tests {
         ] {
             assert_eq!(typed(line), Ok(Command::Web(web::Options { port, open })), "{line}");
         }
-        assert_eq!(typed("inspect lab"), Ok(inspected(None, false)));
-        assert_eq!(typed("inspect --json lab 4bf9"), Ok(inspected(Some("4bf9"), true)));
+        assert_eq!(typed("inspect lab"), Ok(Command::Inspect(inspected(Which::LastPage))));
+        let trace = || Which::Trace("4bf9".to_owned());
+        let with_json = Inspect {
+            json: true,
+            ..inspected(trace())
+        };
+        assert_eq!(typed("inspect --json lab 4bf9"), Ok(Command::Inspect(with_json)));
+        let with_prompt = Inspect {
+            prompt: Some(2),
+            ..inspected(trace())
+        };
+        assert_eq!(typed("inspect lab --prompt 2 4bf9"), Ok(Command::Inspect(with_prompt)));
+        let page = |text: &str| Page::read(text).expect(text);
+        let of_page = Inspect {
+            findings: true,
+            json: true,
+            ..inspected(Which::Page(page("/yarn?page=2")))
+        };
+        assert_eq!(
+            typed("inspect lab /yarn?page=2 --findings --json"),
+            Ok(Command::Inspect(of_page))
+        );
+        let requests = |page: Option<Page>| {
+            Command::Requests(Requests {
+                project: "lab".to_owned(),
+                page,
+                last: None,
+                json: false,
+                ids: false,
+            })
+        };
+        assert_eq!(typed("requests lab"), Ok(requests(None)));
+        assert_eq!(
+            typed("requests lab nl.lab.test/yarn"),
+            Ok(requests(Some(page("https://nl.lab.test/yarn"))))
+        );
+        let set = Requests {
+            project: "lab".to_owned(),
+            page: Some(page("/yarn")),
+            last: Some(5),
+            json: false,
+            ids: true,
+        };
+        assert_eq!(typed("requests lab /yarn --last 5 --ids"), Ok(Command::Requests(set)));
+        let traces = |ids: &[&str]| Side::Traces(ids.iter().map(|id| (*id).to_owned()).collect());
+        for (line, before, after) in [
+            ("compare lab a1", traces(&["a1"]), None),
+            ("compare lab pinned", Side::Pinned, None),
+            (
+                "compare lab a1,a2,a3 b1",
+                traces(&["a1", "a2", "a3"]),
+                Some(traces(&["b1"])),
+            ),
+        ] {
+            let project = "lab".to_owned();
+            let compared = Compare {
+                project,
+                before,
+                after,
+                json: false,
+            };
+            assert_eq!(typed(line), Ok(Command::Compare(compared)), "{line}");
+        }
+        assert_eq!(typed("skill"), Ok(Command::Skill(false)));
+        assert_eq!(typed("skill --install"), Ok(Command::Skill(true)));
     }
 
     #[test]
@@ -321,6 +430,20 @@ mod tests {
             ("inspect", "name of a running project"),
             ("inspect lab --xml", "“--xml”"),
             ("inspect lab 4bf9 more", "“more”"),
+            ("inspect lab --prompt", "number of a finding"),
+            ("inspect lab --prompt first", "number of a finding"),
+            ("inspect lab --prompt 1 --json", "can’t go with --json"),
+            ("requests", "name of a running project"),
+            ("requests lab yarn", "“yarn” isn’t a page"),
+            ("requests lab --last 0", "--last 5"),
+            ("requests lab --ids --json", "can’t go with"),
+            ("requests lab --json --json", "--json is there twice"),
+            ("requests lab --last 5 --last", "--last is there twice"),
+            ("inspect lab yarn", "“yarn” isn’t a trace ID"),
+            ("compare lab", "before the change"),
+            ("compare lab /yarn", "flatline requests lab"),
+            ("compare lab a1 b1 c1", "id,id,id"),
+            ("skill --remove", "“--remove”"),
         ] {
             let message = typed(line).expect_err(line);
             assert!(message.contains(part), "{line}: {message}");

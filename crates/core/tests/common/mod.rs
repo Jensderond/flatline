@@ -15,6 +15,8 @@ pub struct Request {
     paths: Vec<(String, usize, f64)>,
     pub method: &'static str,
     pub path: String,
+    /// Empty: the trace doesn't say.
+    pub host: String,
     pub status: u16,
     pub insights: bool,
     pub unmeasured: usize,
@@ -46,6 +48,7 @@ pub fn request(play: impl FnOnce(&mut Request)) -> Request {
         paths: Vec::new(),
         method: "GET",
         path: "/yarn".into(),
+        host: String::new(),
         status: 200,
         insights: true,
         unmeasured: 0,
@@ -211,6 +214,9 @@ impl Request {
             ("url.full", json!(format!("https://shop.test{}", self.path))),
             ("http.response.status_code", json!(self.status)),
         ];
+        if !self.host.is_empty() {
+            pairs.push(("server.address", json!(self.host)));
+        }
         if self.insights {
             let mut paths = self.paths.clone();
             paths.sort_by_key(|row| std::cmp::Reverse(row.1));

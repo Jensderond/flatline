@@ -157,15 +157,41 @@ the usual fix. Paste it in Claude Code, in the folder of your site.
 | `O`         | Open the request in Jaeger             |
 | `?`         | Show all shortcuts                     |
 
-### In a script
+### In a terminal or a script
 
-`flatline inspect` prints the findings of the last page you loaded, for the DDEV
-project with that name. Add `--json` for everything Flatline knows about it:
+These commands take the name of a running DDEV project:
 
 ```bash
-flatline inspect my-site
-flatline inspect my-site --json
+flatline requests my-site                    # the last requests, with their trace IDs
+flatline inspect my-site /news --findings    # what made the newest load of this page slow
+flatline inspect my-site /news --prompt 1    # finding 1 as a prompt for Claude Code
+flatline compare my-site <before> <after>    # what got better or worse, by trace ID
 ```
+
+If the project has several sites, put the host before the path:
+`www.my-site.ddev.site/news`.
+
+One load says little about time. Load the page at least 3 times before and after
+your change, and compare the sets. `--ids` prints the trace IDs the way `compare`
+takes them, as `id,id,id`:
+
+```bash
+flatline requests my-site /news --last 5 --ids
+```
+
+Add `--json` to any of them for a script. With `inspect`, also add `--findings`:
+without it you get the whole trace, which is long.
+
+### For Claude Code and other agents
+
+`flatline skill` prints how an agent can find what is slow and check a fix. This
+installs it for Claude Code, in `~/.claude/skills/flatline`:
+
+```bash
+flatline skill --install
+```
+
+`./install.sh` keeps it up to date after that, and `--uninstall` removes it.
 
 ## How it works
 

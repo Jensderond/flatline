@@ -305,3 +305,38 @@ fn the_toolbar_has_room_for_the_button_in_a_small_window() {
     let keys = window.rect("keys");
     assert!(keys[0] + keys[2] <= SMALL.0);
 }
+
+#[test]
+fn requests_of_several_sites_stand_under_the_name_of_their_site() {
+    let mut window = Window::open(LARGE);
+    assert!(window.app.find("site-0").is_none(), "one site needs no name");
+    window.snapshot = states::snapshot("several-sites", NOW).unwrap();
+    window.send();
+    let headings = |window: &Window| -> Vec<(f32, String)> {
+        let elements = window.app.elements().into_iter();
+        let mut found: Vec<(f32, String)> = elements
+            .filter(|element| element.key.as_deref().is_some_and(|key| key.starts_with("site-")))
+            .map(|element| {
+                let key = element.key.unwrap();
+                (element.rect[1], window.words_in(&key).remove(0))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found
+    };
+    let names: Vec<String> = headings(&window).into_iter().map(|(_, name)| name).collect();
+    let (main, shop) = ("www.harbour-museum.ddev.site", "shop.harbour-museum.ddev.site");
+    assert_eq!(names, [main, shop, main, shop]);
+    assert!(window.words_in("toolbar").contains(&format!("{main}/exhibitions")));
+    // The same path on another site is another page.
+    window.press(Key::Text("t".into()));
+    let mut other = same_page(5);
+    other.request.host = Some(shop.into());
+    window.arrives(other);
+    assert!(window.shows("1 newer request"));
+
+    window.press(Key::Text("/".into()));
+    window.types("shop.");
+    let names: Vec<String> = headings(&window).into_iter().map(|(_, name)| name).collect();
+    assert_eq!(names, [shop]);
+}

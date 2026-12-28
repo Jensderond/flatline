@@ -266,11 +266,26 @@ fn parts_of_paths(text: &str) -> Vec<Range<usize>> {
         let gives_access = pattern!(r"(?i)passw|token|secret|reset|verif|confirm|invit|magic|activat|unsubscribe");
         let is_word = pattern!(r"^(?:[^A-Z\d]+|(?:[A-Z][a-z]+)+)$").is_match(name);
         let follows = file.is_none() && name.len() >= 6 && !is_word && gives_access.is_match(after);
-        if follows || is_random(name) {
+        // The name of a file in a cache is a hash of what is in it. It opens nothing, and tells one file from another.
+        let is_cached = file.is_some() && in_path && is_in_cache(&text[..part.start()]);
+        if follows || is_random(name) && !is_cached {
             found.push(part.start()..part.start() + name.len());
         }
     }
     found
+}
+
+/// Whether a path on disk that ends here is in the cache of a framework. Only from the start of the path on: the same
+/// folder in an address can hold files that are only for who knows their name.
+fn is_in_cache(before: &str) -> bool {
+    const CACHES: [&str; 3] = ["storage/runtime/cache/", "storage/framework/cache/", "var/cache/"];
+    let path = before
+        .rsplit(|c: char| c.is_whitespace() || "\"'`<>".contains(c))
+        .next();
+    path.is_some_and(|path| {
+        let path = path.strip_prefix("/var/www/html/").unwrap_or(path);
+        CACHES.iter().any(|cache| path.starts_with(cache))
+    })
 }
 
 /// The name of a file with code, perhaps with a line. A fix needs those.
@@ -322,6 +337,30 @@ mod tests {
             text.replace('/', "\\\\\\/").replace('"', "\\\\\\\""),
             percent,
         ]
+    }
+
+    #[test]
+    fn keeps_the_names_of_files_in_a_cache() {
+        let hash = "CraftCMS47c07bb3e6d1b3131d02a4136e1aa50a.bin";
+        for text in [
+            format!("Looked up 6×: storage/runtime/cache/47/{hash}"),
+            format!("/var/www/html/storage/framework/cache/data/4f/{hash}"),
+        ] {
+            assert_eq!(masked(&text), text);
+        }
+        for text in [
+            format!("https://files.test/cache/47/{hash}"),
+            format!("Page: GET www.shop.test/cache/exports/{hash}"),
+            format!("Page: GET /storage/framework/cache/{hash}"),
+            format!("https://files.test/download?file=storage/runtime/cache/47/{hash}"),
+            format!("https://files.test/a(1)/storage/runtime/cache/47/{hash}"),
+            format!("//cdn.test/var/cache/{hash}"),
+            format!("storage/runtime/sessions/{hash}"),
+            format!("storage/cached/{hash}"),
+            "storage/runtime/cache/47/a8Kd02LmQ7xZ91bTr5Yc".to_owned(),
+        ] {
+            assert!(has_mask(&masked(&text)), "{text}");
+        }
     }
 
     #[test]

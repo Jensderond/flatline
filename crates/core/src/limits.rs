@@ -11,6 +11,8 @@ pub const SLOW_QUERY_MS: f64 = 50.0;
 /// A template's own time, without its queries, HTTP calls and file lookups.
 pub const SLOW_TEMPLATE_MS: f64 = 50.0;
 pub const TEMPLATE_RENDERS: usize = 20;
+/// This many of the templates that took the most time are listed, also when none of them is a finding.
+pub const TEMPLATES_LISTED: usize = 15;
 pub const FILE_LOOKUPS: usize = 200;
 pub const LOOKUPS_OF_ONE_PATH: usize = 10;
 pub const SLOW_HTTP_MS: f64 = 200.0;

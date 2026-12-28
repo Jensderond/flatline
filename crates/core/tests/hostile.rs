@@ -48,6 +48,7 @@ fn hostile() -> Vec<Analysis> {
             }
         });
         r.path = format!("/p{EVIL}?{EVIL}");
+        r.host = format!("host{EVIL}");
         r.method = if fail { "GET" } else { EVIL };
         r
     };
@@ -98,7 +99,7 @@ fn text_from_a_trace_stays_in_its_block() {
         }
         assert_eq!(
             lines[close + 1..].len(),
-            if outside.contains("Check your work") { 3 } else { 2 },
+            if outside.contains("heck your work") { 3 } else { 2 },
             "{outside}"
         );
         // Inside, a value can't pretend to be another line: each has a name of ours or is indented.

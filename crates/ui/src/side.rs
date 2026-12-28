@@ -223,7 +223,18 @@ fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
     let slowest = durations.fold(1.0, f64::max);
     let one = |analysis, inset| request(state, analysis, slowest, layout, width, inset, cx);
     let mut rows: Vec<El> = Vec::new();
+    let several = state.snapshot.has_several_sites();
+    let mut site = None;
     for entry in state.entries() {
+        let newest = match &entry {
+            Entry::One(analysis) => Some(*analysis),
+            Entry::Media(group) => group.requests.first().copied(),
+        };
+        let host = newest.and_then(|analysis| analysis.request.host.as_deref());
+        if several && host.is_some() && host != site {
+            site = host;
+            rows.push(heading(host.unwrap_or_default(), rows.len()));
+        }
         match entry {
             Entry::One(analysis) => rows.push(one(analysis, 0.0)),
             Entry::Media(group) => {
@@ -255,6 +266,22 @@ fn requests(state: &State, layout: &Layout, width: f32, cx: &Cx<State>) -> El {
         return list.child(text(words).font(BODY).color(color(SOFT)).wrap().px(4.0).py(10.0));
     }
     list.children(rows)
+}
+
+/// The site of the requests below it, until the next one.
+fn heading(host: &str, at: usize) -> El {
+    let name = text(host.to_owned())
+        .font(ui(12.0, 16.0, 500.0))
+        .color(color(SOFT))
+        .truncate_middle()
+        .help_when_truncated(host);
+    row()
+        .key(format!("site-{at}"))
+        .h(if at == 0 { 22.0 } else { 30.0 })
+        .px(10.0)
+        .pb(3.0)
+        .items_end()
+        .child(name)
 }
 
 /// How far the requests of an open group stand in: under its name.

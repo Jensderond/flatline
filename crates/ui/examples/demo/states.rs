@@ -8,7 +8,7 @@ use flatline_ui::Snapshot;
 use crate::data;
 use crate::recorder::Recorder;
 
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 31] = [
     "server-stopped",
     "docker-off",
     "docker-silent",
@@ -37,6 +37,7 @@ pub const NAMES: [&str; 30] = [
     "old-fixed",
     "failed-after-pin",
     "missing-media",
+    "several-sites",
     "too-large",
     "too-large-coming-in",
 ];
@@ -64,6 +65,15 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
         "failed-after-pin" => {
             let mut snapshot = data::after_a_fix(now_ms);
             snapshot.requests[0] = Arc::new(data::exhibitions_failed(now_ms));
+            snapshot
+        }
+        "several-sites" => {
+            let mut snapshot = data::snapshot(now_ms);
+            let main = "www.harbour-museum.ddev.site";
+            let shop = "shop.harbour-museum.ddev.site";
+            for (at, host) in [main, main, shop, shop, shop, main, shop].into_iter().enumerate() {
+                Arc::make_mut(&mut snapshot.requests[at]).request.host = Some(host.to_owned());
+            }
             snapshot
         }
         "missing-media" => {

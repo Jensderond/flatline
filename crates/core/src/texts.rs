@@ -2,7 +2,7 @@
 //! names and relations aren't in there, so they aren't in the advice either.
 
 use crate::analysis::{Analysis, Check, Layer, Request, SpanCount, Totals};
-use crate::finding::{ErrorEvidence, Evidence, Finding, Group, Kind, Place, Queries, StatementRuns};
+use crate::finding::{ErrorEvidence, Evidence, FileEvidence, Finding, Group, Kind, Place, Queries, StatementRuns};
 use crate::findings::unmeasured;
 use crate::intervals::ms;
 use crate::limits;
@@ -260,11 +260,12 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
             )
         }
         Evidence::Files(files) => {
-            let most = files.top_paths.iter().map(|path| path.count).max().unwrap_or(0);
-            let one = if most > 1 {
-                format!(", one of them {}", times(most))
-            } else {
-                String::new()
+            let most = files.top_paths.iter().max_by_key(|path| path.count);
+            let one = match most.filter(|path| path.count > 1) {
+                // A prompt lists the paths, in the block with data.
+                Some(path) if !names.tables => format!(", one of them {}", times(path.count)),
+                Some(path) => format!(", {} {}", one_line(&path.path), times(path.count)),
+                None => String::new(),
             };
             format!("PHP checks or reads files {often}{one}. Together that takes {cost}.")
         }
@@ -513,6 +514,16 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
                 cache(&template.engine)
             )]
         }
+        (Evidence::Files(files), _) if is_mostly_framework(files) => {
+            let who = match framework {
+                Framework::Other(_) => "the framework",
+                known => known.name(),
+            };
+            vec![
+                format!("Mostly nothing to fix in your own code: {who} itself looks these up, for its cache, compiled templates and packages."),
+                format!("Fewer of them means rendering fewer templates, or caching a larger part of the page at once{}.", cache("twig")),
+            ]
+        }
         (Evidence::Files(_), _) => one("Check each file once per request and remember the answer."),
         (Evidence::Http(_), _) if finding.dev => {
             one("Nothing to fix. Start the Vite dev server, or what else should answer there, if you need it.")
@@ -531,6 +542,33 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
         }
         (Evidence::Gap { .. }, _) => one("Profile this stretch with Xdebug or XHProf."),
     }
+}
+
+/// Whether most lookups of the paths that are known are of files that no code of the site asks for.
+fn is_mostly_framework(files: &FileEvidence) -> bool {
+    const OWN: [&str; 8] = [
+        "vendor",
+        "storage/runtime",
+        "storage/framework",
+        "storage/logs",
+        "bootstrap/cache",
+        "templates",
+        "resources/views",
+        "var/cache",
+    ];
+    let is_own = |path: &str| {
+        path == "storage"
+            || OWN.iter().any(|folder| {
+                path.strip_prefix(folder)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    };
+    let count = |own: bool| -> usize {
+        let paths = files.top_paths.iter().filter(|path| !own || is_own(&path.path));
+        paths.map(|path| path.count).sum()
+    };
+    let all = count(false);
+    all > 0 && count(true) * 2 > all
 }
 
 /// Craft makes an image in another size when it is asked for, and the trace doesn't say why it couldn't.
@@ -568,6 +606,12 @@ fn error_fix(error: &ErrorEvidence) -> &'static str {
 fn query_fixes(kind: Kind, queries: &Queries, in_template: bool, framework: &Framework, names: &Names) -> Vec<String> {
     if !queries.statements.iter().any(StatementRuns::is_recorded) {
         return vec!["Find out first which SQL this is: look in the trace at what runs just before it.".to_owned()];
+    }
+    if *framework == Framework::Craft
+        && matches!(kind, Kind::NPlusOne | Kind::RepeatedQuery)
+        && let Some(steps) = missing_image_fixes(queries)
+    {
+        return steps;
     }
     let fix = match kind {
         Kind::NPlusOne => return loop_fixes(queries, framework, names),
@@ -712,6 +756,34 @@ fn remedy(row: &StatementRuns, framework: &Framework) -> Remedy {
         Framework::Other(_) if limit.is_some() => Remedy::FirstRows,
         Framework::Other(_) => Remedy::Rows,
     }
+}
+
+/// Craft puts a job in its queue for every image that isn't there in the size that a page asks for, on each load again.
+/// The remedy for an ordinary loop then hides the real cause.
+fn missing_image_fixes(queries: &Queries) -> Option<Vec<String>> {
+    let is_about = |row: &StatementRuns, table: &str| row.table.as_deref().is_some_and(|name| name.ends_with(table));
+    let writes = |table: &str| {
+        any(queries, |row| {
+            sql::verb(&row.sql) == Verb::Insert && is_about(row, table)
+        })
+    };
+    let images = writes("imagetransformindex") || any(queries, |row| is_about(row, "imagetransformindex"));
+    let first = match (images, writes("queue")) {
+        (true, true) => {
+            "Don’t change the code yet: images aren’t there in the size that the page asks for, so Craft puts a job in its queue for each of them, on every load."
+        }
+        (true, false) if writes("imagetransformindex") => {
+            "Don’t change the code yet: Craft writes down images that it doesn’t have in this size yet. That is only needed once for each."
+        }
+        (false, true) => {
+            "Look first which jobs these are. Mostly they are for images that aren’t there in the size that the page asks for: then Craft adds them on every load."
+        }
+        _ => return None,
+    };
+    Some(vec![
+        first.to_owned(),
+        "Usually the originals are missing on this Mac: copy the uploads of the site to it, run ddev craft queue/run, and load the page again.".to_owned(),
+    ])
 }
 
 fn loop_fixes(queries: &Queries, framework: &Framework, names: &Names) -> Vec<String> {
@@ -893,9 +965,9 @@ fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> Strin
     if request.method == "GET" && !finding.dev {
         lines.push(
             if page_is_whole {
-                "Check your work with ddev apm analyze and the address of the page in the block, quoted for the shell."
+                "To check your work, load the page in the block again, with its address quoted for the shell, and run flatline compare with the name of the DDEV project and the trace ID in the block."
             } else {
-                "The address of the page in the block doesn’t work as it is, because a value in it was left out. To check your work with ddev apm analyze, ask for an address that does."
+                "To check your work, the page has to be loaded again. Its address in the block doesn’t work as it is, because a value in it was left out: ask for one that does. Then run flatline compare with the name of the DDEV project and the trace ID in the block."
             }
             .to_owned(),
         );
@@ -914,7 +986,12 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
         .unwrap_or_default();
     let mut lines = vec![format!(
         "Page: {}",
-        one_line(&format!("{} {}{query}", request.method, request.path))
+        one_line(&format!(
+            "{} {}{}{query}",
+            request.method,
+            request.host.as_deref().unwrap_or_default(),
+            request.path
+        ))
     )];
     let status = request
         .status

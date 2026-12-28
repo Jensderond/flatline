@@ -234,7 +234,7 @@ Trace: 5f
 ```
 
 Find the code that causes this and fix it. The page must look the same afterwards.
-Check your work with ddev apm analyze and the address of the page in the block, quoted for the shell."
+To check your work, load the page in the block again, with its address quoted for the shell, and run flatline compare with the name of the DDEV project and the trace ID in the block."
     );
     assert!(
         finding.fixes[0].starts_with("If images is a relation"),
@@ -364,4 +364,23 @@ fn showing_fewer_items_may_change_the_page() {
     let prompt = &analysis.findings[0].prompt;
     assert!(prompt.contains("Show fewer items per page"), "{prompt}");
     assert!(prompt.contains("Apart from how many items it shows, the page must look the same"));
+}
+
+#[test]
+fn a_loop_about_images_that_are_missing_is_not_about_the_code() {
+    let queue = "INSERT INTO `queue` (`channel`, `job`) VALUES (:qp0, :qp1)";
+    let index = "SELECT * FROM `imagetransformindex` WHERE `assetId`=:qp0";
+    let new = "INSERT INTO `imagetransformindex` (`assetId`) VALUES (:qp0)";
+    for (loop_, first) in [
+        (&[queue, index][..], "images aren’t there in the size"),
+        (&[queue][..], "Look first which jobs these are"),
+        (&[new][..], "images that it doesn’t have in this size yet"),
+    ] {
+        let steps = fixes(Framework::Craft, loop_);
+        assert!(steps[0].contains(first), "{steps:?}");
+        assert!(steps[1].contains("copy the uploads"), "{steps:?}");
+        assert!(!steps.concat().contains("with one query"), "{steps:?}");
+    }
+    let laravel = fixes(Framework::Laravel, &[queue]);
+    assert!(laravel[0].starts_with("Write all rows"), "{laravel:?}");
 }

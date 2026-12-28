@@ -113,6 +113,15 @@ pub fn page(request: &Request) -> String {
     }
 }
 
+/// The same with its host.
+pub fn whole_page(request: &Request) -> String {
+    if request.path.is_empty() {
+        page(request)
+    } else {
+        request.full_address()
+    }
+}
+
 /// What tells an image or file from the others of its page: `model-ship.jpg`, `transformId=104`.
 pub fn media(request: &Request) -> &str {
     let name = request.path.rsplit('/').next().unwrap_or_default();

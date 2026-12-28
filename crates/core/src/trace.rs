@@ -169,7 +169,11 @@ impl Trace {
 
         let tops: Vec<usize> = (0..spans.len()).filter(|i| spans[*i].parent.is_none()).collect();
         let root = tops.iter().copied().find(|i| starts_here[*i]);
-        let complete = tops.iter().all(|i| starts_here[*i]);
+        // The add-on can lose the span around a call for good, because the client library never ended it. The call itself
+        // is there, so nothing more is to come. It can also be all that is left of a larger part that got lost, but that
+        // is rare, and nothing tells the two apart.
+        let is_call = |i: usize| spans[i].kind == SpanKind::Client && spans[i].url().is_some();
+        let complete = root.is_some() && tops.iter().all(|i| starts_here[*i] || is_call(*i));
         // With a `traceparent` from outside, Laravel's own request span is beside the root instead of below it.
         if let Some(root) = root {
             for top in tops.into_iter().filter(|top| *top != root) {

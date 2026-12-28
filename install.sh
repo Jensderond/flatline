@@ -14,6 +14,7 @@ set -euo pipefail
 id=nl.jensderond.flatline
 data="$HOME/Library/Application Support/Flatline"
 program=Contents/MacOS/flatline
+skill="$HOME/.claude/skills/flatline" # from `flatline skill --install`
 
 die() { printf 'flatline: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set /s/^# \{0,1\}//p' "${0##*/}"; } # `main` goes to this folder first
@@ -25,6 +26,8 @@ writable() {
 on_path() { case ":$PATH:" in *":$1:"*) ;; *) return 1 ;; esac; }
 is_our_app() { [[ $(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null) == "$id" ]]; }
 is_our_command() { [[ -f $1 ]] && grep -qF "/Flatline.app/$program' \"\$@\"" "$1"; }
+# Not through a link, which can lead to the source of the skill.
+is_our_skill() { [[ ! -L $skill && ! -L $skill/SKILL.md && -f $skill/SKILL.md ]] && grep -qx 'name: flatline' "$skill/SKILL.md"; }
 is_open() { have lsof && [[ -n $(lsof -t "$1/$program" 2>/dev/null) ]]; }
 short() { printf '%s' "${1/#"$HOME"/~}"; }
 
@@ -114,6 +117,8 @@ install() {
 
   printf '\nInstalled %s in %s%s\n' "$("$command" --version)" "$(short "$app")" "${before:+, instead of $before}"
   printf 'The command is %s\n' "$(short "$command")"
+  # Only when it was installed before: it is in the settings of another program.
+  if is_our_skill; then "$command" skill --install >/dev/null && printf 'Updated the skill in %s\n' "$(short "$skill")"; fi
   if [[ -n $open ]]; then
     printf 'Flatline is still open with the version before this one. Quit it and open it again.\n'
   fi
@@ -143,6 +148,12 @@ uninstall() {
       found=1
     fi
   done < <(if [[ -n ${FLATLINE_BIN:-} ]]; then echo "$FLATLINE_BIN"; else bins; fi)
+  if is_our_skill; then
+    rm "$skill/SKILL.md"
+    rmdir "$skill" 2>/dev/null || true
+    printf 'Removed the skill in %s\n' "$(short "$skill")"
+    found=1
+  fi
   if [[ -z $found ]]; then printf 'Flatline isn’t installed.\n'; fi
   if [[ ! -d $data/pins ]]; then return; fi
   if [[ -n $with_pins ]]; then

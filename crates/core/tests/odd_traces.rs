@@ -114,6 +114,26 @@ fn a_request_that_was_sent_with_a_traceparent_is_complete() {
 }
 
 #[test]
+fn a_call_that_lost_the_span_around_it_leaves_the_request_complete() {
+    let mut r = common::request(|r| {
+        r.query("select 1 from `yarn`", 2.0);
+        r.http("http://search:7700/multi-search", 20.0, Some(200));
+    });
+    r.edit(1)["parentSpanId"] = json!("00f067aa0ba902b7");
+    let analysis = r.analyze();
+    assert!(!analysis.request.partial);
+    assert_eq!(analysis.tree.tops().len(), 1);
+    // A query without its parent says that a part never came in.
+    r.edit(0)["parentSpanId"] = json!("00f067aa0ba902b8");
+    assert!(r.analyze().request.partial);
+    // And without the request's own span more is still to come.
+    let mut spans = r.spans();
+    spans.pop();
+    spans.remove(0);
+    assert!(analyze(&spans).request.partial);
+}
+
+#[test]
 fn spans_that_are_each_others_parent() {
     let mut spans = page().spans();
     let ids: Vec<Value> = spans.iter().map(|span| span["spanId"].clone()).collect();

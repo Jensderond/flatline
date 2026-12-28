@@ -2,23 +2,197 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatline_core::texts::{self, count, counted, percent, time};
-use flatline_core::{Analysis, Evidence, Finding, ListItem, Project, Row, Tree, shorten};
+use flatline_core::{
+    Analysis, Comparison, Evidence, Finding, Finished, ListItem, Place, Project, Row, Tree, What, shorten,
+};
 
 /// A closed pipe, as in `flatline inspect … | head`, is no error.
 pub fn to_stdout(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
 
-pub fn report(project: &Project, analysis: &Analysis) -> String {
+/// `of_page`: they are all loads of one page.
+pub fn requests(found: &[Finished], of_page: bool) -> String {
     let mut out = String::new();
     // Writing to a String can't fail.
-    let _ = write_report(&mut out, project, analysis);
-    out
+    let _ = write_requests(&mut out, found, of_page);
+    out.trim_end().to_owned()
 }
 
-fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std::fmt::Result {
+fn write_requests(out: &mut String, found: &[Finished], of_page: bool) -> std::fmt::Result {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    writeln!(
+        out,
+        "{:<32}  {:>7}  {:>6}  {:>8}  Request",
+        "Trace ID", "Time", "Status", "Age"
+    )?;
+    for one in found {
+        let request = &one.request;
+        let status = request.status.map(|status| status.to_string()).unwrap_or_default();
+        let seconds = (now.as_secs()).saturating_sub(request.started_at_ms / 1000);
+        let age = match seconds {
+            0..60 => format!("{seconds}s"),
+            60..3600 => format!("{}m", seconds / 60),
+            3600..86_400 => format!("{}h", seconds / 3600),
+            _ => format!("{}d", seconds / 86_400),
+        };
+        writeln!(
+            out,
+            "{:<32}  {:>7}  {status:>6}  {age:>8}  {} {}{}",
+            request.trace_id,
+            time(one.duration_ms),
+            request.method,
+            request.full_address(),
+            if request.page_load { "" } else { "  [background]" }
+        )?;
+    }
+    if of_page && found.len() > 1 {
+        let mut times: Vec<f64> = found.iter().map(|one| one.duration_ms).collect();
+        times.sort_by(f64::total_cmp);
+        writeln!(out, "\n{}", spread(&times))?;
+    }
+    Ok(())
+}
+
+/// `5 loads: 270 ms to 320 ms, the middle one 286 ms`. From quick to slow.
+fn spread(times: &[f64]) -> String {
+    match times {
+        [only] => time(*only),
+        _ => format!(
+            "{} loads: {} to {}, the middle one {}",
+            times.len(),
+            time(times[0]),
+            time(times[times.len() - 1]),
+            time(times[(times.len() - 1) / 2])
+        ),
+    }
+}
+
+/// Each side with how long all its loads took.
+pub fn comparison(sides: [(&Analysis, &[f64]); 2], result: &Comparison) -> String {
+    let mut out = String::new();
+    let _ = write_comparison(&mut out, sides, result);
+    out.trim_end().to_owned()
+}
+
+fn write_comparison(out: &mut String, sides: [(&Analysis, &[f64]); 2], result: &Comparison) -> std::fmt::Result {
+    let [(before, _), (after, _)] = sides;
+    writeln!(out, "{} {}\n", after.request.method, after.request.full_address())?;
+    for (name, (side, loads)) in ["Before", "After"].iter().zip(sides) {
+        writeln!(out, "{name:<7} {}  {}", side.request.trace_id, spread(loads))?;
+    }
+    writeln!(out, "\n{}. {}", result.headline, result.summary)?;
+    if let Some(values) = &result.other_values {
+        writeln!(out, "{values}")?;
+    }
+    writeln!(out, "{}\n", result.note)?;
+    for figure in &result.figures {
+        let say = |value: Option<f64>| match value {
+            None => "not measured".to_owned(),
+            Some(value) if figure.is_time => time(value),
+            Some(value) => count(value as usize),
+        };
+        let change = figure.change.map(|change| format!("  {:+.0}%", change * 100.0));
+        writeln!(
+            out,
+            "  {:<13} {:>12} → {}{}",
+            figure.name,
+            say(figure.pinned),
+            say(figure.current),
+            change.unwrap_or_default()
+        )?;
+    }
+    if !result.changes.is_empty() {
+        writeln!(out, "\nFindings")?;
+    }
+    for change in &result.changes {
+        let was: Vec<&Finding> = change.pinned.iter().map(|i| &before.findings[*i]).collect();
+        let now: Vec<&Finding> = change.current.iter().map(|i| &after.findings[*i]).collect();
+        let Some(finding) = now.first().or(was.first()) else {
+            continue;
+        };
+        let word = match change.what {
+            What::Gone => "gone",
+            What::Better => "better",
+            What::New => "new",
+            What::Worse => "worse",
+            What::Same => "same",
+        };
+        let runs = |findings: &[&Finding]| match findings.iter().map(|finding| finding.count).sum::<usize>() {
+            0 => "–".to_owned(),
+            n => format!("{}×", count(n)),
+        };
+        let cost = |ms: Option<f64>| ms.map_or("–".to_owned(), time);
+        writeln!(
+            out,
+            "  {word:<7} {:>7} → {:<7} {:>7} → {:<7} {}{}{}",
+            cost(change.pinned_ms),
+            cost(change.current_ms),
+            runs(&was),
+            runs(&now),
+            finding.kind.label(),
+            if change.dev { " [dev]" } else { "" },
+            subject_and_place(finding)
+        )?;
+        write_statements(out, &was, &now)?;
+    }
+    Ok(())
+}
+
+/// Per statement how often it ran on each side, as far as that changed.
+fn write_statements(out: &mut String, was: &[&Finding], now: &[&Finding]) -> std::fmt::Result {
+    const STATEMENTS: usize = 6;
+    let mut rows: Vec<(&str, &str, [usize; 2])> = Vec::new();
+    for (side, findings) in [was, now].into_iter().enumerate() {
+        for finding in findings {
+            let Evidence::Queries(queries) = &finding.evidence else {
+                continue;
+            };
+            for row in &queries.statements {
+                match rows.iter_mut().find(|(known, ..)| *known == row.normalized) {
+                    Some((.., counts)) => counts[side] += row.count,
+                    None => {
+                        let mut counts = [0; 2];
+                        counts[side] = row.count;
+                        rows.push((&row.normalized, &row.sql, counts));
+                    }
+                }
+            }
+        }
+    }
+    // Of a finding on one side only, the other side can have run it a few times without that being a finding.
+    let both = !was.is_empty() && !now.is_empty();
+    rows.retain(|(.., [was, now])| both && was != now);
+    for (_, sql, [was, now]) in rows.iter().take(STATEMENTS) {
+        let sql = one_line(sql, 120);
+        writeln!(out, "          {}× → {}×: {sql}", count(*was), count(*now))?;
+    }
+    Ok(())
+}
+
+/// SQL without its long lists, cut off after so many letters.
+fn one_line(sql: &str, most: usize) -> String {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    shorten(&words.join(" "))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(most)
+        .collect()
+}
+
+/// `trace`: also the timeline.
+pub fn report(project: &Project, analysis: &Analysis, trace: bool) -> String {
+    let mut out = String::new();
+    let _ = write_report(&mut out, project, analysis, trace);
+    out.trim_end().to_owned()
+}
+
+fn write_report(out: &mut String, project: &Project, analysis: &Analysis, trace: bool) -> std::fmt::Result {
     let (request, totals) = (&analysis.request, &analysis.totals);
     let status = request
         .status
@@ -27,9 +201,15 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
         out,
         "{} {}  → {status}{}",
         request.method,
-        request.address(),
+        request.full_address(),
         if request.partial { "  (incomplete)" } else { "" }
     )?;
+    if request.partial {
+        writeln!(
+            out,
+            "Incomplete: parts of this trace are missing. The request is still running, it broke off, or a part got lost.\nSo the figures can be too low, and Flatline doesn’t say what a fix saves. Load the page again to be sure."
+        )?;
+    }
     if let Some(url) = project.trace_url(&request.trace_id) {
         writeln!(out, "{url}")?;
     }
@@ -91,6 +271,7 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
         }
     } else {
         writeln!(out, "\nFindings")?;
+        let mut number = 0;
         for item in analysis.list() {
             match item {
                 ListItem::Group(group) => writeln!(
@@ -101,16 +282,63 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis) -> std
                     percent(group.share),
                     count(group.renders)
                 )?,
-                ListItem::Finding(finding) => write_finding(out, finding)?,
+                ListItem::Finding(finding) => {
+                    number += 1;
+                    write_finding(out, finding, number)?;
+                }
             }
         }
+        writeln!(out, "\nPrompt for a finding: add --prompt and its number.")?;
+    }
+    write_templates(out, analysis)?;
+    if !trace {
+        return Ok(());
     }
 
     writeln!(out, "\nTrace")?;
     write_rows(out, &analysis.tree, &analysis.tree.fold_spans(analysis.tree.tops()), 1)
 }
 
-fn write_finding(out: &mut String, finding: &Finding) -> std::fmt::Result {
+/// Also those that are no finding: together they show where the time in templates goes.
+fn write_templates(out: &mut String, analysis: &Analysis) -> std::fmt::Result {
+    const TEMPLATES: usize = 8;
+    let Some(templates) = analysis.templates.as_ref().filter(|templates| !templates.is_empty()) else {
+        return Ok(());
+    };
+    writeln!(
+        out,
+        "\nTemplates by their own time, without queries and what they render"
+    )?;
+    for template in templates.iter().take(TEMPLATES) {
+        let part = match template.part.as_str() {
+            "" | "render" => String::new(),
+            part => format!(" [{part}]"),
+        };
+        writeln!(
+            out,
+            "  {:>8} {:>7}  {}{part}",
+            time(template.own_ms),
+            format!("{}×", count(template.count)),
+            template.name
+        )?;
+    }
+    Ok(())
+}
+
+/// `: users, posts (in card.twig)`, as far as there is something to say.
+fn subject_and_place(finding: &Finding) -> String {
+    let subject = if finding.subject.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", finding.subject)
+    };
+    match &finding.place {
+        Place::Unknown => subject,
+        place => format!("{subject} ({place})"),
+    }
+}
+
+fn write_finding(out: &mut String, finding: &Finding, number: usize) -> std::fmt::Result {
     let mark = if finding.alarm { "!" } else { " " };
     let dev = if finding.dev { " [dev]" } else { "" };
     let times = if finding.count > 1 {
@@ -118,26 +346,34 @@ fn write_finding(out: &mut String, finding: &Finding) -> std::fmt::Result {
     } else {
         String::new()
     };
-    let subject = if finding.subject.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", finding.subject)
-    };
     writeln!(
         out,
-        "\n{mark} {:>8} {:>4}  {}{dev}{times}{subject} ({})",
+        "\n{:>3}. {mark} {:>8} {:>4}  {}{dev}{times}{}",
+        number,
         time(finding.cost_ms),
         percent(finding.share),
         finding.kind.label(),
-        finding.place
+        subject_and_place(finding)
     )?;
     if let Evidence::Queries(queries) = &finding.evidence {
         for row in queries.statements.iter().take(5) {
-            let sql: String = shorten(&row.sql).chars().take(160).collect();
+            let sql = one_line(&row.sql, 160);
             writeln!(out, "      {}× {}: {sql}", count(row.count), time(row.total_ms))?;
         }
     }
-    writeln!(out, "      {} {}", finding.why, finding.gain)?;
+    if let Evidence::Files(files) = &finding.evidence {
+        for path in files.top_paths.iter().filter(|path| path.count > 1).take(5) {
+            let by = path.template.as_ref().map(|name| format!(" (in {name})"));
+            writeln!(
+                out,
+                "      {}× {}{}",
+                count(path.count),
+                path.path,
+                by.unwrap_or_default()
+            )?;
+        }
+    }
+    writeln!(out, "      {}", format!("{} {}", finding.why, finding.gain).trim_end())?;
     for fix in &finding.fixes {
         writeln!(out, "      → {fix}")?;
     }

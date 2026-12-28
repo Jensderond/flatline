@@ -300,7 +300,15 @@ pub(crate) fn overview(state: &State, layout: &Layout) -> Option<El> {
         .fill(color(CONTROL))
         .border(1.0, color(EDGE))
         .child(head)
-        .child(row().gap(36.0).child(column(left)).child(column(right)));
+        .child(row().gap(36.0).child(column(left)).child(column(right)))
+        .child(
+            text("For Claude Code and other agents: type “flatline skill --install” in a terminal.")
+                .key("for-agents")
+                .font(BODY)
+                .color(color(SOFT))
+                .wrap()
+                .mt(14.0),
+        );
     let veil = row()
         .key("veil")
         .absolute(0.0, 0.0)

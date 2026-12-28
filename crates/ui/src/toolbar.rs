@@ -43,7 +43,11 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
     };
     let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
     cx.wake_at_unix(next);
-    let page = names::page(request);
+    let page = if state.snapshot.has_several_sites() {
+        names::whole_page(request)
+    } else {
+        names::page(request)
+    };
     let path = text(page.clone())
         .font(mono(14.0, 18.0, 600.0))
         .color(color(INK))

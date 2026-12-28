@@ -142,3 +142,12 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
 - Looking through 650,000 spans still costs Jaeger 10 to 20% of a core until 100 newer traces have pushed them out.
   Only not recording the queue prevents that. That is up to the add-on: OpenTelemetry's PHP SDK has
   `OTEL_PHP_EXCLUDED_URLS` for it, not tried yet with the distro that the add-on uses.
+
+## Feedback of a coding agent that used the commands (2026-12-28)
+
+- "The last page that was loaded" is useless while someone else browses. An agent has to be able to name the page.
+- A trace can miss the span around an HTTP call for good (seen with a search client that uses Guzzle), while the
+  request itself is complete. Flatline called such a request incomplete for ever, and left out what a fix saves.
+- Craft looks up the same few folders and cache files dozens of times by itself. Advice for the code of the site is wrong
+  there, and so is "write all rows of queue with one query" when images are missing.
+- The size of the answer isn't in the trace: the add-on has to record that first.

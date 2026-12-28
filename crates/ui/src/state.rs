@@ -139,11 +139,11 @@ impl State {
         if self.snapshot.is_old() { Reds::OLD } else { Reds::LIVE }
     }
 
-    /// The requests that the filter lets through.
+    /// The requests that the filter lets through. It looks in the host too.
     pub(crate) fn listed(&self) -> impl Iterator<Item = &Arc<Analysis>> {
         let wanted = self.filter.text.trim().to_lowercase();
         let requests = self.snapshot.requests.iter();
-        requests.filter(move |analysis| analysis.request.address().to_lowercase().contains(&wanted))
+        requests.filter(move |analysis| analysis.request.full_address().to_lowercase().contains(&wanted))
     }
 
     pub(crate) fn start(&mut self, waker: Waker) {

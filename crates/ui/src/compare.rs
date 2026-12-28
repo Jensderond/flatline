@@ -401,13 +401,19 @@ it is.";
 fn which(pinned: &Analysis, now: &Analysis) -> El {
     let mut words = String::new();
     let mut spans = Vec::new();
+    let other_site = pinned.request.host != now.request.host;
     for (before, request, after) in [
         ("The pinned request is ", &pinned.request, ", this one is "),
         ("", &now.request, "."),
     ] {
         words.push_str(before);
         let start = words.len();
-        words.push_str(&format!("{} {}", request.method, request.address()));
+        let address = if other_site {
+            request.full_address()
+        } else {
+            request.address()
+        };
+        words.push_str(&format!("{} {address}", request.method));
         spans.push(Span::new(start, words.len()).mono().size(12.0).color(color(INK)));
         words.push_str(after);
     }

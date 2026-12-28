@@ -71,6 +71,7 @@ mod tests {
         let request = Request {
             trace_id: String::new(),
             method: method.into(),
+            host: None,
             path: path.into(),
             query,
             status: Some(500),

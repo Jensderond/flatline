@@ -389,6 +389,7 @@ mod tests {
         Request {
             trace_id: second.to_string(),
             method: method.into(),
+            host: None,
             path: path.into(),
             query: None,
             status: Some(status),

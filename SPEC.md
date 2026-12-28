@@ -64,6 +64,10 @@ it, and reach PHP when they are missing. Two or more of them, with no page load 
 never take over the window and aren't announced as newer, also not when they fail. Other background work, such as
 `/api/` or Craft's queue, keeps its own rows.
 
+A project can have several sites. When the list has requests of more than one, the host stands above the first request
+of each run of the same site, and in the toolbar. The filter looks in the host too, and the same path on another host is
+another page, also for following, pinning and comparing.
+
 ### Trace
 
 The nested timeline of the request. Repeated spans are folded into one row
@@ -124,6 +128,22 @@ Starting limits; they live in one place in the code so they are easy to change.
   N+1 loops. The analyzer calls every statement that runs ≥ 10 times a loop; Flatline
   splits those into N+1 (in a row) and repeated (spread out). Together they must be the
   same set.
+
+- An N+1 or repeated query on `queue` or `imagetransformindex` in Craft is about images that aren't there. The advice is
+  to get the uploads first, not to change the code.
+- Many file lookups name the path that is looked up most. When over half of the lookups that are known are in `vendor`,
+  `storage` or the folders for templates, the advice says that the framework does this.
+
+## Commands
+
+For scripts and coding agents; the window can do more. `flatline --help` has the options.
+
+- `requests`: the last requests, with a trace ID, host and time each. For one page also the middle time.
+- `inspect`: the findings of one request, by trace ID or as the newest load of a page. Numbered, so that `--prompt 1`
+  gives the prompt of the first. `--findings` leaves out the trace, also in the JSON.
+- `compare`: two requests, or two sets of loads, of which it takes the ones in the middle. It says when the times of the
+  sets overlap.
+- `skill`: a skill for coding agents. It is only written to `~/.claude/skills` when asked for with `--install`.
 
 ## New data: changes to ddev-otel-apm
 

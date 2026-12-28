@@ -28,6 +28,9 @@ pub struct Analysis {
     pub groups: Vec<Group>,
     /// What was checked, for a request without findings.
     pub checks: Vec<Check>,
+    /// The templates that took the most time of their own, most first. `None` when not measured.
+    #[serde(default)]
+    pub templates: Option<Vec<TemplateTime>>,
     pub tree: Tree,
     /// Set when the trace has too many spans to read. Then there are only the request, its duration and
     /// `totals.spans`, of which this says what it is worth.
@@ -63,6 +66,9 @@ pub struct Request {
     pub trace_id: String,
     /// Empty when the trace doesn't say.
     pub method: String,
+    /// Without its port. `None` when the trace doesn't say.
+    #[serde(default)]
+    pub host: Option<String>,
     pub path: String,
     /// What comes after the `?`, without values that look like a secret.
     pub query: Option<String>,
@@ -95,6 +101,20 @@ pub struct TemplateTotals {
     pub total_ms: f64,
     /// Renders that couldn't be measured apart. They aren't in `renders`; their time is in the template that started them.
     pub unmeasured: usize,
+}
+
+/// Everything that one template did in this request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TemplateTime {
+    pub name: String,
+    /// `render`, `embed`, `macro` or `block`.
+    pub part: String,
+    pub count: usize,
+    /// Without its queries, HTTP calls and file lookups, and without the templates it renders.
+    pub own_ms: f64,
+    /// Its own queries.
+    pub query_ms: f64,
+    pub lookups: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +206,7 @@ impl Analysis {
             findings,
             near,
             groups,
+            templates: slowest_templates(&model),
             tree,
             too_large: None,
         }
@@ -197,6 +218,7 @@ impl Analysis {
         let mut request = request.unwrap_or_else(|| Request {
             trace_id: outline.trace_id.clone(),
             method: String::new(),
+            host: None,
             path: String::new(),
             query: None,
             status: None,
@@ -238,6 +260,7 @@ impl Analysis {
             near: Vec::new(),
             groups: Vec::new(),
             checks: Vec::new(),
+            templates: None,
             tree: Tree {
                 spans: Vec::new(),
                 works: Vec::new(),
@@ -292,6 +315,7 @@ impl Trace {
         let method = text(&["http.request.method", "http.method"]);
         let path = text(&["url.path"]);
         let query = text(&["url.full"]).split_once('?').map(|(_, query)| query.to_owned());
+        let host = text(&["server.address", "net.host.name"]).to_ascii_lowercase();
         let status = root
             .and_then(|root| root.number("http.response.status_code"))
             .map(|status| status as u16);
@@ -300,6 +324,7 @@ impl Trace {
             page_load: is_page_load(&method, &path, query.as_deref(), status),
             query: query.map(|query| masked(&format!("?{query}"))[1..].to_owned()),
             method,
+            host: (!host.is_empty()).then_some(host),
             path,
             status,
             started_at_ms: root.or(self.spans.first()).map_or(0, |span| span.start / 1_000_000),
@@ -321,6 +346,11 @@ impl Request {
             Some(query) if !query.is_empty() => format!("{}?{query}", self.path),
             _ => self.path.clone(),
         }
+    }
+
+    /// The same with the host before it, if that is known.
+    pub fn full_address(&self) -> String {
+        format!("{}{}", self.host.as_deref().unwrap_or_default(), self.address())
     }
 
     /// Whether this new request takes the place of the one on screen: a page load, a request that fails, or
@@ -404,6 +434,25 @@ fn totals(model: &Model) -> Totals {
             ms: files.ms,
         }),
     }
+}
+
+fn slowest_templates(model: &Model) -> Option<Vec<TemplateTime>> {
+    let mut templates: Vec<TemplateTime> = model
+        .templates
+        .as_ref()?
+        .iter()
+        .map(|row| TemplateTime {
+            name: row.name.clone(),
+            part: row.kind.clone(),
+            count: row.count,
+            own_ms: row.own_ms,
+            query_ms: row.query_ms,
+            lookups: row.lookups,
+        })
+        .collect();
+    templates.sort_by(|a, b| b.own_ms.total_cmp(&a.own_ms));
+    templates.truncate(limits::TEMPLATES_LISTED);
+    Some(templates)
 }
 
 /// Each moment counts for the innermost layer. Queries and calls have spans; the time in templates and
@@ -516,6 +565,7 @@ mod tests {
         let request = |method: &str, path: &str, status: u16| Request {
             trace_id: String::new(),
             method: method.into(),
+            host: None,
             path: path.into(),
             query: None,
             status: Some(status),

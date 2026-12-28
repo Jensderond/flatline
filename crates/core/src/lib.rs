@@ -51,6 +51,6 @@ pub use docker::{Docker, DockerError};
 #[cfg(feature = "native")]
 pub use feed::{Arrival, Feed};
 #[cfg(feature = "native")]
-pub use jaeger::{Jaeger, JaegerError, Summary};
+pub use jaeger::{Finished, Jaeger, JaegerError, Summary};
 #[cfg(feature = "native")]
 pub use pins::{Pin, PinError, Pins};

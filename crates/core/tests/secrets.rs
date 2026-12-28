@@ -108,9 +108,9 @@ fn a_prompt_says_what_was_left_out() {
     };
     const LEFT_OUT: &str = "Flatline left out what looks like a password";
     let whole = prompt("/a?page=2", "select 1 from t");
-    assert!(!whole.contains(LEFT_OUT) && whole.contains("the address of the page in the block, quoted"));
+    assert!(!whole.contains(LEFT_OUT) && whole.contains("its address quoted for the shell"));
     let in_sql = prompt("/a?page=2", "select 1 from t where token = 'abc'");
-    assert!(in_sql.contains(LEFT_OUT) && in_sql.contains("the address of the page in the block, quoted"));
+    assert!(in_sql.contains(LEFT_OUT) && in_sql.contains("its address quoted for the shell"));
     let in_page = prompt("/a?token=abc", "select 1 from t");
     assert!(
         in_page.contains(LEFT_OUT) && in_page.contains("doesn’t work as it is"),

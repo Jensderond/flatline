@@ -66,8 +66,10 @@ const NOTE: &str =
     "These are two single runs, so a small difference can be noise. Load the page a few times to be sure.";
 
 /// Only requests of the same page can be compared. Its query doesn't matter here: `?page=2` is still the same code.
+/// One project can have many sites, which all have a `/`.
 pub fn same_page(a: &Request, b: &Request) -> bool {
-    a.method == b.method && a.path == b.path
+    let other_host = a.host.as_ref().zip(b.host.as_ref()).is_some_and(|(a, b)| a != b);
+    a.method == b.method && a.path == b.path && !other_host
 }
 
 /// `This address has ?page=3, the pinned one ?page=2.` Only what isn't the same in both.

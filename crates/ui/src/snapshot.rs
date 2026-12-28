@@ -56,6 +56,13 @@ impl Snapshot {
         all.find(|analysis| analysis.request.trace_id == trace_id)
     }
 
+    /// Whether they are of more than one site, as one project can have: then `/` alone doesn't say which page it is.
+    pub fn has_several_sites(&self) -> bool {
+        let mut hosts = self.requests.iter().filter_map(|one| one.request.host.as_ref());
+        let first = hosts.next();
+        hosts.any(|host| Some(host) != first)
+    }
+
     /// Whether these requests are the last ones that could be read, because nothing answers any more.
     pub fn is_old(&self) -> bool {
         use Problem::{DockerOff, DockerSilent, JaegerOff, JaegerSilent, NoProjects, ProjectStopped, ServerStopped};
