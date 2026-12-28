@@ -6,7 +6,7 @@ use rune::{El, Tx, row, spacer};
 use crate::controls::{Choice, choices, edge_below};
 use crate::state::State;
 use crate::theme::*;
-use crate::{compare, copy, detail, findings, states, trace};
+use crate::{compare, copy, detail, findings, part, states, trace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -16,7 +16,11 @@ pub(crate) enum Tab {
 }
 
 pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
-    let findings = analysis.findings.iter().filter(|finding| !finding.dev).count();
+    let part = state.part();
+    let findings = analysis.findings.iter();
+    let findings = findings
+        .filter(|finding| !finding.dev && part::is_in(finding, part.as_ref()))
+        .count();
     let choice = |tab: Tab, name, key, help, press: fn(&mut State, &mut Tx)| Choice {
         name,
         count: (tab == Tab::Findings && analysis.too_large.is_none()).then(|| texts::count(findings)),
@@ -25,8 +29,9 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         key,
         press,
     };
-    let measuring = (state.tab != Tab::Compare).then(|| states::measuring(state, analysis));
-    let measuring = measuring.flatten();
+    // In a small window there is no room for it beside the name of a part.
+    let says_so = state.tab != Tab::Compare && !(layout.small() && part.is_some());
+    let measuring = says_so.then(|| states::measuring(state, analysis)).flatten();
     // What isn't measured has to fit too.
     let short = layout.small() && measuring.is_some();
     row()
@@ -65,6 +70,7 @@ pub(crate) fn bar(state: &State, analysis: &Analysis, layout: &Layout) -> El {
             ],
         ))
         .children(trace::back_button(state, layout).or_else(|| compare::back_button(state, layout)))
+        .children(part::whole_button(state))
         .child(spacer())
         .children(measuring.into_iter().flatten())
         .children(copy::small_button(state, short))
@@ -89,6 +95,9 @@ pub(crate) fn pane(state: &State, analysis: &Analysis, layout: &Layout) -> El {
         (Tab::Findings, Some(finding)) => pane
             .child(findings::view(state, analysis, layout))
             .child(detail::view(state, analysis, finding, layout)),
+        (Tab::Findings, None) if state.part().is_some() && !analysis.findings.is_empty() => {
+            pane.child(part::without_findings())
+        }
         (Tab::Findings, None) => pane.child(states::without_findings(analysis, layout)),
     }
 }

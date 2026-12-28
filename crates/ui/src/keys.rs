@@ -154,12 +154,14 @@ impl State {
         }
     }
 
-    /// Closes what was opened last: first in the requests, then the prompt, then to where a tab was opened from.
+    /// Closes what was opened last: first in the requests, then the prompt, then the part of the request, then to where
+    /// a tab was opened from.
     pub(crate) fn go_back(&mut self, tx: &mut Tx) {
         match (self.pane, self.tab) {
             (Pane::Requests, _) if !self.filter.text.is_empty() => self.clear_filter(),
             (Pane::Requests, _) => self.go_to_main(),
             (Pane::Main, Tab::Findings) if self.prompt => self.prompt = false,
+            (Pane::Main, _) if self.part().is_some() => self.show_whole(tx),
             (Pane::Main, Tab::Findings) => compare::back(self, tx),
             (Pane::Main, Tab::Trace) => trace::back(self, tx),
             (Pane::Main, Tab::Compare) => {}

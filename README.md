@@ -110,6 +110,10 @@ dashed where PHP waits for one query or call. Select a finding to see where in
 the page it happened, why it matters, how much a fix can save, and its SQL or
 template.
 
+Drag over the heartbeat to see only that part of the request, with what ran and
+what was found in it. Double-click the heartbeat, or press Esc, to see all of it
+again.
+
 The **Trace** tab shows everything that ran, in order. Press Enter on a finding
 to see it there:
 

@@ -11,7 +11,7 @@ use crate::secrets::masked;
 use crate::site::Site;
 use crate::texts;
 use crate::trace::Trace;
-use crate::tree::{self, Tree};
+use crate::tree::{self, Beat, Tree};
 use crate::{findings, groups, limits};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,6 +213,28 @@ impl Analysis {
             tree,
             too_large: None,
         }
+    }
+
+    /// The heartbeat of a part of the request, in as many pieces as that of the whole.
+    pub fn heartbeat_in(&self, part: Range) -> Heartbeat {
+        let mut beat = Heartbeat {
+            starts: vec![0; limits::HEARTBEAT_POINTS],
+            dev_starts: vec![0; limits::HEARTBEAT_POINTS],
+            waits: self.heartbeat.waits.clone(),
+            gaps: self.heartbeat.gaps.clone(),
+        };
+        for span in &self.tree.spans {
+            let layer = self.tree.works[span.work as usize].layer;
+            let is_in = part.start_ms <= span.start_ms && span.start_ms <= part.end_ms;
+            let points = match (layer, span.beat) {
+                (Layer::Php | Layer::Files, _) | (_, Beat::Silent) => continue,
+                _ if !is_in => continue,
+                (_, Beat::Loud) => &mut beat.starts,
+                (_, Beat::Dev) => &mut beat.dev_starts,
+            };
+            points[point((span.start_ms - part.start_ms) / (part.end_ms - part.start_ms))] += 1;
+        }
+        beat
     }
 
     /// Of a trace that is too large to read: which request it is, and how long it took.
@@ -515,6 +537,11 @@ fn layers(model: &Model) -> Vec<LayerTime> {
     .collect()
 }
 
+/// The piece of the heartbeat that a moment is in, from 0 to 1.
+fn point(part: f64) -> usize {
+    ((part * limits::HEARTBEAT_POINTS as f64) as usize).min(limits::HEARTBEAT_POINTS - 1)
+}
+
 fn heartbeat(model: &Model) -> Heartbeat {
     let mut beat = Heartbeat {
         starts: vec![0; limits::HEARTBEAT_POINTS],
@@ -527,8 +554,7 @@ fn heartbeat(model: &Model) -> Heartbeat {
         if start < model.window.0 || start > model.window.1 {
             return;
         }
-        let part = (start - model.window.0) as f64 / model.duration() as f64;
-        let point = ((part * limits::HEARTBEAT_POINTS as f64) as usize).min(limits::HEARTBEAT_POINTS - 1);
+        let point = point((start - model.window.0) as f64 / model.duration() as f64);
         let points = if dev { &mut beat.dev_starts } else { &mut beat.starts };
         points[point] += 1;
         if waiting && !dev && ms(end - start) >= limits::WAITING_MS {

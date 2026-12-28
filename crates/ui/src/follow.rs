@@ -9,6 +9,7 @@ use crate::address;
 use crate::compare;
 use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
+use crate::part::Part;
 use crate::snapshot::Snapshot;
 use crate::state::{State, finding_ids};
 use crate::tabs::Tab;
@@ -29,7 +30,8 @@ enum Use {
 
 impl Use {
     /// `on`: no older request was selected. `compared`: there is something to compare with. `picked`: the finding
-    /// was selected by hand, or shows its prompt. `scrolled`: its detail isn't at the top.
+    /// was selected by hand or shows its prompt, or only a part of the request is shown. `scrolled`: its detail isn't
+    /// at the top.
     fn of(on: bool, tab: Tab, compared: bool, picked: bool, scrolled: bool) -> Self {
         let reading = match tab {
             Tab::Findings => picked || scrolled,
@@ -50,7 +52,7 @@ impl Use {
             state.follow.on,
             state.tab,
             compared,
-            state.picked || state.prompt,
+            state.picked || state.prompt || state.part.shown.is_some(),
             scrolled,
         )
     }
@@ -239,6 +241,8 @@ fn receive(state: &mut State, snapshot: Snapshot, tx: &mut Tx) {
             state.follow.drawing = Drawing::Asked;
         }
         state.request = next;
+        // Its times are about the request that was there.
+        state.part = Part::default();
         keep_finding(state, on_screen.map(AsRef::as_ref), used, tx);
     }
     if state.finding().is_none() {
@@ -278,7 +282,7 @@ fn keep_finding(state: &mut State, old: Option<&Analysis>, used: Use, tx: &mut T
     let same = old
         .zip(state.analysis())
         .is_some_and(|(old, new)| same_page(&old.request, &new.request));
-    let was_first = old.is_some_and(|old| finding_ids(old).first() == state.finding.as_ref());
+    let was_first = old.is_some_and(|old| finding_ids(old, None).first() == state.finding.as_ref());
     if !same || used == Use::Watching {
         state.finding = None;
     }

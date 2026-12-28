@@ -19,6 +19,7 @@ const BETWEEN: f32 = 4.0;
 /// One scale for both, as wide as the longest.
 fn scale(now: &Analysis, pinned: &Analysis, layout: &Layout) -> Scale {
     Scale {
+        from_ms: 0.0,
         total_ms: now.totals.duration_ms.max(pinned.totals.duration_ms),
         width: layout.right,
     }
@@ -51,7 +52,7 @@ fn draw(now: &Analysis, pinned: &Analysis, won: bool, drawn: f32, reds: Reds, sc
         shape: Shape::new(),
         until: width,
     };
-    for ms in scale.ticks().skip(1) {
+    for ms in scale.lines() {
         pen.rect(scale.x(ms).round(), 0.0, 1.0, base, HAIR);
     }
     pen.rect(0.0, base, width, 1.0, HAIR);

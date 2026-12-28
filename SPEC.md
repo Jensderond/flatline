@@ -37,6 +37,12 @@ this text differ, this text wins.
   is drawn low. The costliest causes are labelled on the line, and dashes mark where PHP
   waits for one query or call. Dots mean nothing was measured. Selecting a finding
   highlights its part of the line.
+- **A part of the request:** dragging over the heartbeat shows only that part, as wide as the
+  whole was. The findings and the rows of the trace are those that happen in it; a repeat counts
+  the runs that are left. The big figure, the layers and the cost of a finding stay those of the
+  whole request. The part is named beside the tabs. That button, a double-click on the heartbeat
+  and Esc show everything again, and so does another request. Dragging in a part goes further in.
+  A comparison is always about whole requests.
 - **Big figure:** total duration, large, with counts of queries, spans, templates and file
   lookups beside it.
 - **Layer bar:** a solid bar with drips for database, templates, files, HTTP and

@@ -6,7 +6,7 @@ use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use crate::controls::{Pressed, edge_right, list, list_row, tile_in};
 use crate::state::{Pane, State};
 use crate::theme::*;
-use crate::{menu, names};
+use crate::{menu, names, part};
 
 pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let selected = state.finding().map(|finding| &finding.id);
@@ -17,11 +17,14 @@ pub fn view(state: &State, analysis: &Analysis, layout: &Layout) -> El {
     let mut members = 0;
     let mut seen_dev = false;
     let mut after_group = false;
-    for item in analysis.list() {
+    let part = state.part();
+    for item in part::listed(analysis, part.as_ref()) {
         let row = match item {
             ListItem::Group(group) => {
-                members = group.findings.len();
-                head(analysis, group, reds)
+                let shown = group.findings.iter().map(|i| &analysis.findings[*i]);
+                let shown: Vec<&Finding> = shown.filter(|finding| part::is_in(finding, part.as_ref())).collect();
+                members = shown.len();
+                head(group, &shown, reds)
             }
             ListItem::Finding(finding) => {
                 if finding.dev && !seen_dev {
@@ -216,8 +219,8 @@ fn child(finding: &Finding, look: Look) -> El {
     pressable(shape, finding, look)
 }
 
-/// The template that its findings stand under, with what they cost together.
-fn head(analysis: &Analysis, group: &Group, reds: Reds) -> El {
+/// The template that its findings stand under, with what they cost together. `shown`: those in the list.
+fn head(group: &Group, shown: &[&Finding], reds: Reds) -> El {
     let look = Look {
         on: false,
         active: false,
@@ -228,14 +231,14 @@ fn head(analysis: &Analysis, group: &Group, reds: Reds) -> El {
         .color(color(INK))
         .truncate();
     let under = format!(
-        "{} renders, {} findings",
+        "{} renders, {}",
         texts::count(group.renders),
-        group.findings.len()
+        texts::counted(shown.len(), "finding", "findings")
     );
     let cost = text(texts::time(group.cost_ms))
         .font(figures(14.0, 18.0, 700.0))
         .color(color(INK));
-    let first = group.findings.first().map(|i| analysis.findings[*i].id.clone());
+    let first = shown.first().map(|finding| finding.id.clone());
     row()
         .key(format!("group-{}", group.template))
         .h(44.0)

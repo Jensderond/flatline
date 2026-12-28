@@ -1,5 +1,6 @@
 //! The heartbeat: how much starts at every moment of the request, drawn as an ECG.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Finding, Heartbeat, Kind, Layer, ListItem, Place, Range, texts};
@@ -8,7 +9,7 @@ use rune::{El, Shape, TextStyle, Tx, col, el, text};
 use crate::state::State;
 use crate::tabs::{self, Tab};
 use crate::theme::*;
-use crate::{compare, lanes, names, trace};
+use crate::{compare, lanes, names, part, trace};
 
 /// Room under the line for the time, and above it for the causes.
 pub(crate) const AXIS: f32 = 24.0;
@@ -199,31 +200,54 @@ fn part_of(points: &[[f32; 2]], [from, to]: Stretch) -> Vec<[f32; 2]> {
 /// Places in the chart for moments of the request.
 #[derive(Clone, Copy)]
 pub(crate) struct Scale {
+    /// At the left edge: 0, unless only a part is shown.
+    pub from_ms: f64,
+    /// What the width stands for.
     pub total_ms: f64,
     pub width: f32,
 }
 
 impl Scale {
     /// The heartbeat, and the trace under it.
-    pub fn of(analysis: &Analysis, layout: &Layout) -> Self {
+    pub fn of(state: &State, analysis: &Analysis, layout: &Layout) -> Self {
+        let part = state.part();
         Self {
-            total_ms: total_ms(analysis),
+            from_ms: part.map_or(0.0, |part| part.start_ms),
+            total_ms: part.map_or(total_ms(analysis), |part| part.length()),
             width: layout.right,
         }
     }
 
     pub fn x(&self, ms: f64) -> f32 {
-        (ms / self.total_ms) as f32 * self.width
+        ((ms - self.from_ms) / self.total_ms) as f32 * self.width
     }
 
     pub fn ms(&self, x: f32) -> f64 {
-        f64::from(x / self.width) * self.total_ms
+        self.from_ms + f64::from(x / self.width) * self.total_ms
+    }
+
+    fn part(&self) -> Range {
+        Range {
+            start_ms: self.from_ms,
+            end_ms: self.from_ms + self.total_ms,
+        }
+    }
+
+    /// What can be seen of these ranges.
+    fn within(&self, ranges: &[Range]) -> Vec<Range> {
+        let part = self.part();
+        let seen = ranges.iter().filter(|range| part.touches(range.start_ms, range.end_ms));
+        let cut = seen.map(|range| Range {
+            start_ms: range.start_ms.max(part.start_ms),
+            end_ms: range.end_ms.min(part.end_ms),
+        });
+        cut.collect()
     }
 
     /// Ranges with almost no room between them become one.
     fn joined(&self, ranges: &[Range]) -> Vec<Stretch> {
         let mut out: Vec<Stretch> = Vec::new();
-        for range in ranges {
+        for range in self.within(ranges) {
             let (from, to) = (self.x(range.start_ms), self.x(range.end_ms));
             match out.last_mut() {
                 Some(last) if from - last[1] <= 7.0 => last[1] = last[1].max(to),
@@ -239,15 +263,23 @@ impl Scale {
             0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0,
             10_000.0, 20_000.0, 50_000.0, 100_000.0, 200_000.0, 500_000.0,
         ];
-        let wide = STEPS.into_iter().find(|step| self.x(*step) >= 76.0);
+        let wide = STEPS
+            .into_iter()
+            .find(|step| (step / self.total_ms) as f32 * self.width >= 76.0);
         wide.unwrap_or(self.total_ms)
     }
 
     pub fn ticks(self) -> impl Iterator<Item = f64> {
-        let (step, total) = (self.step(), self.total_ms);
-        (0..)
+        let (step, end) = (self.step(), self.from_ms + self.total_ms);
+        let first = (self.from_ms / step).ceil() as u32;
+        (first..)
             .map(move |i| f64::from(i) * step)
-            .take_while(move |ms| *ms < total)
+            .take_while(move |ms| *ms < end)
+    }
+
+    /// The ticks that have a line. At the left edge there is one already.
+    pub fn lines(self) -> impl Iterator<Item = f64> {
+        self.ticks().filter(move |ms| *ms > self.from_ms)
     }
 }
 
@@ -265,7 +297,7 @@ impl Strip {
     /// Stands on `base` and is at most `height` high. `peak`: the busiest moment, if it isn't its own.
     pub fn new(analysis: &Analysis, busy: &Busy, peak: Option<f32>, scale: Scale, base: f32, height: f32) -> Self {
         let beat = &analysis.heartbeat;
-        let width = scale.x(analysis.totals.duration_ms);
+        let width = scale.x(analysis.totals.duration_ms).min(scale.width);
         let calm = !analysis.findings.iter().any(|finding| !finding.dev);
         let (line, rest) = pulse(busy, peak.unwrap_or(busy.peak()), calm, height);
         let mut line: Vec<[f32; 2]> = (0..).zip(line).map(|(x, y)| [x as f32, base - y]).collect();
@@ -311,8 +343,10 @@ impl Strip {
 }
 
 /// Everything in the chart that isn't text.
-struct Picture {
+struct Picture<'a> {
     analysis: Arc<Analysis>,
+    /// Of what is shown.
+    beat: Cow<'a, Heartbeat>,
     scale: Scale,
     /// The selected finding, and the one under the pointer.
     ranges: Vec<Range>,
@@ -322,10 +356,10 @@ struct Picture {
     reds: Reds,
 }
 
-impl Picture {
+impl Picture<'_> {
     /// `drawn` is the part of the line that is there, from 0 to 1.
     fn draw(&self, height: f32, drawn: f32) -> Shape {
-        let (scale, beat) = (self.scale, &self.analysis.heartbeat);
+        let scale = self.scale;
         let (width, base) = (scale.width, height - AXIS);
         let mut pen = Pen {
             shape: Shape::new(),
@@ -336,14 +370,21 @@ impl Picture {
             pen.rect(x, HEAD - 5.0, w, base - HEAD + 5.0, WASH);
         }
         let until = std::mem::replace(&mut pen.until, width);
-        for ms in scale.ticks().skip(1) {
+        for ms in scale.lines() {
             pen.rect(scale.x(ms).round(), HEAD, 1.0, base - HEAD, HAIR);
         }
         pen.rect(0.0, base, width, 1.0, HAIR);
         pen.until = until;
 
-        let end = scale.x(self.analysis.totals.duration_ms);
-        let strip = Strip::new(&self.analysis, &Busy::new(beat, end), None, scale, base, base - HEAD);
+        let end = scale.x(self.analysis.totals.duration_ms).min(width);
+        let strip = Strip::new(
+            &self.analysis,
+            &Busy::new(&self.beat, end),
+            None,
+            scale,
+            base,
+            base - HEAD,
+        );
         let (partial, reds) = (self.analysis.request.partial, self.reds);
         let (ink, dim) = if partial && reds == Reds::LIVE {
             (SECOND, SECOND_DIM)
@@ -488,6 +529,8 @@ fn causes(
             }
             None => (finding.cost_ms, finding.share, &finding.ranges, on),
         };
+        // Of what is shown.
+        let share = share * (analysis.totals.duration_ms / scale.total_ms).max(1.0);
         let places = scale.joined(ranges);
         if places.is_empty() || (!on && (share < CAUSE_SHARE || places.len() > CAUSE_PLACES)) {
             continue;
@@ -630,7 +673,7 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     if let Some(pinned) = compare::beside(state) {
         return Some(tip(lanes::tell(analysis, pinned, x, layout), [x, y], in_chart, layout));
     }
-    let scale = Scale::of(analysis, layout);
+    let scale = Scale::of(state, analysis, layout);
     let ms = scale.ms(x);
     // Through the rows of the trace, which say themselves what ran.
     let height = if state.tab == Tab::Trace {
@@ -641,7 +684,15 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     if y >= layout.band {
         return Some([hair(x, height, layout), el()]);
     }
-    let mut lines = vec![(texts::time(ms), TIP_TIME, INK)];
+    if let Some(dragged) = state.part.drag {
+        let end = analysis.totals.duration_ms;
+        let [from, to] = dragged.map(|x| scale.ms(x).clamp(0.0, end));
+        let (from, to) = (from.min(to), from.max(to));
+        let lines = vec![(part::name(from, to), TIP_TIME, INK), plain(texts::time(to - from))];
+        let [_, tip] = tip(lines, [x, y], in_chart, layout);
+        return Some([el(), tip]);
+    }
+    let mut lines = vec![(part::moment(ms, scale.total_ms), TIP_TIME, INK)];
     let unmeasured = analysis.heartbeat.gaps.iter();
     let (inner, template) = running(analysis, ms);
     if ms > analysis.totals.duration_ms {
@@ -715,7 +766,7 @@ fn tip(lines: Vec<TipLine>, [x, y]: [f32; 2], height_of_hair: f32, layout: &Layo
 
 /// `0`, `0.2 ms`, `250 ms`, `1.25 s`.
 fn tick(ms: f64) -> String {
-    let rounded = |value: f64| (value * 100.0).round() / 100.0;
+    let rounded = |value: f64| (value * 10_000.0).round() / 10_000.0;
     match ms {
         0.0 => "0".to_owned(),
         ms if ms >= 999.5 => format!("{} s", rounded(ms / 1000.0)),
@@ -724,7 +775,8 @@ fn tick(ms: f64) -> String {
 }
 
 const WHAT_IT_IS: &str = "The higher the line, the more queries, templates and calls start around that moment. \
-Dashes: PHP waits for one query or call. Dots: nothing was measured.";
+Dashes: PHP waits for one query or call. Dots: nothing was measured. \
+Drag to see only a part, and double-click to see all of it again.";
 
 /// Text in the chart.
 pub(crate) fn small(words: &str, ink: u32) -> El {
@@ -768,10 +820,14 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         return track(lanes::view(analysis, pinned, drawn, state.reds(), layout), layout);
     }
     let (width, height) = (layout.right, layout.band - 1.0);
-    let scale = Scale::of(analysis, layout);
-    let selected = tabs::finding(state);
-    let wrong = analysis.findings.iter().find(|finding| finding.kind == Kind::Error);
-    let error = wrong.and_then(|finding| Some(scale.x(finding.ranges.first()?.end_ms)));
+    let scale = Scale::of(state, analysis, layout);
+    let selected = tabs::finding(state).filter(|finding| part::is_in(finding, state.part().as_ref()));
+    let mut errors = analysis
+        .findings
+        .iter()
+        .filter(|finding| finding.kind == Kind::Error)
+        .filter_map(|finding| Some(finding.ranges.first()?.end_ms));
+    let error = errors.find(|ms| scale.part().touches(*ms, *ms)).map(|ms| scale.x(ms));
     let tile = error.map(|x| (x - 21.0).clamp(4.0, width - 46.0));
     let marked = tabs::marked(state, analysis);
     let row = (state.tab == Tab::Trace).then(|| trace::label(state)).flatten();
@@ -781,11 +837,15 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
     let peek = peek.and_then(|id| analysis.findings.iter().find(|finding| finding.id == *id));
     let picture = Picture {
         analysis: analysis.clone(),
+        beat: match state.part() {
+            Some(part) => Cow::Owned(analysis.heartbeat_in(part)),
+            None => Cow::Borrowed(&analysis.heartbeat),
+        },
         scale,
-        ranges: marked,
+        ranges: scale.within(&marked),
         peek: match peek {
-            Some(finding) => finding.ranges.clone(),
-            None if state.tab == Tab::Trace => trace::peek(state, analysis),
+            Some(finding) => scale.within(&finding.ranges),
+            None if state.tab == Tab::Trace => scale.within(&trace::peek(state, analysis)),
             None => Vec::new(),
         },
         brackets: causes
@@ -802,6 +862,9 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         .size(width, height)
         .shape(picture.draw(height, drawn))
         .on_press(move |state: &mut State, tx: &mut Tx| {
+            if state.is_second_click() {
+                return tx.instant();
+            }
             if let Some([x, _]) = state.pointer {
                 if state.tab == Tab::Trace {
                     trace::select_at(state, scale.ms(x));
@@ -814,6 +877,9 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
             }
             tx.instant();
         });
+    if analysis.too_large.is_none() {
+        chart = part::draggable(chart, scale);
+    }
     chart = chart.children(axis(scale, layout));
     if drawn < 1.0 {
         return chart;
@@ -855,12 +921,13 @@ pub fn view(state: &State, analysis: &Arc<Analysis>, layout: &Layout) -> El {
         chart = chart.child(words.absolute((end + 8.0).round(), layout.band - AXIS - 58.0));
     }
     for wait in &analysis.heartbeat.waits {
-        let (from, to) = (scale.x(wait.start_ms) + 6.0, scale.x(wait.end_ms));
+        let from = (scale.x(wait.start_ms) + 6.0).max(0.0);
+        let to = scale.x(wait.end_ms).min(width);
         if to - from > 62.0 {
             let words = text("waiting").font(figures(12.0, 16.0, 400.0)).color(color(SECOND));
             let x = (from + (to - from) / 2.0 - 21.0).round();
             chart = chart.child(words.absolute(x, layout.band - AXIS - rest - 21.0));
         }
     }
-    chart
+    chart.children(part::dragged(state, height - AXIS))
 }

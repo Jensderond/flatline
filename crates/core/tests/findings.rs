@@ -3,7 +3,7 @@
 mod common;
 
 use common::{close, kinds, large, only, request};
-use flatline_core::{Analysis, Check, Evidence, Finding, Kind, Layer, ListItem, Place, Queries, Trace};
+use flatline_core::{Analysis, Check, Evidence, Finding, Kind, Layer, ListItem, Place, Queries, Range, Trace};
 use serde_json::json;
 
 const AUTHOR: &str = "select * from `authors` where `id` = ? limit 1";
@@ -570,6 +570,28 @@ fn development_work_is_marked_and_comes_last() {
     );
     assert_eq!(analysis.heartbeat.starts.iter().sum::<u32>(), 1);
     assert_eq!(analysis.heartbeat.dev_starts.iter().sum::<u32>(), 13);
+    let whole = analysis.heartbeat_in(Range {
+        start_ms: 0.0,
+        end_ms: analysis.totals.duration_ms,
+    });
+    assert_eq!(whole, analysis.heartbeat);
+}
+
+#[test]
+fn the_heartbeat_of_a_part_is_as_fine_as_that_of_the_whole() {
+    let analysis = request(|r| {
+        for _ in 0..40 {
+            r.query(AUTHOR, 1.0);
+            r.php(9.0);
+        }
+    })
+    .analyze();
+    let places = |start_ms: f64, end_ms: f64| -> Vec<usize> {
+        let beat = analysis.heartbeat_in(Range { start_ms, end_ms });
+        (0..beat.starts.len()).filter(|i| beat.starts[*i] > 0).collect()
+    };
+    assert_eq!(places(0.0, analysis.totals.duration_ms).len(), 40);
+    assert_eq!(places(95.0, 135.0), [125, 375, 625, 875]);
 }
 
 #[test]

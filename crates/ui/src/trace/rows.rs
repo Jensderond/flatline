@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flatline_core::{Analysis, Evidence, Finding, Kind, Layer, Range, Tree};
@@ -16,6 +17,7 @@ const UNFOLDED: usize = 4;
 /// The row of the request itself.
 pub(super) const REQUEST: u64 = 0;
 
+#[derive(Clone)]
 pub(super) struct Line {
     /// The same for the same work in another load of the page.
     pub key: u64,
@@ -67,6 +69,25 @@ impl Line {
             _ => Part::Other,
         }
     }
+
+    /// The figures of its spans.
+    fn add_up(&mut self, tree: &Tree) {
+        let all = || self.spans.iter().map(|span| &tree.spans[*span as usize]);
+        let end = tree.duration_ms;
+        let from_ms = all().map(|span| span.start_ms).fold(end, f64::min).max(0.0);
+        let to_ms = all().map(|span| span.start_ms + span.ms).fold(0.0, f64::max).min(end);
+        let (count, ms, own_ms) = if self.what == What::Lookups {
+            let ms = all().map(|span| span.files_ms).sum();
+            (all().map(|span| span.lookups as usize).sum(), ms, ms)
+        } else {
+            let ms = tree.time(&self.spans);
+            // What ran at the same time counts once.
+            let own_ms = all().map(|span| span.own_ms).sum::<f64>().min(ms);
+            (all().map(|span| span.calls as usize).sum(), ms, own_ms)
+        };
+        (self.count, self.from_ms, self.to_ms) = (count, from_ms, to_ms);
+        (self.ms, self.own_ms) = (ms, own_ms);
+    }
 }
 
 /// The spans that did the same work, in order of their start.
@@ -94,7 +115,7 @@ pub(super) struct Rows {
     pub lines: Vec<Line>,
     /// Per span the innermost row that shows it.
     row_of: Vec<Option<u32>>,
-    pub failures: HashMap<u32, Failure>,
+    pub failures: Rc<HashMap<u32, Failure>>,
     /// Another number each time that rows are made.
     pub stamp: u64,
 }
@@ -112,6 +133,10 @@ impl Rows {
             }
             lines.push(line);
         }
+        Self::of(lines, tree, Rc::new(failures(analysis)))
+    }
+
+    fn of(lines: Vec<Line>, tree: &Tree, failures: Rc<HashMap<u32, Failure>>) -> Self {
         let mut row_of = vec![None; tree.spans.len()];
         for (at, line) in (0..).zip(&lines) {
             if matches!(line.what, What::Request | What::Work(_)) {
@@ -123,9 +148,42 @@ impl Rows {
         Self {
             lines,
             row_of,
-            failures: failures(analysis),
+            failures,
             stamp: MADE.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    /// Only what ran in this part of the request, and what that is in. A repeat counts the runs that are left, and
+    /// every row keeps its key and its number.
+    pub fn within(&self, tree: &Tree, part: &Range) -> Self {
+        let spans = tree.spans.iter();
+        let mut is_in: Vec<bool> = spans
+            .map(|span| part.touches(span.start_ms, span.start_ms + span.ms))
+            .collect();
+        for (i, span) in tree.spans.iter().enumerate().rev() {
+            if let Some(parent) = span.parent.filter(|_| is_in[i]) {
+                is_in[parent as usize] = true;
+            }
+        }
+        let lines = self.lines.iter().filter_map(|line| match line.what {
+            What::Request => Some(line.clone()),
+            What::NothingMeasured => part.touches(line.from_ms, line.to_ms).then(|| line.clone()),
+            _ => {
+                let left = line.spans.iter().copied().filter(|span| is_in[*span as usize]);
+                let left: Vec<u32> = left.collect();
+                match left.len() {
+                    0 => None,
+                    all if all == line.spans.len() => Some(line.clone()),
+                    _ => {
+                        let mut line = line.clone();
+                        line.spans = left;
+                        line.add_up(tree);
+                        Some(line)
+                    }
+                }
+            }
+        });
+        Self::of(lines.collect(), tree, self.failures.clone())
     }
 
     pub fn position(&self, key: u64) -> Option<usize> {
@@ -450,7 +508,6 @@ impl<'a> Builder<'a> {
 
     /// `seen`: how many rows there are already with the same name in the same parent.
     fn line(&self, parent: &Line, what: What, spans: Vec<u32>, seen: &mut HashMap<u64, usize>) -> Line {
-        let all = || spans.iter().map(|span| &self.tree.spans[*span as usize]);
         let name = match what {
             // Which of the tables comes first says nothing about lookups of the schema.
             What::Work(work) if self.tree.works[work as usize].schema => under(parent.key, &"schema"),
@@ -472,33 +529,22 @@ impl<'a> Builder<'a> {
         };
         let hides_marked = matches!(what, What::Work(_)) && spans.iter().any(|span| self.around[*span as usize]);
         let once = spans.len() == 1 && parent.depth + 1 < UNFOLDED;
-        let (ms, own_ms) = if lookups {
-            let ms = all().map(|span| span.files_ms).sum();
-            (ms, ms)
-        } else {
-            let ms = self.tree.time(&spans);
-            // What ran at the same time counts once.
-            (ms, all().map(|span| span.own_ms).sum::<f64>().min(ms))
-        };
-        let end = self.tree.duration_ms;
-        Line {
+        let mut line = Line {
             key,
             depth: parent.depth + 1,
             what,
-            count: if lookups {
-                all().map(|span| span.lookups as usize).sum()
-            } else {
-                all().map(|span| span.calls as usize).sum()
-            },
+            count: 0,
             nth: None,
-            from_ms: all().map(|span| span.start_ms).fold(end, f64::min).max(0.0),
-            to_ms: all().map(|span| span.start_ms + span.ms).fold(0.0, f64::max).min(end),
-            ms,
-            own_ms,
+            from_ms: 0.0,
+            to_ms: 0.0,
+            ms: 0.0,
+            own_ms: 0.0,
             open: (content && !lookups).then(|| self.is_open(key, once || hides_marked)),
             marked,
             spans,
-        }
+        };
+        line.add_up(self.tree);
+        line
     }
 
     fn is_open(&self, key: u64, normally: bool) -> bool {

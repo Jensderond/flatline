@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use flatline_core::{Analysis, Finding, Kind, Layer, NOT_RECORDED, TreeSpan, Work, shorten, texts};
+use flatline_core::{Analysis, Finding, Kind, Layer, NOT_RECORDED, Range, TreeSpan, Work, shorten, texts};
 use rune::{El, GrowthSpec, Icon, ScrollSpec, Shape, Span, TextStyle, Tx, col, el, rich, row, text};
 
 use super::rows::{Line, Rows, What};
@@ -98,7 +98,9 @@ fn head(state: &State, analysis: &Analysis, selected: &Line, layout: &Layout) ->
     let title = match finding(state) {
         Some(finding) => {
             let kind = finding.kind.label();
-            let words = format!("Marked: {kind}{}", figures_of(analysis, finding));
+            // The rows of a part add up to less.
+            let whole = if state.part().is_some() { " in all" } else { "" };
+            let words = format!("Marked: {kind}{}{whole}", figures_of(analysis, finding));
             let start = "Marked: ".len();
             let strong = Span::new(start, start + kind.len()).weight(700.0).color(color(INK));
             rich(words, vec![strong]).font(SMALL).color(color(SOFT))
@@ -254,7 +256,8 @@ fn line(state: &State, rows: &Rc<Rows>, at: usize, layout: &Layout) -> El {
     let bars = el().absolute(layout.left, 0.0).size(layout.right, ROW).shape(bars(
         analysis,
         line,
-        Scale::of(analysis, layout),
+        Scale::of(state, analysis, layout),
+        state.part(),
         finding(state).is_some(),
         on || over,
         state.reds(),
@@ -308,7 +311,7 @@ fn select(state: &mut State, key: u64) {
 /// The row of what ran at the moment that the pointer is at in the heartbeat.
 fn under_pointer(state: &State, analysis: &Analysis, rows: &Rows, layout: &Layout) -> Option<usize> {
     let [x, _] = state.pointer.filter(|[_, y]| *y < layout.band)?;
-    let ms = Scale::of(analysis, layout).ms(x);
+    let ms = Scale::of(state, analysis, layout).ms(x);
     // While a request is coming in, the line goes on after what is there.
     (ms <= analysis.totals.duration_ms).then(|| rows.at(&analysis.tree, ms))
 }
@@ -387,10 +390,18 @@ fn request_name(analysis: &Analysis) -> String {
 
 /// A bar for each time that it ran. Several renders that were recorded together have only a frame from the first to the
 /// last, because when they ran in between isn't known. Dots stand for a total, or for nothing measured at all.
-fn bars(analysis: &Analysis, line: &Line, scale: Scale, has_finding: bool, plain: bool, reds: Reds) -> Shape {
+fn bars(
+    analysis: &Analysis,
+    line: &Line,
+    scale: Scale,
+    part: Option<Range>,
+    has_finding: bool,
+    plain: bool,
+    reds: Reds,
+) -> Shape {
     let mut shape = Shape::new();
     if !plain {
-        for ms in scale.ticks().skip(1) {
+        for ms in scale.lines() {
             shape = shape.rect([scale.x(ms).round(), 0.0, 1.0, ROW], color(HAIR));
         }
     }
@@ -407,7 +418,10 @@ fn bars(analysis: &Analysis, line: &Line, scale: Scale, has_finding: bool, plain
         let x = scale.x(start).clamp(0.0, scale.width - 1.6);
         [x, scale.x(end).clamp(x + 1.6, scale.width)]
     };
-    let spans = || line.spans.iter().map(|span| &analysis.tree.spans[*span as usize]);
+    // What is around the spans in a part can itself be outside it.
+    let is_seen = |span: &&TreeSpan| part.is_none_or(|part| part.touches(span.start_ms, span.start_ms + span.ms));
+    let all = || line.spans.iter().map(|span| &analysis.tree.spans[*span as usize]);
+    let spans = || all().filter(is_seen);
     let is_frame = |span: &TreeSpan| !dotted && span.shared_ms.is_some();
     for span in spans().filter(|span| is_frame(span)) {
         let [x, end] = place(span.start_ms, span.start_ms + span.ms);

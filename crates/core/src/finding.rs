@@ -11,6 +11,17 @@ pub struct Range {
     pub end_ms: f64,
 }
 
+impl Range {
+    pub fn length(&self) -> f64 {
+        self.end_ms - self.start_ms
+    }
+
+    /// Whether something that ran from `start_ms` to `end_ms` was at least partly within it.
+    pub fn touches(&self, start_ms: f64, end_ms: f64) -> bool {
+        start_ms <= self.end_ms && end_ms >= self.start_ms
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
