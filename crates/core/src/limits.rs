@@ -41,6 +41,22 @@ pub const COMPANY: f64 = 0.05;
 /// A gap mentions file lookups when they can be more than this part of it.
 pub const LOOKUPS_IN_GAP: f64 = 0.05;
 
+/// A PHP function is only shown with this many samples and this part of a load: fewer say nothing.
+pub const FEWEST_SAMPLES: usize = 4;
+pub const LEAST_OF_LOAD: f64 = 0.02;
+/// A function with this part of the samples is the page itself, under whatever name.
+pub const WHOLE_PAGE: f64 = 0.95;
+/// It gets no line when what it calls has this part of its time.
+pub const EXPLAINED: f64 = 0.5;
+/// How many levels of what a function calls the text shows below it.
+pub const FUNCTION_LEVELS: usize = 2;
+/// Time between two samples. With less the add-on loses a part of the traces.
+pub const USUAL_INTERVAL_MS: f64 = 10.0;
+/// With fewer loads than this the small functions are a guess.
+pub const SAMPLED_LOADS: usize = 20;
+/// A request has no samples in its first milliseconds, so one that is quicker than this has few or none.
+pub const SAMPLED_FROM_MS: f64 = 40.0;
+
 /// As many traces as the add-on lets Jaeger keep, and as many as Flatline reads of them when it starts.
 pub const KEPT: usize = 100;
 /// A project can let Jaeger keep more. So many requests, without what they did, is as far as the commands look back.

@@ -1,5 +1,6 @@
 //! The analysis as text.
 
+pub mod functions;
 pub mod pages;
 
 use std::fmt::Write as _;

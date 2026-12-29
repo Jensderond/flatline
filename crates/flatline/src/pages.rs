@@ -456,7 +456,7 @@ fn is_same_address(a: &Request, b: &Request) -> bool {
 
 /// The newest loads of each page, in the order in which the pages were loaded. `found`: the newest first. Without `pages`
 /// those are all pages that answered with 2xx.
-fn newest(found: Vec<Finished>, pages: &[Page], last: usize) -> Result<Vec<Vec<Finished>>, String> {
+pub fn newest(found: Vec<Finished>, pages: &[Page], last: usize) -> Result<Vec<Vec<Finished>>, String> {
     let mut groups: Vec<Vec<Finished>> = Vec::new();
     for one in found {
         let request = &one.request;
@@ -559,7 +559,7 @@ fn of_traces(jaeger: &Jaeger, site: &Site, found: &[Finished], ids: &[String]) -
 }
 
 /// A few at a time: Jaeger copies a whole trace for every question.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     const AT_ONCE: usize = 4;
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());

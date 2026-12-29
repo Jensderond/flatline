@@ -11,6 +11,7 @@ One page:
   flatline requests <project> [page]           list the last requests, with their trace IDs
   flatline inspect <project> [request]         print the findings of one request
   flatline compare <project> <before> [after]  print what got better or worse
+  flatline functions <project> <page>          list the PHP functions that take the time
 
 All pages at once:
   flatline summary <project>                   add up the findings of all pages
@@ -92,6 +93,30 @@ also fills caches.
 With 3 loads or more on each side it says faster or slower only when the times of both sides don’t
 overlap. Fewer queries, templates or file lookups are said when all loads agree on it.";
 
+const FUNCTIONS: &str = "\
+Lists the PHP functions that take the most time of a page. That is time which no query, template or
+file lookup explains, such as what a plugin does.
+
+  flatline functions <project> <page | id,id,…>
+
+It comes from samples: every 10 ms the add-on writes down what PHP is doing. One load has few of
+them, so this adds up the last 20 loads of the page. It is an estimate. A request has no samples in
+its first 30 ms or so: that time is divided over the functions, which matters for a quick page.
+
+Turn it on in the folder of the project, and load the page 20 times:
+
+  ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=true \\
+    --otel-php-inferred-spans-sampling-interval=10ms
+  ddev restart
+
+Turn it off again with --otel-php-inferred-spans-enabled=false and ddev restart: it makes the page
+slower. Don’t sample more often than every 10 ms, because then parts of the traces get lost.
+
+  --last 40   the last 40 loads. More loads make small functions more certain
+  --json      for scripts
+
+  flatline functions my-site /news";
+
 const SUMMARY: &str = "\
 Adds up the findings of all pages that Jaeger has, so that you see what costs the site the most.
 
@@ -147,6 +172,7 @@ pub fn of(command: Option<&str>) -> &'static str {
         Some("requests") => REQUESTS,
         Some("inspect") => INSPECT,
         Some("compare") => COMPARE,
+        Some("functions") => FUNCTIONS,
         Some("summary") => SUMMARY,
         Some("save") => SAVE,
         Some("sets") => SETS,
@@ -187,6 +213,7 @@ mod tests {
             Some("requests"),
             Some("inspect"),
             Some("compare"),
+            Some("functions"),
             Some("summary"),
             Some("save"),
             Some("sets"),

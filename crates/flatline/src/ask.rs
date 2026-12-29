@@ -247,13 +247,7 @@ impl Pair {
             return Err(format!("{} is on both sides.", load.trace_id));
         }
         let (was, now) = (&before.middle, &after.middle);
-        if !same_page(&was.request, &now.request) {
-            return Err(format!(
-                "these are two different pages: {} and {}.",
-                was.request.full_address(),
-                now.request.full_address()
-            ));
-        }
+        same_page_or(&was.request, &now.request)?;
         let mut result = compare(was, now);
         if !is_pinned {
             let texts = [&mut result.headline, &mut result.summary, &mut result.note];
@@ -496,6 +490,27 @@ pub fn analyse(jaeger: &Jaeger, site: &Site, id: &str, started_at_ms: Option<u64
         return Ok(Analysis::too_large(&outline));
     }
     Ok(Analysis::new(&wait_for(jaeger, id, started_at_ms)?, site))
+}
+
+/// The trace itself, which has to be small enough to read.
+pub fn trace(jaeger: &Jaeger, id: &str, started_at_ms: Option<u64>) -> Result<Trace, String> {
+    let too_large = jaeger.too_large(id, started_at_ms).map_err(|error| error.to_string())?;
+    match too_large {
+        Some(_) => Err(format!("the trace {id} is too large to read.")),
+        None => wait_for(jaeger, id, started_at_ms),
+    }
+}
+
+/// Says which two pages these are when they aren't the same.
+pub fn same_page_or(one: &Request, other: &Request) -> Result<(), String> {
+    if same_page(one, other) {
+        return Ok(());
+    }
+    Err(format!(
+        "these are two different pages: {} and {}.",
+        one.full_address(),
+        other.full_address()
+    ))
 }
 
 /// One that Jaeger has just named.

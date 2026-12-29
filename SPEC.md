@@ -112,7 +112,7 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Many file lookups | ≥ 200 lookups, or one path looked up ≥ 10 times |
 | Slow or failed HTTP call | ≥ 200 ms, or an error |
 | Error | an exception or failed span |
-| Unexplained PHP time | a stretch of ≥ 100 ms without any span |
+| Unexplained PHP time | a stretch of ≥ 100 ms without any span; samples of PHP functions are none |
 | Schema lookups (`dev`) | the page asks the database for its table structure |
 | Large page | an answer with status 2xx is ≥ 500 kB of HTML, before compression |
 
@@ -173,6 +173,13 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
   were saved. Which pages are faster or slower, the sums, each finding over all pages, and what was left out and why. It
   says how many pages differ by chance with 3 loads. `--page` shows one page in full.
 - `sets`: lists the saved sets, or removes one.
+- `functions`: which PHP functions take the time of a page, from the samples of its last 20 loads. The samples are counted,
+  because adding up the lengths of their spans misses what is called often and is quick each time. Each function has its
+  time with all that it calls, how far off that easily is, and the template it runs in most. One that is nearly always
+  part of another stands below it. Left out: what every page goes through (the framework that passes on the request, compiled
+  templates), and waiting for the database and other servers. It says when there are too few loads, when loads lost their
+  samples or a part of their data (those are left out), when samples are closer together than 10 ms, and how to turn
+  sampling on and off. Only on the command line.
 - The commands look back 1,000 requests, for who lets Jaeger keep more than 100.
 - `skill`: a skill for coding agents. It is only written to `~/.claude/skills` when asked for with `--install`.
 

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::model::Model;
 use crate::secrets::{address_without_credentials, without_credentials};
 
 /// The spans of one request, in order of their start.
@@ -194,6 +195,10 @@ impl Trace {
 
     pub fn span_count(&self) -> usize {
         self.spans.len()
+    }
+
+    pub fn duration_ms(&self) -> f64 {
+        Model::new(self).duration() as f64 / 1e6
     }
 
     /// False while spans are missing: the request's own one, or the parent of another.

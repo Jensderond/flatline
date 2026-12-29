@@ -166,6 +166,22 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
   5 loads that is 2 of 252.
 - Asking Jaeger for the requests' own spans costs 0.06 s for 366 requests (7.6 MB), so looking back 1,000 is no problem.
 
+## Which PHP functions take the time (2026-12-29)
+
+- OpenTelemetry's distro for PHP can take samples of the PHP call stack. **Adding up the length of those spans fails**: a
+  function that is called often and briefly is missed. Counting the moments works.
+- A sample only makes a span when it differs from the one before. A function written in PHP stays open until a later sample
+  doesn't see it any more, but one of PHP itself (`finfo_file`) ends at once. So "1 + length" counts the first kind twice. A
+  sample that sees only the caller again makes no span at all: that time is where the caller is open and nothing in it is.
+- Spans of one sample start some 0.02 ms after each other. Two samples are 10.2 to 13 ms apart when 10 was asked for.
+- Against exact times, over 20 loads of a Craft page with a Formie form and icons: 78 ms was found as 71, 42 as 49, 33 as 36,
+  24 as 22, 21 as 26, 20 as 16, 19 as 17. Laravel's `Str::markdown`: 25 as 30, on a page of 45 ms.
+- Shorter than 10 ms loses data: at 5 ms 1 of 8 traces was whole, at 2 ms none. The cause isn't known.
+- The first 30 ms or so of a request have no samples. Dividing that time over the functions came closer than leaving it out
+  on the Craft page, and made no difference on the quick one.
+- Taking samples costs about 15% (182 to 209 ms), so measure without.
+- Turning it on or off needs `ddev restart`.
+
 ## Updating itself (2026-12-29)
 
 - **Rune has an updater of its own** (`rune-update`): it reads GitHub's releases, checks the signature, swaps the app in one

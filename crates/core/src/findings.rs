@@ -12,6 +12,7 @@ use crate::intervals::{Interval, burst_intervals, clip, covered, gaps, merge, ms
 use crate::limits;
 use crate::loops;
 use crate::model::{Call, Model, NOT_RECORDED, Query, Role, Template, are_identical, calls_of};
+use crate::samples::is_sample;
 use crate::sql;
 use crate::texts;
 
@@ -828,9 +829,14 @@ fn has_company(alone: u64, cost: u64) -> bool {
     (alone as f64) < cost as f64 * (1.0 - limits::COMPANY)
 }
 
-/// Whether a span says what PHP was doing. The request's own spans only say that it ran.
+/// Whether a span says what PHP was doing. The request's own spans only say that it ran, and a sample is one moment of
+/// it: with those the finding has to stay the same as without.
 fn explains(model: &Model, span: usize) -> bool {
-    model.roles[span] != Role::Request
+    match model.roles[span] {
+        Role::Request => false,
+        Role::Php => !is_sample(&model.trace.spans[span]),
+        _ => true,
+    }
 }
 
 /// Stretches of the request without any span.

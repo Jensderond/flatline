@@ -627,7 +627,7 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
         (Evidence::Gap { .. }, _) if context.totals.templates.is_none() => {
             vec![format!("Measure templates first: {INSIGHTS_ON}")]
         }
-        (Evidence::Gap { .. }, _) => one("Profile this stretch with Xdebug or XHProf."),
+        (Evidence::Gap { .. }, _) => one("See which PHP functions take this time: flatline functions --help says how. Xdebug or XHProf can tell more."),
         (Evidence::Page { .. }, _) => vec![
             "Look in the source of the page for what takes the most room: images and SVGs inside the HTML, styles, scripts or JSON, a menu that is in it more than once, or a long list.".to_owned(),
             "Put images, styles and scripts in files of their own, use an SVG that repeats with <use>, and show fewer items per page.".to_owned(),

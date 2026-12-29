@@ -211,6 +211,28 @@ without it you get the whole trace, which is long.
 `flatline compare --help` explains the options of `compare`, and so on for each
 command.
 
+### Which PHP functions take the time
+
+Queries and templates don't say what a plugin does in PHP. For that the add-on
+can write down every 10 ms what PHP is doing. Turn it on in the folder of your
+site:
+
+```bash
+ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=true --otel-php-inferred-spans-sampling-interval=10ms
+ddev restart
+```
+
+Load the page 20 times, and add up what was seen:
+
+```bash
+flatline functions my-site /news
+```
+
+This lists the functions with about how long each takes, and in which template
+that is. It is an estimate: more loads make it better. It also makes the page
+slower, so turn it off when you are done, with
+`--otel-php-inferred-spans-enabled=false` and `ddev restart`.
+
 ### All pages at once
 
 A small template on every page can cost your site more than the slowest query of

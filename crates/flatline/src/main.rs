@@ -2,6 +2,7 @@
 
 mod ask;
 mod awake;
+mod functions;
 mod help;
 mod live;
 mod local;
@@ -18,7 +19,7 @@ mod web;
 
 use std::process::ExitCode;
 
-use flatline_core::Sets;
+use flatline_core::{Sets, limits};
 
 const TRY_HELP: &str = "`flatline --help` shows what you can type.";
 
@@ -32,6 +33,7 @@ enum Command {
     Requests(ask::Requests),
     Inspect(ask::Inspect),
     Compare(ask::Compare),
+    Functions(functions::Asked),
     Summary(pages::Summary),
     Save(pages::Save),
     Sets(pages::SetsAsked),
@@ -77,6 +79,7 @@ fn main() -> ExitCode {
         Command::Requests(asked) => ask::requests(&asked).map(|output| print::to_stdout(&output)),
         Command::Inspect(asked) => ask::inspect(&asked).map(|output| print::to_stdout(&output)),
         Command::Compare(asked) => ask::compare_two(&asked).map(|output| print::to_stdout(&output)),
+        Command::Functions(asked) => functions::answer(&asked).map(|output| print::to_stdout(&output)),
         Command::Summary(asked) => pages::summary(&asked).map(|output| print::to_stdout(&output)),
         Command::Save(asked) => pages::save(&asked).map(|output| print::to_stdout(&output)),
         Command::Sets(asked) => pages::list_or_remove(&asked).map(|output| print::to_stdout(&output)),
@@ -108,6 +111,7 @@ fn read(words: &[String]) -> Result<Command, String> {
         Some(("requests", rest)) => read_requests(rest).map(Command::Requests),
         Some(("inspect", rest)) => read_inspect(rest).map(Command::Inspect),
         Some(("compare", rest)) => read_compare(rest).map(Command::Compare),
+        Some(("functions", rest)) => read_functions(rest).map(Command::Functions),
         Some(("summary", rest)) => read_summary(rest).map(Command::Summary),
         Some(("save", rest)) => read_save(rest).map(Command::Save),
         Some(("sets", rest)) => read_sets(rest).map(Command::Sets),
@@ -283,6 +287,34 @@ const LAST: &str = "--last needs a number, as in --last 5.";
 
 fn not_a_page(word: &str) -> String {
     format!("“{word}” isn’t a page: that is /path, host/path or an address.")
+}
+
+fn read_functions(words: &[String]) -> Result<functions::Asked, String> {
+    let (last, words) = take_number(words, "--last", LAST)?;
+    let (options, rest) = sort("functions", &words, &["--json", "--last"])?;
+    let (project, which) = match rest[..] {
+        [] => return Err(needs_project("functions")),
+        [_] => return Err("functions needs a page, as in `flatline functions my-site /news`.".to_owned()),
+        [project, which] => (project, which),
+        [_, _, word, ..] => {
+            return Err(format!(
+                "functions takes a project and one page, so “{word}” is too much."
+            ));
+        }
+    };
+    let which = match (ask::Page::read(which), trace_ids(which)) {
+        (Some(page), _) => functions::Which::Page(page, last.unwrap_or(limits::SAMPLED_LOADS)),
+        (None, Some(_)) if last.is_some() => {
+            return Err("--last can’t go with trace IDs: those say which loads it is.".to_owned());
+        }
+        (None, Some(ids)) => functions::Which::Traces(ids),
+        (None, None) => return Err(not_a_page(which)),
+    };
+    Ok(functions::Asked {
+        project: project.to_owned(),
+        which,
+        json: !options.is_empty(),
+    })
 }
 
 fn read_summary(words: &[String]) -> Result<pages::Summary, String> {
@@ -509,6 +541,18 @@ mod tests {
             typed("compare lab before --page /yarn after-2 --json"),
             Ok(Command::Compare(of_page))
         );
+        let functions = |which: functions::Which, json: bool| {
+            let project = "lab".to_owned();
+            Ok(Command::Functions(functions::Asked { project, which, json }))
+        };
+        let of_page = |last: usize| functions::Which::Page(page("/yarn"), last);
+        assert_eq!(typed("functions lab /yarn"), functions(of_page(20), false));
+        assert_eq!(
+            typed("functions lab /yarn --last 40 --json"),
+            functions(of_page(40), true)
+        );
+        let ids = functions::Which::Traces(["a1", "a2"].map(str::to_owned).to_vec());
+        assert_eq!(typed("functions lab a1,a2"), functions(ids, false));
         let summary = |last: usize, json: bool| {
             let project = "lab".to_owned();
             Ok(Command::Summary(pages::Summary { project, last, json }))
@@ -596,6 +640,10 @@ mod tests {
             ("compare lab a1 --page /yarn", "for a saved set"),
             ("compare lab before --page", "--page /news"),
             ("compare lab before --page yarn", "“yarn” isn’t a page"),
+            ("functions lab", "needs a page"),
+            ("functions lab yarn", "“yarn” isn’t a page"),
+            ("functions lab /yarn /wool", "“/wool”"),
+            ("functions lab a1 --last 3", "can’t go with trace IDs"),
             ("summary", "name of a running project"),
             ("summary lab /yarn", "“/yarn”"),
             ("save lab", "needs a name"),
