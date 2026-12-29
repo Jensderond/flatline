@@ -548,9 +548,12 @@ async fn a_tab_only_pins_requests_that_it_has() {
         pin(&mut socket, Some(unknown), None).await;
     }
     let mut refused = 0;
-    while refused < 4 {
+    let mut has_list = false;
+    // On a busy machine its list can come after all of those.
+    while refused < 4 || !has_list {
         let news = next(&mut socket).await;
         refused += usize::from(news["pin_problem"] == NOT_HERE);
+        has_list |= news["order"].as_array().unwrap().contains(&"shop-2".into());
     }
     assert!(
         mac.lock()
