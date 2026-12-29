@@ -2,6 +2,10 @@
 
 pub fn take_over() {}
 
+pub fn open_the_app() -> bool {
+    false
+}
+
 pub fn renew_skill() {}
 
 pub fn in_the_background() {}

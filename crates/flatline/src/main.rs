@@ -99,6 +99,7 @@ fn main() -> ExitCode {
             print::to_stdout(concat!("flatline ", env!("CARGO_PKG_VERSION")));
             Ok(())
         }
+        Command::Window if update::open_the_app() => Ok(()),
         Command::Window => {
             awake::stay_awake();
             update::renew_skill();

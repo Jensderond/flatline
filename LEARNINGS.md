@@ -164,3 +164,8 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
   `excluded_sibling_binaries`.
 - Releases only have Apple's signature and no key of our own: a key that gets lost would mean no more updates for anyone.
 - To test it, never use the name of the app to quit it: your own Flatline has the same one. Use the process.
+- **macOS only lets an app replace itself when macOS opened it.** Started from a terminal, the terminal is the one that
+  changes the app, and it isn't allowed to ("Operation not permitted"). Only apps that Apple has checked are protected like
+  this, so a local build doesn't show it. That is why `update.rs` lets `open` start Flatline for that step.
+- To test with a downloaded app, mark it as Finder does after dragging it (`com.apple.quarantine` with `01c3`). Otherwise
+  macOS runs it from a hidden copy that can't be replaced.

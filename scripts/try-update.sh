@@ -76,7 +76,7 @@ in_the_browser() {
 }
 
 by_quitting() {
-  start "$program"
+  start FLATLINE_OPENED=1 "$program"
   until_true 60 is_ready || fail 'the window downloads it'
   ! is_new || fail 'but leaves the app as it is while it is open'
   quit "$started"
@@ -92,7 +92,7 @@ with_the_button() {
   # On a release that isn't there, so that it only stands by.
   start FLATLINE_RELEASES_AT=http://127.0.0.1:9 "$program" web --no-open --port 41792
   web=$started
-  start FLATLINE_PRESS_UPDATE=1 "$program"
+  start FLATLINE_OPENED=1 FLATLINE_PRESS_UPDATE=1 "$program"
   until_true 60 is_new || fail 'the button puts it in place'
   until_true 20 is_gone "$started" || fail 'the old one goes'
   until_true 20 others "$web" >/dev/null || fail 'the new one opens'
@@ -106,7 +106,7 @@ with_the_button() {
 }
 
 of_a_stranger() {
-  start "$program"
+  start FLATLINE_OPENED=1 "$program"
   until_true 60 grep -q 'GET .*new.tar.zst.* 200' "$work/served" || fail 'it is downloaded'
   sleep 5
   ! is_ready && ! is_new || fail 'an app that isn’t signed by us is refused'

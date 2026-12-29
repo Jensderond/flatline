@@ -1,20 +1,29 @@
 //! Keeps Flatline up to date from its releases on GitHub.
 //!
 //! The window downloads a new version in the background and puts it in place when it quits, or at once when asked to.
-//! `flatline web` has no window to ask, so it puts it in place for the next start. `rune-update` does the work. It only
-//! takes an app that Apple has checked, with our name and signed by our team, so a stranger's file on GitHub isn't enough.
+//! `flatline web` has no window to ask, so it puts it in place for the next start. `rune-update` does the work.
+//!
+//! macOS only lets Flatline replace itself when macOS opened it. Started in a terminal, it is the terminal that would do
+//! it, and that isn't allowed. So then Flatline asks macOS to open it.
+//!
+//! It only takes an app that Apple has checked, with our name and signed by our team, so a stranger's file on GitHub isn't enough.
 
-use std::path::Path;
+use std::os::unix::process::parent_id;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use flatline_ui::{Leave, Snapshot, Source, Update, Waker};
 use rune_update::config::UpdaterConfig;
 use rune_update::engine::UpdateEngine;
-use rune_update::feed::{Feed, GitHubReleasesFeed};
+use rune_update::feed::{Feed, FeedOutcome, GitHubReleasesFeed};
 use rune_update::hooks::UpdateHooks;
 use rune_update::machine::{Target, View};
-use rune_update::macos::{MacPlatform, MacUpdateConfig, SupervisorOptions, receipt, run_if_asked_with};
+use rune_update::macos::{
+    MacPlatform, MacUpdateConfig, SupervisorOptions, bundle_info, bundle_root_from_exe, receipt, run_if_asked_with,
+};
+use rune_update::model::{InstallKind, TargetArch, TargetOs, TargetPlatform};
 use rune_update::platform::Platform;
 use rune_update::service::{Answer, QuitDecision, Ticket, UpdaterService};
 use rune_update::store::FileUpdateStore;
@@ -31,6 +40,49 @@ const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 /// The name of the program in the app, which is also that of `flatline web`.
 const PROGRAM: &str = "flatline";
 
+/// What `flatline web` starts Flatline with, for the step that macOS has to open it for.
+const PUT_IN_PLACE: &str = "--put-update-in-place";
+/// Tells a Flatline that macOS opened it, so that it doesn't ask for that again.
+const OPENED: &str = "FLATLINE_OPENED";
+/// Where the data is. macOS doesn't take them along by itself.
+const TAKEN_ALONG: &[&str] = if cfg!(debug_assertions) {
+    &["HOME", "DOCKER_HOST", "FLATLINE_RELEASES_AT"]
+} else {
+    &["HOME", "DOCKER_HOST"]
+};
+
+/// This program and the app it is in.
+fn app() -> Option<(PathBuf, PathBuf)> {
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let app = bundle_root_from_exe(&program)?;
+    Some((program, app))
+}
+
+/// Another Flatline, that macOS opens. Its icon comes in the Dock, also when it is only there for a moment.
+/// `options` are those of `open`, and `words` are for Flatline.
+fn opened(app: &Path, options: &[&str], words: &[&str]) -> Command {
+    let mut open = Command::new("/usr/bin/open");
+    open.arg("-n").args(options).args(["--env", &format!("{OPENED}=1")]);
+    for name in TAKEN_ALONG {
+        if let Ok(value) = std::env::var(name) {
+            open.args(["--env", &format!("{name}={value}")]);
+        }
+    }
+    open.arg(app).arg("--args").args(words);
+    open
+}
+
+/// For the window. True when macOS opens it, so that this one can stop.
+pub fn open_the_app() -> bool {
+    let by_macos = parent_id() == 1 || std::env::var_os(OPENED).is_some();
+    // During an update the version before this one opens it, and waits for its window.
+    let by_an_update = std::env::var_os("RUNE_UPDATE_READY_FD").is_some();
+    if !IS_RELEASE || by_macos || by_an_update {
+        return false;
+    }
+    app().is_some_and(|(_, app)| opened(&app, &[], &[]).status().is_ok_and(|status| status.success()))
+}
+
 /// The first thing in `main`. During an update the new version runs once on its own, to take the place of the old one.
 pub fn take_over() {
     let options = SupervisorOptions {
@@ -38,6 +90,10 @@ pub fn take_over() {
         ..SupervisorOptions::default()
     };
     run_if_asked_with(|| None, options);
+    if IS_RELEASE && std::env::args().nth(1).as_deref() == Some(PUT_IN_PLACE) {
+        let done = app().is_some_and(|(program, _)| replace(&program).is_ok());
+        std::process::exit(i32::from(!done));
+    }
     flatline_ui::take_over();
 }
 
@@ -65,8 +121,7 @@ impl UpdateHooks for Quietly {
     fn on_log(&self, _: bool, _: &str) {}
 }
 
-/// `None` when this program isn't in an app.
-fn platform(program: &Path, config: &UpdaterConfig) -> Option<MacPlatform> {
+fn engine(config: &UpdaterConfig) -> (Arc<UpdateEngine>, MacUpdateConfig) {
     let (owner, name) = RELEASES;
     let feed = GitHubReleasesFeed::latest_download(owner, name);
     let mac = MacUpdateConfig::default();
@@ -80,7 +135,13 @@ fn platform(program: &Path, config: &UpdaterConfig) -> Option<MacPlatform> {
         Arc::new(UreqTransport::new()),
         Arc::new(FileUpdateStore::new(store)),
     );
-    MacPlatform::with_engine(program, config.clone(), mac, Arc::new(engine), Arc::new(Quietly))
+    (Arc::new(engine), mac)
+}
+
+/// `None` when this program isn't in an app.
+fn platform(program: &Path, config: &UpdaterConfig) -> Option<MacPlatform> {
+    let (engine, mac) = engine(config);
+    MacPlatform::with_engine(program, config.clone(), mac, engine, Arc::new(Quietly))
 }
 
 /// To try an update without GitHub and Apple: `scripts/try-update.sh`. A release doesn't have this.
@@ -216,36 +277,53 @@ impl<S: Source> Source for Updating<S> {
 
 /// Puts new versions in place while `flatline web` runs, and says so.
 pub fn in_the_background() {
-    if !IS_RELEASE {
+    let Some((_, app)) = app().filter(|_| IS_RELEASE) else {
         return;
-    }
-    std::thread::spawn(|| {
-        let config = config();
-        let program = std::env::current_exe().ok();
-        let Some(platform) = program.and_then(|program| platform(&program, &config)) else {
-            return;
-        };
+    };
+    std::thread::spawn(move || {
+        let (engine, _) = engine(&config());
         loop {
             // Without an answer, or when it can't be put in place, there is a next time.
-            if let Ok(Some(version)) = replace(&platform) {
-                println!("Flatline {version} is in place. Stop this one with Ctrl+C and start it again to use it.");
-                return;
+            if let Some(version) = newer(&engine) {
+                let is_there = || bundle_info(&app).is_ok_and(|info| info.version == version);
+                if !is_there() {
+                    // Only now, so that nothing shows in the Dock while there is nothing new.
+                    let quietly = ["-g", "-j", "-W"];
+                    opened(&app, &quietly, &[PUT_IN_PLACE]).status().ok();
+                }
+                if is_there() {
+                    println!("Flatline {version} is in place. Stop this one with Ctrl+C and start it again to use it.");
+                    return;
+                }
             }
             std::thread::sleep(EVERY);
         }
     });
 }
 
-/// The version that is in place now, if it is newer than this one.
-fn replace(platform: &MacPlatform) -> Result<Option<String>, String> {
+/// The version on GitHub, if it is newer than this one.
+fn newer(engine: &UpdateEngine) -> Option<String> {
+    let mac = TargetPlatform {
+        os: TargetOs::Macos,
+        arch: TargetArch::current()?,
+        install: InstallKind::MacosApp,
+    };
+    match engine.check_feed(mac, &[]) {
+        Ok(FeedOutcome::Available(found)) => Some(found.offer.version),
+        _ => None,
+    }
+}
+
+/// Puts the newer version in place, if there is one.
+fn replace(program: &Path) -> Result<(), String> {
+    let platform = platform(program, &config()).ok_or("not in an app")?;
     match platform.check()? {
-        Some(Target::Restart(version)) => {
+        Some(Target::Restart(_)) => {
             platform.stage(&|_, _, _| {})?;
-            platform.apply_sync()?;
-            Ok(Some(version))
+            platform.apply_sync()
         }
-        Some(Target::Installed(version)) => Ok(Some(version)),
-        Some(Target::External { .. }) | None => Ok(None),
+        Some(Target::Installed(_)) | None => Ok(()),
+        Some(Target::External { .. }) => Err("it can’t be replaced".to_owned()),
     }
 }
 
