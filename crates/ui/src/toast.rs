@@ -21,6 +21,11 @@ impl Toast {
         Self::until(words, undo, if undo { 9000 } else { 2600 }, tx)
     }
 
+    /// With more to read.
+    pub fn long(words: impl Into<String>, tx: &Tx) -> Self {
+        Self::until(words, false, 9000, tx)
+    }
+
     /// For something that isn't done yet: stays until another message takes its place.
     pub fn busy(words: impl Into<String>, tx: &Tx) -> Self {
         Self::until(words, false, 30_000, tx)

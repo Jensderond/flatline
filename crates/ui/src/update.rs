@@ -4,7 +4,6 @@ use rune::{El, Tx};
 
 use crate::controls::{Look, button, icons};
 use crate::state::State;
-use crate::theme::Layout;
 use crate::toast::Toast;
 
 /// The newer version that there is, if any.
@@ -31,6 +30,10 @@ pub enum Leave {
 
 const FAILED: &str = "The update didn’t work. This version goes on, and tries again later";
 
+fn downloaded(version: &str) -> String {
+    format!("Flatline {version} is downloaded")
+}
+
 /// Runs at the start of every frame. True when there is something else to show.
 pub(crate) fn poll(state: &mut State, tx: &mut Tx) -> bool {
     match state.source.leave() {
@@ -42,6 +45,13 @@ pub(crate) fn poll(state: &mut State, tx: &mut Tx) -> bool {
             if update == state.update {
                 return false;
             }
+            if let Update::Ready(version) = &update {
+                let words = format!(
+                    "{}. It installs when you close Flatline, or now with Update",
+                    downloaded(version)
+                );
+                state.toast = Some(Toast::long(words, tx));
+            }
             state.update = update;
         }
     }
@@ -49,17 +59,26 @@ pub(crate) fn poll(state: &mut State, tx: &mut Tx) -> bool {
 }
 
 /// In the toolbar, while there is a newer version.
-pub(crate) fn toolbar_button(state: &State, layout: &Layout) -> Option<El> {
+pub(crate) fn toolbar_button(state: &State) -> Option<El> {
     let help = match &state.update {
         Update::None => return None,
         Update::Ready(version) => {
-            format!("Restart with Flatline {version}. Without it, the next start has the new version too")
+            format!(
+                "{}. Click to install it now, or close Flatline and it installs by itself",
+                downloaded(version)
+            )
         }
         Update::ByHand(version) => {
             format!("Download Flatline {version}, and put it in Applications. From there it updates itself")
         }
     };
     let install = |state: &mut State, _: &mut Tx| state.source.install();
-    let label = layout.pick("", "Update");
-    Some(button("update", Some(&icons::UP), label, &help, Look::Normal, install))
+    Some(button(
+        "update",
+        Some(&icons::UP),
+        "Update",
+        &help,
+        Look::Normal,
+        install,
+    ))
 }

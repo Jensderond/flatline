@@ -34,6 +34,21 @@ fn a_newer_version_has_a_button_that_installs_it() {
 }
 
 #[test]
+fn it_says_once_that_it_is_downloaded_and_when_it_installs() {
+    let words = "Flatline 0.2.0 is downloaded. It installs when you close Flatline, or now with Update";
+    for size in [SMALL, LARGE] {
+        let mut window = with(Update::Ready("0.2.0".into()), size);
+        // It names the button, so that shows its name in every window.
+        assert!(window.shows(words) && window.shows("Update"));
+        window.seconds_pass(10);
+        assert!(!window.shows(words));
+        assert!(window.app.find("update").is_some());
+        // One that has to be downloaded by hand isn't there yet.
+        assert!(!with(Update::ByHand("0.2.0".into()), size).shows("is downloaded"));
+    }
+}
+
+#[test]
 fn it_is_there_without_requests_too() {
     let mut window = Window::just_opened(SMALL);
     window.snapshot.requests.clear();

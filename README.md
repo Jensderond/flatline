@@ -55,9 +55,10 @@ chmod +x ~/.local/bin/flatline
 
 ### Updates
 
-Flatline updates itself. It downloads a new version in the background and puts
-it in place when you quit. If you don't want to wait, click **Update** at the
-top of the window. `flatline web` does the same, for the next time you start it.
+Flatline updates itself. It downloads a new version in the background and says
+so. The new version installs when you close Flatline, or right away when you
+click **Update** at the top of the window. `flatline web` installs it for the
+next time you start it.
 
 It only accepts a version that Apple has checked and that is signed by the maker
 of the one you have. To turn updates off:
