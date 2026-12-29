@@ -92,7 +92,8 @@ A request counts as faster or slower from
 10% and 5 ms when a finding explains it, and otherwise from 25% and 25 ms. When a small page is "about as fast" while its
 figures moved by 25% or more, a sentence says that this is within the noise. A finding is gone when it is under its
 limit and less than half of it is left: of the time, and for findings
-measured in counts of the count too. "New" is the mirror image. A request
+measured in counts of the count too. When it is "about as fast", another number of queries, template renders or file
+lookups (from 1%) is said with it: that is no noise. "New" is the mirror image. A request
 with another outcome (failed, redirected, or with an error the pinned one doesn't have) is shown
 next to the pinned one, but nothing is called gone or faster.
 
@@ -146,17 +147,33 @@ Starting limits; they live in one place in the code so they are easy to change.
   their size.
 - Many file lookups name the path that is looked up most. When over half of the lookups that are known are in `vendor`,
   `storage` or the folders for templates, the advice says that the framework does this.
+- Files of the site that are read at least 10 times after they had already been read are named, with the template that looks
+  them up most. How often others read them isn't recorded, so the texts don't say that this template does all of it. The
+  finding of that template says it too. Only reads count for this, not checks. The advice is to read each once per request:
+  showing fewer items would hide the cause.
 
 ## Commands
 
-For scripts and coding agents; the window can do more. `flatline --help` has the options.
+For scripts and coding agents; the window can do more. `flatline <command> --help` has the options.
 
 - `requests`: the last requests, with a trace ID, host and time each. For one page also the middle time.
 - `inspect`: the findings of one request, by trace ID or as the newest load of a page. Numbered, so that `--prompt 1`
   gives the prompt of the first. `--findings` leaves out the trace, also in the JSON.
 - `compare`: two requests, or two sets of loads, of which it takes the ones in the middle. With at least 3 loads on each
   side, only whether the times of the sets overlap decides if it says faster or slower. It also lists every query that ran
-  more or less often, because what took the place of a loop is no finding.
+  more or less often, because what took the place of a loop is no finding. When the times don't differ clearly, it starts
+  with the numbers of queries, renders and lookups that do: only those where no load of one side reaches the other,
+  and without queries that only run in development when one side has more of those.
+- `summary`: the findings of all pages added up, each page with one load: the middle one of its last 5. What one fix solves
+  is one row: a template, or the queries on one table in one template. Mostly the framework's own file lookups come after
+  the rest. Also templates by their own time, and files that are read again and again.
+- `save`: keeps the last loads of all pages, of some, or exact trace IDs under a name. Of each page the whole trace of the
+  middle load and the figures of the others, readable only by the user. A name can't be a trace ID.
+- `compare` with such a name: every page with the same page of another set, or with its newest loads since then, as many as
+  were saved. Which pages are faster or slower, the sums, each finding over all pages, and what was left out and why. It
+  says how many pages differ by chance with 3 loads. `--page` shows one page in full.
+- `sets`: lists the saved sets, or removes one.
+- The commands look back 1,000 requests, for who lets Jaeger keep more than 100.
 - `skill`: a skill for coding agents. It is only written to `~/.claude/skills` when asked for with `--install`.
 
 ## New data: changes to ddev-otel-apm
@@ -195,7 +212,7 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
   not shown until they are complete. A trace that grows is read again when it has doubled, is complete or stops growing,
   and not at every look.
 - Jaeger keeps traces in memory and loses them on `ddev restart`. Flatline stores
-  pinned requests on disk; everything else may disappear.
+  pinned requests and saved sets on disk; everything else may disappear.
 - **Web UI:** a small local server gives the browser what the Mac app reads directly
   (projects through Docker, traces, pinned requests). It listens on 127.0.0.1 only and
   refuses requests from other websites (`Host` and `Origin` checks), because traces can
@@ -277,7 +294,8 @@ your page, drawn in a few square blocks. The same face is the mark next to the n
 
 ## Not in this version
 
-EXPLAIN, re-running requests from the app, traces of CLI and queue runs, production or staging,
+EXPLAIN, loading pages or switching between two versions of the code, saved sets in the window, re-running requests from the
+app, traces of CLI and queue runs, production or staging,
 other Jaeger servers, using the web UI from another computer or phone, light mode, Windows and Linux.
 
 ## Tested beforehand

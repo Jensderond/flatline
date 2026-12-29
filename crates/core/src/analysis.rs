@@ -208,6 +208,7 @@ impl Analysis {
             totals: &totals,
             site,
             lookups_outside_ms: lookups_outside,
+            files: None,
             has_company: false,
         };
         texts::write(&mut findings, &groups, &company, &context);

@@ -6,13 +6,22 @@ use serde_json::{Value, json};
 
 pub const START: u64 = 1_790_000_000_000_000_000;
 
+#[derive(Clone)]
+struct Path {
+    path: String,
+    count: usize,
+    ms: f64,
+    reads: usize,
+    template: String,
+}
+
 /// Plays a request: time only passes in the calls that say so, all in milliseconds.
 pub struct Request {
     now: f64,
     spans: Vec<Value>,
     open: Vec<Open>,
     summary: Vec<TemplateRow>,
-    paths: Vec<(String, usize, f64)>,
+    paths: Vec<Path>,
     pub method: &'static str,
     pub path: String,
     /// Empty: the trace doesn't say.
@@ -196,16 +205,32 @@ impl Request {
 
     pub fn lookups(&mut self, path: &str, count: usize, ms: f64) {
         self.php(ms);
+        let mut template = None;
         if let Some(row) = self.open.iter_mut().rev().find_map(|open| open.template.as_mut()) {
             row.files += count;
             row.files_ms += ms;
+            template = Some(row.name.clone());
         }
-        match self.paths.iter_mut().find(|row| row.0 == path) {
+        match self.paths.iter_mut().find(|row| row.path == path) {
             Some(row) => {
-                row.1 += count;
-                row.2 += ms;
+                row.count += count;
+                row.ms += ms;
             }
-            None => self.paths.push((path.into(), count, ms)),
+            None => self.paths.push(Path {
+                path: path.into(),
+                count,
+                ms,
+                reads: 0,
+                template: template.unwrap_or_default(),
+            }),
+        }
+    }
+
+    /// Looks up whether a file is there and reads it, this many times.
+    pub fn reads(&mut self, path: &str, times: usize, ms: f64) {
+        self.lookups(path, 2 * times, ms);
+        if let Some(row) = self.paths.iter_mut().find(|row| row.path == path) {
+            row.reads += times;
         }
     }
 
@@ -225,10 +250,22 @@ impl Request {
         }
         if self.insights {
             let mut paths = self.paths.clone();
-            paths.sort_by_key(|row| std::cmp::Reverse(row.1));
+            paths.sort_by_key(|row| std::cmp::Reverse(row.count));
             let paths: Vec<Value> = paths
                 .iter()
-                .map(|(path, count, ms)| json!({ "path": path, "count": count, "ms": ms, "functions": {} }))
+                .map(|row| {
+                    // PHP writes an empty array as a list.
+                    let functions = match row.reads {
+                        0 => json!([]),
+                        reads => json!({ "is_file": row.count - reads, "file_get_contents": reads }),
+                    };
+                    let mut value =
+                        json!({ "path": row.path, "count": row.count, "ms": row.ms, "functions": functions });
+                    if !row.template.is_empty() {
+                        value["template"] = json!(row.template);
+                    }
+                    value
+                })
                 .collect();
             let rows: Vec<Value> = self
                 .summary
@@ -250,8 +287,11 @@ impl Request {
                 ),
                 ("template.unmeasured", json!(self.unmeasured)),
                 ("template.summary", json!(Value::from(rows).to_string())),
-                ("file.count", json!(self.paths.iter().map(|row| row.1).sum::<usize>())),
-                ("file.ms", json!(self.paths.iter().map(|row| row.2).sum::<f64>())),
+                (
+                    "file.count",
+                    json!(self.paths.iter().map(|row| row.count).sum::<usize>()),
+                ),
+                ("file.ms", json!(self.paths.iter().map(|row| row.ms).sum::<f64>())),
                 ("file.path_count", json!(self.paths.len())),
                 ("file.top_paths", json!(Value::from(paths).to_string())),
             ]);

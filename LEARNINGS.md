@@ -156,6 +156,16 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
 - Craft's Twig always looks whether a template changed, also with dev mode off (`auto_reload` in `View.php`, 5.12). Only
   `{% cache %}` can go on serving the old HTML.
 
+## Feedback on several pages at once (2026-12-29)
+
+- One small partial had 2,247 renders and 0.42 s over 22 pages, and was a small finding on each. Only the sum shows it.
+- The add-on already recorded per path which functions looked it up, so a read can be told from a check: of 106 lookups of
+  one icon 53 were reads, because Craft's `svg()` first checks whether the file is there.
+- "No clear difference in time" as the first words made a certain gain of 6 queries sound like nothing.
+- With 3 loads on each side, 2 of the 20 ways to divide them don't overlap: 10% of the pages seem to differ by chance. With
+  5 loads that is 2 of 252.
+- Asking Jaeger for the requests' own spans costs 0.06 s for 366 requests (7.6 MB), so looking back 1,000 is no problem.
+
 ## Updating itself (2026-12-29)
 
 - **Rune has an updater of its own** (`rune-update`): it reads GitHub's releases, checks the signature, swaps the app in one

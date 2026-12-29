@@ -1,14 +1,15 @@
-//! The commands that answer once and stop: `requests`, `inspect` and `compare`. For scripts and coding agents.
+//! The commands that answer once and stop, for scripts and coding agents: `requests`, `inspect` and `compare`. Those
+//! about several pages are in `pages.rs`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flatline_core::{
-    Analysis, Arrival, Docker, Feed, Finding, Finished, Jaeger, ListItem, Pins, Problem, Project, Request, Trace,
-    changed_queries, compare, limits, same_page, texts,
+    Analysis, Arrival, Comparison, Docker, Feed, Finding, Finished, Jaeger, ListItem, Load, Pins, Problem, Project,
+    QueryChange, Request, Site, Trace, changed_queries, compare, limits, same_page, texts,
 };
 use serde_json::{Value, json};
 
-use crate::print;
+use crate::{pages, print};
 
 #[derive(Debug, PartialEq)]
 pub struct Requests {
@@ -38,6 +39,8 @@ pub struct Compare {
     pub before: Side,
     /// `None`: the newest load of the same page.
     pub after: Option<Side>,
+    /// Of two sets only this one, in full.
+    pub page: Option<Page>,
     pub json: bool,
 }
 
@@ -50,9 +53,11 @@ pub enum Which {
     Page(Page),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Side {
     Pinned,
+    /// Saved under this name.
+    Set(String),
     /// Of several loads of a page the one in the middle, by its time.
     Traces(Vec<String>),
 }
@@ -90,7 +95,7 @@ impl Page {
         })
     }
 
-    fn is(&self, request: &Request) -> bool {
+    pub fn is(&self, request: &Request) -> bool {
         let decoded = |text: &str| text.trim_end_matches('/').to_owned();
         decoded(&self.path) == decoded(&request.path)
             && (self.host.is_none() || self.host == request.host)
@@ -100,7 +105,12 @@ impl Page {
                 .is_none_or(|query| is_same_query(query, request.query.as_deref().unwrap_or_default()))
     }
 
-    fn name(&self) -> String {
+    /// Not one with other values after its `?`, when none were typed.
+    pub fn is_exactly(&self, request: &Request) -> bool {
+        self.is(request) && (self.query.is_some() || request.query.as_ref().is_none_or(String::is_empty))
+    }
+
+    pub fn name(&self) -> String {
         let query = self.query.as_ref().map(|query| format!("?{query}"));
         format!(
             "{}{}{}",
@@ -147,7 +157,7 @@ pub fn requests(asked: &Requests) -> Result<String, String> {
         }
     }
     found.truncate(asked.last.unwrap_or(match &asked.page {
-        Some(_) => limits::KEPT,
+        Some(_) => limits::LOOKED_BACK,
         None => limits::AT_START,
     }));
     if asked.ids {
@@ -163,11 +173,11 @@ pub fn requests(asked: &Requests) -> Result<String, String> {
 pub fn inspect(asked: &Inspect) -> Result<String, String> {
     let (project, jaeger) = open(&asked.project)?;
     let analysis = match &asked.which {
-        Which::Trace(id) => analyse(&jaeger, &project, id)?,
+        Which::Trace(id) => analyse(&jaeger, &project.site(), id, None)?,
         Which::Page(page) => {
             let newest = finished(&jaeger)?.into_iter().find(|one| page.is(&one.request));
             let newest = newest.ok_or_else(|| not_loaded(&page.name()))?;
-            analyse(&jaeger, &project, &newest.request.trace_id)?
+            analyse_known(&jaeger, &project.site(), &newest.request)?
         }
         Which::LastPage => last_page(&jaeger, &project)?
             .ok_or_else(|| notice(project.problem().unwrap_or(Problem::NoRequests), Some(&project)))?,
@@ -190,14 +200,18 @@ pub fn inspect(asked: &Inspect) -> Result<String, String> {
 }
 
 pub fn compare_two(asked: &Compare) -> Result<String, String> {
+    let is_set = |side: &Side| matches!(side, Side::Set(_));
+    if is_set(&asked.before) || asked.after.as_ref().is_some_and(is_set) {
+        return pages::compare_sets(asked);
+    }
     let (project, jaeger) = open(&asked.project)?;
-    let before_side = side(&jaeger, &project, &asked.before)?;
-    let after_side = match &asked.after {
+    let before = side(&jaeger, &project, &asked.before)?;
+    let after = match &asked.after {
         Some(after) => side(&jaeger, &project, after)?,
         None => {
-            let request = &before_side.middle.request;
+            let request = &before.middle.request;
             let mut later = finished(&jaeger)?;
-            later.retain(|one| same_page(&one.request, request) && one.request.started_at_ms > before_side.newest_ms);
+            later.retain(|one| same_page(&one.request, request) && one.request.started_at_ms > before.newest_ms);
             // With the same values after the `?` if there is one: with others the page can show something else.
             let same = later.iter().position(|one| one.request.query == request.query);
             let newest = later.into_iter().nth(same.unwrap_or(0));
@@ -207,92 +221,122 @@ pub fn compare_two(asked: &Compare) -> Result<String, String> {
                     request.full_address()
                 )
             })?;
-            side(&jaeger, &project, &Side::Traces(vec![newest.request.trace_id]))?
+            gather(vec![analyse_known(&jaeger, &project.site(), &newest.request)?])?
         }
     };
-    if let Some(id) = before_side.ids.iter().find(|id| after_side.ids.contains(id)) {
-        return Err(format!("{id} is on both sides."));
+    let pair = Pair::new(before, after, asked.before == Side::Pinned)?;
+    if asked.json {
+        to_json(&pair.json())
+    } else {
+        Ok(pair.text())
     }
-    let (before, before_loads) = (before_side.middle, before_side.times);
-    let (after, after_loads) = (after_side.middle, after_side.times);
-    if !same_page(&before.request, &after.request) {
-        return Err(format!(
-            "these are two different pages: {} and {}.",
-            before.request.full_address(),
-            after.request.full_address()
-        ));
-    }
-    let mut result = compare(&before, &after);
-    if asked.before != Side::Pinned {
-        let texts = [&mut result.headline, &mut result.summary, &mut result.note];
-        for words in texts.into_iter().chain(&mut result.other_values) {
-            *words = without_pin(words);
+}
+
+/// Two sets of loads of one page, and what changed.
+pub struct Pair {
+    pub before: Loads,
+    pub after: Loads,
+    pub result: Comparison,
+    pub queries: Vec<QueryChange>,
+}
+
+impl Pair {
+    pub fn new(before: Loads, after: Loads, is_pinned: bool) -> Result<Self, String> {
+        let has = |loads: &Loads, id: &str| loads.loads.iter().any(|load| load.trace_id == id);
+        if let Some(load) = before.loads.iter().find(|load| has(&after, &load.trace_id)) {
+            return Err(format!("{} is on both sides.", load.trace_id));
         }
-    }
-    let result = result.of_sets(&before_loads, &after_loads);
-    let queries = changed_queries(&before, &after);
-    if !asked.json {
-        return Ok(print::comparison(
-            [(&before, &before_loads), (&after, &after_loads)],
-            &result,
-            &queries,
-        ));
-    }
-    let side = |analysis: &Analysis, loads: &[f64]| {
-        json!({
-            "request": analysis.request,
-            "duration_ms": analysis.totals.duration_ms,
-            "loads_ms": loads,
-            "queries": analysis.totals.queries,
-            "schema_queries": analysis.totals.schema_queries,
+        let (was, now) = (&before.middle, &after.middle);
+        if !same_page(&was.request, &now.request) {
+            return Err(format!(
+                "these are two different pages: {} and {}.",
+                was.request.full_address(),
+                now.request.full_address()
+            ));
+        }
+        let mut result = compare(was, now);
+        if !is_pinned {
+            let texts = [&mut result.headline, &mut result.summary, &mut result.note];
+            for words in texts.into_iter().chain(&mut result.other_values) {
+                *words = without_pin(words);
+            }
+        }
+        Ok(Self {
+            result: result.of_sets(&before.loads, &after.loads),
+            queries: changed_queries(was, now),
+            before,
+            after,
         })
-    };
-    let changes = result.changes.iter().map(|change| {
-        let findings = |indexes: &[usize], analysis: &Analysis| -> Vec<Value> {
-            let findings = indexes.iter().map(|i| &analysis.findings[*i]);
-            let short = |finding: &Finding| {
-                json!({
-                    "kind": finding.kind,
-                    "subject": finding.subject,
-                    "place": finding.place,
-                    "count": finding.count,
-                    "cost_ms": finding.cost_ms,
-                })
-            };
-            findings.map(short).collect()
+    }
+
+    pub fn text(&self) -> String {
+        let sides = [&self.before, &self.after].map(|side| (&side.middle, side.loads.as_slice()));
+        print::comparison(sides, &self.result, &self.queries)
+    }
+
+    pub fn json(&self) -> Value {
+        let side = |loads: &Loads| {
+            let (analysis, times) = (&loads.middle, loads.loads.iter().map(|load| load.duration_ms));
+            json!({
+                "request": analysis.request,
+                "duration_ms": analysis.totals.duration_ms,
+                "loads_ms": times.collect::<Vec<f64>>(),
+                "queries": analysis.totals.queries,
+                "schema_queries": analysis.totals.schema_queries,
+            })
         };
+        let result = &self.result;
+        let changes = result.changes.iter().map(|change| {
+            let findings = |indexes: &[usize], analysis: &Analysis| -> Vec<Value> {
+                let findings = indexes.iter().map(|i| &analysis.findings[*i]);
+                let short = |finding: &Finding| {
+                    json!({
+                        "kind": finding.kind,
+                        "subject": finding.subject,
+                        "place": finding.place,
+                        "count": finding.count,
+                        "cost_ms": finding.cost_ms,
+                    })
+                };
+                findings.map(short).collect()
+            };
+            json!({
+                "what": change.what,
+                "dev": change.dev,
+                "before_ms": change.pinned_ms,
+                "after_ms": change.current_ms,
+                "before_count": change.pinned_count,
+                "after_count": change.current_count,
+                "before_bytes": change.bytes.map(|[before, _]| before),
+                "after_bytes": change.bytes.map(|[_, after]| after),
+                "before": findings(&change.pinned, &self.before.middle),
+                "after": findings(&change.current, &self.after.middle),
+            })
+        });
+        let figures = result.figures.iter().map(|figure| {
+            json!({
+                "name": figure.name,
+                "unit": figure.unit,
+                "before": figure.pinned,
+                "after": figure.current,
+                "change": figure.change,
+            })
+        });
         json!({
-            "what": change.what,
-            "dev": change.dev,
-            "before_ms": change.pinned_ms,
-            "after_ms": change.current_ms,
-            "before_bytes": change.bytes.map(|[before, _]| before),
-            "after_bytes": change.bytes.map(|[_, after]| after),
-            "before": findings(&change.pinned, &before),
-            "after": findings(&change.current, &after),
+            "headline": result.headline,
+            "verdict": result.verdict,
+            "counts": result.counts,
+            "summary": result.summary,
+            "other_outcome": result.other_outcome,
+            "other_values": result.other_values,
+            "note": result.note,
+            "before": side(&self.before),
+            "after": side(&self.after),
+            "figures": figures.collect::<Vec<_>>(),
+            "changes": changes.collect::<Vec<_>>(),
+            "queries": self.queries,
         })
-    });
-    let figures = result.figures.iter().map(|figure| {
-        json!({
-            "name": figure.name,
-            "unit": figure.unit,
-            "before": figure.pinned,
-            "after": figure.current,
-            "change": figure.change,
-        })
-    });
-    to_json(&json!({
-        "headline": result.headline,
-        "summary": result.summary,
-        "other_outcome": result.other_outcome,
-        "other_values": result.other_values,
-        "note": result.note,
-        "before": side(&before, &before_loads),
-        "after": side(&after, &after_loads),
-        "figures": figures.collect::<Vec<_>>(),
-        "changes": changes.collect::<Vec<_>>(),
-        "queries": queries,
-    }))
+    }
 }
 
 // ---------------------------------------------------------------- what they need
@@ -338,26 +382,25 @@ fn short(project: &Project, analysis: &Analysis) -> Result<Value, String> {
     }))
 }
 
-fn to_json(value: &Value) -> Result<String, String> {
+pub fn to_json(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|error| error.to_string())
 }
 
-fn not_loaded(page: &str) -> String {
+pub fn not_loaded(page: &str) -> String {
     format!(
-        "{page} isn’t among the last {} requests that Jaeger keeps. Load it and try again.",
+        "Jaeger has no load of {page}. Load it and try again. It keeps the last {} requests unless you let it keep more, and none after a restart.",
         limits::KEPT
     )
 }
 
-/// One side of a comparison.
-struct Loads {
+/// One side of a comparison: loads of one page.
+pub struct Loads {
     /// The one in the middle, by its time.
-    middle: Analysis,
+    pub middle: Analysis,
     /// From quick to slow.
-    times: Vec<f64>,
-    ids: Vec<String>,
+    pub loads: Vec<Load>,
     /// When the last of them started.
-    newest_ms: u64,
+    pub newest_ms: u64,
 }
 
 fn side(jaeger: &Jaeger, project: &Project, side: &Side) -> Result<Loads, String> {
@@ -370,9 +413,10 @@ fn side(jaeger: &Jaeger, project: &Project, side: &Side) -> Result<Loads, String
                     each.push(id);
                 }
             }
-            let loads = each.into_iter().map(|id| analyse(jaeger, project, id));
+            let loads = each.into_iter().map(|id| analyse(jaeger, &project.site(), id, None));
             loads.collect::<Result<Vec<Analysis>, String>>()?
         }
+        Side::Set(name) => return Err(format!("the set {name} has several pages.")),
         Side::Pinned => {
             let pins = Pins::of_user().ok_or("without a home folder there is no pinned request.")?;
             let pin = pins.load(&project.name).map_err(|error| error.to_string())?;
@@ -389,7 +433,10 @@ fn side(jaeger: &Jaeger, project: &Project, side: &Side) -> Result<Loads, String
 }
 
 /// Refuses loads that can't stand for each other.
-fn gather(mut loads: Vec<Analysis>) -> Result<Loads, String> {
+pub fn gather(mut loads: Vec<Analysis>) -> Result<Loads, String> {
+    if loads.is_empty() {
+        return Err("there are no loads.".to_owned());
+    }
     for load in &loads {
         let (id, first) = (&load.request.trace_id, &loads[0].request);
         if load.too_large.is_some() {
@@ -423,15 +470,14 @@ fn gather(mut loads: Vec<Analysis>) -> Result<Loads, String> {
     }
     loads.sort_by(|a, b| a.totals.duration_ms.total_cmp(&b.totals.duration_ms));
     Ok(Loads {
-        times: loads.iter().map(|load| load.totals.duration_ms).collect(),
-        ids: loads.iter().map(|load| load.request.trace_id.clone()).collect(),
+        loads: loads.iter().map(Load::of).collect(),
         newest_ms: loads.iter().map(|load| load.request.started_at_ms).max().unwrap_or(0),
         middle: loads.swap_remove((loads.len() - 1) / 2),
     })
 }
 
 /// The project, with a Jaeger to ask. With tracing off, earlier traces can still be read.
-fn open(name: &str) -> Result<(Project, Jaeger), String> {
+pub fn open(name: &str) -> Result<(Project, Jaeger), String> {
     let project = find_project(name)?;
     match (Jaeger::of(&project), project.problem()) {
         (Some(jaeger), None | Some(Problem::TracingOff)) => Ok((project, jaeger)),
@@ -439,16 +485,22 @@ fn open(name: &str) -> Result<(Project, Jaeger), String> {
     }
 }
 
-fn finished(jaeger: &Jaeger) -> Result<Vec<Finished>, String> {
+pub fn finished(jaeger: &Jaeger) -> Result<Vec<Finished>, String> {
     jaeger.finished().map_err(|error| error.to_string())
 }
 
-fn analyse(jaeger: &Jaeger, project: &Project, id: &str) -> Result<Analysis, String> {
+/// `started_at_ms`: when it started, if that is known.
+pub fn analyse(jaeger: &Jaeger, site: &Site, id: &str, started_at_ms: Option<u64>) -> Result<Analysis, String> {
     // Reading a very large trace takes Jaeger gigabytes.
-    if let Some(outline) = jaeger.too_large(id).map_err(|error| error.to_string())? {
+    if let Some(outline) = jaeger.too_large(id, started_at_ms).map_err(|error| error.to_string())? {
         return Ok(Analysis::too_large(&outline));
     }
-    Ok(Analysis::new(&wait_for(jaeger, id)?, &project.site()))
+    Ok(Analysis::new(&wait_for(jaeger, id, started_at_ms)?, site))
+}
+
+/// One that Jaeger has just named.
+pub fn analyse_known(jaeger: &Jaeger, site: &Site, request: &Request) -> Result<Analysis, String> {
+    analyse(jaeger, site, &request.trace_id, Some(request.started_at_ms))
 }
 
 fn find_project(name: &str) -> Result<Project, String> {
@@ -467,7 +519,11 @@ fn find_project(name: &str) -> Result<Project, String> {
 }
 
 /// The trace, once it is complete or no longer grows.
-fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
+fn wait_for(jaeger: &Jaeger, id: &str, started_at_ms: Option<u64>) -> Result<Trace, String> {
+    /// PHP sends what is left of a trace within seconds after the request.
+    const SETTLED: Duration = Duration::from_secs(60);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let is_old = started_at_ms.is_some_and(|start| Duration::from_millis(start) + SETTLED < now);
     const TRIES: usize = 20;
     const PAUSE: Duration = Duration::from_millis(250);
     /// This many times the same number of spans: nothing more is coming.
@@ -484,7 +540,7 @@ fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
                 .as_ref()
                 .is_some_and(|last| last.span_count() == trace.span_count());
             stable = if same { stable + 1 } else { 0 };
-            if same && (trace.is_complete() || stable >= STABLE) {
+            if trace.is_complete() && (same || is_old) || same && stable >= STABLE {
                 return Ok(trace);
             }
             last = Some(trace);
@@ -493,7 +549,7 @@ fn wait_for(jaeger: &Jaeger, id: &str) -> Result<Trace, String> {
     }
     last.ok_or_else(|| {
         format!(
-            "trace {id} isn’t in Jaeger. It keeps the last {} traces, and none after a restart.",
+            "trace {id} isn’t in Jaeger. It keeps the last {} traces unless you let it keep more, and none after a restart.",
             limits::KEPT
         )
     })
@@ -515,7 +571,7 @@ fn last_page(jaeger: &Jaeger, project: &Project) -> Result<Option<Analysis>, Str
     let trace = match arrivals.swap_remove(chosen) {
         Arrival::TooLarge(outline) => return Ok(Some(Analysis::too_large(&outline))),
         Arrival::Read(trace) if trace.is_complete() => trace,
-        Arrival::Read(trace) => wait_for(jaeger, trace.id())?,
+        Arrival::Read(trace) => wait_for(jaeger, trace.id(), None)?,
     };
     Ok(Some(Analysis::new(&trace, &project.site())))
 }
@@ -599,7 +655,8 @@ mod tests {
         ]);
         let side = side.unwrap_or_else(|problem| panic!("{problem}"));
         assert_eq!(side.middle.request.trace_id, "a3");
-        assert_eq!((side.times, side.newest_ms), (vec![10.0, 20.0, 30.0], 9000));
+        let times: Vec<f64> = side.loads.iter().map(|load| load.duration_ms).collect();
+        assert_eq!((times, side.newest_ms), (vec![10.0, 20.0, 30.0], 9000));
 
         let refused = |other: Analysis| gather(vec![load("a1", 1, 30, "", 200), other]).err().unwrap();
         assert!(refused(load("a2", 2, 30, "?page=2", 200)).contains("the same address"));

@@ -135,7 +135,7 @@ fn has_template(analysis: &Analysis, name: &str) -> bool {
 }
 
 /// Words with a digit in them differ from one request to another: the ID of a record, a hash.
-fn without_numbers(text: &str) -> String {
+pub(crate) fn without_numbers(text: &str) -> String {
     let words = text.split_inclusive(|c: char| !c.is_alphanumeric());
     let words = words.map(|word| {
         let end = word.trim_start_matches(char::is_alphanumeric);

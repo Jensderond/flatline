@@ -115,6 +115,8 @@ mod tests {
                     word.trim_matches('\'')
                         .replace("<before-id>", "a1")
                         .replace("<after-id>", "b1")
+                        .replace("<id>", "c1")
+                        .replace('…', "")
                 })
                 .collect();
             assert!(crate::read(&words).is_ok(), "{command}");

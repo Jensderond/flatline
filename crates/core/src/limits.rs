@@ -15,6 +15,8 @@ pub const TEMPLATE_RENDERS: usize = 20;
 pub const TEMPLATES_LISTED: usize = 15;
 pub const FILE_LOOKUPS: usize = 200;
 pub const LOOKUPS_OF_ONE_PATH: usize = 10;
+/// One template reads files that it had already read, this many times in all.
+pub const READ_AGAIN: usize = 10;
 pub const SLOW_HTTP_MS: f64 = 200.0;
 pub const UNEXPLAINED_MS: f64 = 100.0;
 /// Of HTML, before compression. Most pages have 20 to 200 kB.
@@ -41,6 +43,8 @@ pub const LOOKUPS_IN_GAP: f64 = 0.05;
 
 /// As many traces as the add-on lets Jaeger keep, and as many as Flatline reads of them when it starts.
 pub const KEPT: usize = 100;
+/// A project can let Jaeger keep more. So many requests, without what they did, is as far as the commands look back.
+pub const LOOKED_BACK: usize = 1000;
 pub const AT_START: usize = 20;
 /// A trace with more spans than this isn't read. Jaeger copies the whole trace for every question about it, and one of
 /// 650,000 spans, which a queue that runs over the web can make, keeps it busy for seconds.

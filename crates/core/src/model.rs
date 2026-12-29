@@ -150,6 +150,18 @@ pub(crate) struct PathRow {
     pub ms: f64,
     #[serde(default)]
     pub template: Option<String>,
+    /// How often each function of PHP was called for it. An empty one is a list, because PHP makes it so.
+    #[serde(default)]
+    functions: serde_json::Value,
+}
+
+impl PathRow {
+    /// How often its content was read, and not only whether it is there.
+    pub fn reads(&self) -> usize {
+        const READS: [&str; 5] = ["fopen", "file_get_contents", "file", "readfile", "parse_ini_file"];
+        let runs = READS.iter().filter_map(|name| self.functions.get(name)?.as_u64());
+        runs.sum::<u64>() as usize
+    }
 }
 
 #[derive(Deserialize)]

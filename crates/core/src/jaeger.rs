@@ -124,7 +124,7 @@ impl Jaeger {
     /// The web requests that Jaeger still has, newest first, as far as they have ended. Quick for traces of any size.
     pub fn finished(&self) -> Result<Vec<Finished>, JaegerError> {
         let now = SystemTime::now();
-        let requests = self.requests(now - FAR_BACK, now + AHEAD, limits::KEPT, None)?;
+        let requests = self.requests(now - FAR_BACK, now + AHEAD, limits::LOOKED_BACK, None)?;
         let mut finished: Vec<Finished> = requests
             .iter()
             .map(|trace| Finished {
@@ -141,9 +141,13 @@ impl Jaeger {
     }
 
     /// What is known of a request whose trace is too large to read. `None` for one that can be read, or that has not ended.
-    pub fn too_large(&self, trace_id: &str) -> Result<Option<Outline>, JaegerError> {
-        let now = SystemTime::now();
-        let requests = self.requests(now - FAR_BACK, now + AHEAD, limits::KEPT, None)?;
+    /// `started_at_ms`: when it started, if that is known, because then Jaeger sends no others.
+    pub fn too_large(&self, trace_id: &str, started_at_ms: Option<u64>) -> Result<Option<Outline>, JaegerError> {
+        let (from, to) = match started_at_ms.map(|start| UNIX_EPOCH + Duration::from_millis(start)) {
+            Some(start) => (start, start + Duration::from_millis(1)),
+            None => (SystemTime::now() - FAR_BACK, SystemTime::now() + AHEAD),
+        };
+        let requests = self.requests(from, to, limits::LOOKED_BACK, None)?;
         let Some(request) = requests.into_iter().find(|request| request.id() == trace_id) else {
             return Ok(None);
         };

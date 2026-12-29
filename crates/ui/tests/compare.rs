@@ -828,6 +828,24 @@ fn the_same_page_again_is_about_the_same() {
 }
 
 #[test]
+fn fewer_queries_are_said_when_it_is_about_as_fast() {
+    for size in [LARGE, SMALL] {
+        let window = Window::comparing(size);
+        // With a clear difference in time the figures below it are enough.
+        assert!(!window.shows("fewer queries"));
+        let mut snapshot = data::after_a_fix(NOW);
+        let mut before = window.now().clone();
+        before.request.trace_id = "b4".to_owned();
+        before.totals.queries += 9;
+        snapshot.pinned = Some(Arc::new(before));
+        let mut window = Window::open(size, snapshot);
+        window.types("d");
+        assert!(window.shows("About as fast"), "{size:?}");
+        assert!(window.shows("9 fewer queries (57 → 48)"), "{size:?}");
+    }
+}
+
+#[test]
 fn other_values_in_the_address_are_mentioned() {
     for size in [LARGE, SMALL] {
         let mut window = Window::comparing(size);

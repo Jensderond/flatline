@@ -2,8 +2,10 @@
 
 mod ask;
 mod awake;
+mod help;
 mod live;
 mod local;
+mod pages;
 mod pins;
 mod print;
 mod skill;
@@ -16,61 +18,25 @@ mod web;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-Shows what made a page of a local DDEV site slow.
-
-Usage:
-  flatline                                     open the window
-  flatline web [--port <port>] [--no-open]     show the same in your browser
-  flatline requests <project> [page]           list the last requests, with their trace IDs
-  flatline inspect <project> [request]         print the findings of one request
-  flatline compare <project> <before> [after]  print what got better or worse
-  flatline skill [--install]                   print how a coding agent can use Flatline
-  flatline --help | --version
-
-web       Only this Mac can reach it, at http://127.0.0.1:4170 or the port you choose.
-          --no-open starts it without opening the browser.
-requests  With a page only the loads of that page, and the time in the middle.
-          --last 5     at most the last 5
-          --ids        only their trace IDs, as compare takes them. Of a page without a ? only
-                       the loads without one
-          --json       for scripts
-inspect   The request is a trace ID or a page, of which it takes the newest load. Without one: the
-          last page that anyone loaded.
-          --findings   leave out the trace
-          --prompt 1   print only the prompt for finding 1, ready for Claude Code
-          --json       everything Flatline knows. With --findings a much shorter version
-compare   Before and after are trace IDs. Give several loads as id,id,id to compare those in the
-          middle. Before can also be the word pinned. Without after: the newest load of that page.
-          --json       for scripts
-skill     --install puts it in ~/.claude/skills/flatline, where Claude Code finds it.
-
-A page is /path, host/path or a whole address. Quote it for the shell when it has a ? or &.";
-
-const SKILL_USAGE: &str = "\
-Tells a coding agent how to find what is slow with Flatline, and how to check a fix.
-
-  flatline skill             print it
-  flatline skill --install   write it to ~/.claude/skills/flatline/SKILL.md, for Claude Code
-
-Installing replaces an earlier version of this skill, also when you changed something in it. It
-doesn’t touch another skill in that place. After that, ./install.sh of Flatline keeps it up to
-date, and ./install.sh --uninstall removes it.";
+use flatline_core::Sets;
 
 const TRY_HELP: &str = "`flatline --help` shows what you can type.";
 
 #[derive(Debug, PartialEq)]
 enum Command {
-    Help,
+    /// Of this command, or of all.
+    Help(Option<String>),
     Version,
     Window,
     Web(web::Options),
     Requests(ask::Requests),
     Inspect(ask::Inspect),
     Compare(ask::Compare),
+    Summary(pages::Summary),
+    Save(pages::Save),
+    Sets(pages::SetsAsked),
     /// Whether to install it.
     Skill(bool),
-    SkillHelp,
 }
 
 fn main() -> ExitCode {
@@ -87,12 +53,8 @@ fn main() -> ExitCode {
         }
     };
     let result = match command {
-        Command::Help => {
-            print::to_stdout(USAGE);
-            Ok(())
-        }
-        Command::SkillHelp => {
-            print::to_stdout(SKILL_USAGE);
+        Command::Help(command) => {
+            print::to_stdout(help::of(command.as_deref()));
             Ok(())
         }
         Command::Version => {
@@ -115,6 +77,9 @@ fn main() -> ExitCode {
         Command::Requests(asked) => ask::requests(&asked).map(|output| print::to_stdout(&output)),
         Command::Inspect(asked) => ask::inspect(&asked).map(|output| print::to_stdout(&output)),
         Command::Compare(asked) => ask::compare_two(&asked).map(|output| print::to_stdout(&output)),
+        Command::Summary(asked) => pages::summary(&asked).map(|output| print::to_stdout(&output)),
+        Command::Save(asked) => pages::save(&asked).map(|output| print::to_stdout(&output)),
+        Command::Sets(asked) => pages::list_or_remove(&asked).map(|output| print::to_stdout(&output)),
         Command::Skill(false) => {
             print::to_stdout(skill::TEXT.trim_end());
             Ok(())
@@ -133,8 +98,8 @@ fn main() -> ExitCode {
 /// What was typed after `flatline`, or what is wrong with it.
 fn read(words: &[String]) -> Result<Command, String> {
     if words.iter().any(|word| word == "--help" || word == "-h") {
-        let is_skill = words.first().is_some_and(|word| word == "skill");
-        return Ok(if is_skill { Command::SkillHelp } else { Command::Help });
+        let command = words.first().filter(|word| !word.starts_with('-'));
+        return Ok(Command::Help(command.cloned()));
     }
     match words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
         None => Ok(Command::Window),
@@ -143,6 +108,9 @@ fn read(words: &[String]) -> Result<Command, String> {
         Some(("requests", rest)) => read_requests(rest).map(Command::Requests),
         Some(("inspect", rest)) => read_inspect(rest).map(Command::Inspect),
         Some(("compare", rest)) => read_compare(rest).map(Command::Compare),
+        Some(("summary", rest)) => read_summary(rest).map(Command::Summary),
+        Some(("save", rest)) => read_save(rest).map(Command::Save),
+        Some(("sets", rest)) => read_sets(rest).map(Command::Sets),
         Some(("skill", [])) => Ok(Command::Skill(false)),
         Some(("skill", [option])) if option == "--install" => Ok(Command::Skill(true)),
         Some(("skill", [word, ..])) => Err(format!("skill has no “{word}”, only --install.")),
@@ -171,17 +139,30 @@ fn sort<'a>(command: &str, words: &'a [String], known: &[&str]) -> Result<(Vec<&
 
 /// Takes an option with its number, 1 or more, out of the words.
 fn take_number(words: &[String], option: &str, problem: &str) -> Result<(Option<usize>, Vec<String>), String> {
+    let (number, words) = take_value(words, option, problem)?;
+    let number = number.map(|number| number.parse().ok().filter(|number| *number > 0).ok_or(problem));
+    Ok((number.transpose()?, words))
+}
+
+/// Takes an option with what comes after it out of the words.
+fn take_value(words: &[String], option: &str, problem: &str) -> Result<(Option<String>, Vec<String>), String> {
     let mut words = words.to_vec();
     let Some(at) = words.iter().position(|word| word == option) else {
         return Ok((None, words));
     };
-    let number = words.get(at + 1).and_then(|number| number.parse().ok());
-    let number = number.filter(|number| *number > 0).ok_or(problem)?;
+    let value = words.get(at + 1).filter(|value| !value.starts_with('-'));
+    let value = value.ok_or(problem)?.clone();
     words.drain(at..=at + 1);
     if words.iter().any(|word| word == option) {
         return Err(format!("{option} is there twice."));
     }
-    Ok((Some(number), words))
+    Ok((Some(value), words))
+}
+
+/// `id` or `id,id,id`.
+fn trace_ids(word: &str) -> Option<Vec<String>> {
+    let ids: Vec<String> = word.split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
+    (!ids.is_empty() && ids.iter().all(|id| is_trace_id(id))).then_some(ids)
 }
 
 fn is_trace_id(word: &str) -> bool {
@@ -193,14 +174,14 @@ fn needs_project(command: &str) -> String {
 }
 
 fn read_requests(words: &[String]) -> Result<ask::Requests, String> {
-    let (last, words) = take_number(words, "--last", "--last needs a number, as in --last 5.")?;
+    let (last, words) = take_number(words, "--last", LAST)?;
     let (options, rest) = sort("requests", &words, &["--json", "--ids", "--last"])?;
     let (project, page) = match rest[..] {
         [] => return Err(needs_project("requests")),
         [project] => (project, None),
         [project, page] => {
             let read = ask::Page::read(page);
-            let read = read.ok_or_else(|| format!("“{page}” isn’t a page: that is /path, host/path or an address."))?;
+            let read = read.ok_or_else(|| not_a_page(page))?;
             (project, Some(read))
         }
         [_, _, word, ..] => return Err(format!("requests takes a project and a page, so “{word}” is too much.")),
@@ -255,21 +236,22 @@ fn read_inspect(words: &[String]) -> Result<ask::Inspect, String> {
 }
 
 fn read_compare(words: &[String]) -> Result<ask::Compare, String> {
-    let (options, rest) = sort("compare", words, &["--json"])?;
-    let side = |word: &str| {
-        let ids: Vec<String> = word.split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
-        if ids.is_empty() || !ids.iter().all(|id| is_trace_id(id)) {
-            return Err(format!(
-                "“{word}” isn’t a trace ID. `flatline requests {}` lists them.",
-                rest[0]
-            ));
-        }
-        Ok(ask::Side::Traces(ids))
+    let (page, words) = take_value(words, "--page", "--page needs a page, as in --page /news.")?;
+    let (options, rest) = sort("compare", &words, &["--json", "--page"])?;
+    let page = page.map(|page| ask::Page::read(&page).ok_or_else(|| not_a_page(&page)));
+    let page = page.transpose()?;
+    let side = |word: &str| match trace_ids(word) {
+        Some(ids) => Ok(ask::Side::Traces(ids)),
+        None if Sets::is_name(word) => Ok(ask::Side::Set(word.to_owned())),
+        None => Err(format!(
+            "“{word}” isn’t a trace ID, and not the name of a saved set. `flatline requests {}` lists the trace IDs.",
+            rest[0]
+        )),
     };
     let (before, after) = match rest[..] {
         [] => return Err(needs_project("compare")),
         [_] => {
-            return Err("compare needs the trace ID of the request before the change, or the word pinned.".to_owned());
+            return Err("compare needs the trace ID of the request before the change, the name of a saved set, or the word pinned.".to_owned());
         }
         [_, before] => (before, None),
         [_, before, after] => (before, Some(side(after)?)),
@@ -284,12 +266,100 @@ fn read_compare(words: &[String]) -> Result<ask::Compare, String> {
     } else {
         side(before)?
     };
+    let is_set = |side: &ask::Side| matches!(side, ask::Side::Set(_));
+    if page.is_some() && !is_set(&before) && !after.as_ref().is_some_and(is_set) {
+        return Err("--page is for a saved set. Trace IDs say already which page it is.".to_owned());
+    }
     Ok(ask::Compare {
         project: rest[0].to_owned(),
         before,
         after,
+        page,
         json: !options.is_empty(),
     })
+}
+
+const LAST: &str = "--last needs a number, as in --last 5.";
+
+fn not_a_page(word: &str) -> String {
+    format!("“{word}” isn’t a page: that is /path, host/path or an address.")
+}
+
+fn read_summary(words: &[String]) -> Result<pages::Summary, String> {
+    let (last, words) = take_number(words, "--last", LAST)?;
+    let (options, rest) = sort("summary", &words, &["--json", "--last"])?;
+    let project = match rest[..] {
+        [] => return Err(needs_project("summary")),
+        [project] => project,
+        [_, word, ..] => return Err(format!("summary takes only a project, so “{word}” is too much.")),
+    };
+    Ok(pages::Summary {
+        project: project.to_owned(),
+        last: last.unwrap_or(pages::LOADS),
+        json: !options.is_empty(),
+    })
+}
+
+fn read_save(words: &[String]) -> Result<pages::Save, String> {
+    let (last, words) = take_number(words, "--last", LAST)?;
+    let (options, rest) = sort("save", &words, &["--replace", "--last"])?;
+    let (project, name, what) = match rest[..] {
+        [] => return Err(needs_project("save")),
+        [_] => return Err("save needs a name for the set, as in `flatline save my-site before`.".to_owned()),
+        [project, name, ref what @ ..] => (project, name, what),
+    };
+    if !Sets::is_name(name) {
+        return Err(format!(
+            "“{name}” can’t be the name of a set. Use letters, digits, - _ and . in a name that can’t be a trace ID, such as before."
+        ));
+    }
+    let ids: Option<Vec<Vec<String>>> = what.iter().map(|word| trace_ids(word)).collect();
+    let what = match ids.filter(|ids| !ids.is_empty()) {
+        Some(_) if last.is_some() => {
+            return Err("--last can’t go with trace IDs: those say which loads it is.".to_owned());
+        }
+        Some(ids) => pages::What::Traces(ids.concat()),
+        None => {
+            let pages = what.iter().map(|word| match ask::Page::read(word) {
+                Some(page) => Ok(page),
+                None if trace_ids(word).is_some() => Err("give pages or trace IDs, not both.".to_owned()),
+                None => Err(not_a_page(word)),
+            });
+            pages::What::Newest {
+                last: last.unwrap_or(pages::LOADS),
+                pages: pages.collect::<Result<_, _>>()?,
+            }
+        }
+    };
+    Ok(pages::Save {
+        project: project.to_owned(),
+        name: name.to_owned(),
+        what,
+        replace: !options.is_empty(),
+    })
+}
+
+fn read_sets(words: &[String]) -> Result<pages::SetsAsked, String> {
+    let (remove, words) = take_value(
+        words,
+        "--remove",
+        "--remove needs the name of a set, as in --remove before.",
+    )?;
+    let (options, rest) = sort("sets", &words, &["--json", "--remove"])?;
+    let project = match rest[..] {
+        [] => return Err(needs_project("sets")),
+        [project] => project.to_owned(),
+        [_, word, ..] => return Err(format!("sets takes only a project, so “{word}” is too much.")),
+    };
+    match remove {
+        None => Ok(pages::SetsAsked::List {
+            project,
+            json: !options.is_empty(),
+        }),
+        Some(_) if !options.is_empty() => Err("--remove can’t go with --json.".to_owned()),
+        Some(name) if Sets::is_name(&name) => Ok(pages::SetsAsked::Remove { project, name }),
+        Some(name) => Err(format!("“{name}” can’t be the name of a set.")),
+    }
 }
 
 fn read_web_options(words: &[String]) -> Result<web::Options, String> {
@@ -338,10 +408,16 @@ mod tests {
     #[test]
     fn reads_every_command() {
         assert_eq!(typed(""), Ok(Command::Window));
-        for help in ["--help", "-h", "web --help", "inspect -h"] {
-            assert_eq!(typed(help), Ok(Command::Help), "{help}");
+        for (line, command) in [
+            ("--help", None),
+            ("-h", None),
+            ("web --help", Some("web")),
+            ("compare -h", Some("compare")),
+            ("save lab before --help", Some("save")),
+        ] {
+            let command = command.map(str::to_owned);
+            assert_eq!(typed(line), Ok(Command::Help(command)), "{line}");
         }
-        assert_eq!(typed("skill --help"), Ok(Command::SkillHelp));
         for version in ["--version", "-V"] {
             assert_eq!(typed(version), Ok(Command::Version), "{version}");
         }
@@ -400,6 +476,12 @@ mod tests {
         for (line, before, after) in [
             ("compare lab a1", traces(&["a1"]), None),
             ("compare lab pinned", Side::Pinned, None),
+            ("compare lab before", Side::Set("before".to_owned()), None),
+            (
+                "compare lab before a1,b1",
+                Side::Set("before".to_owned()),
+                Some(traces(&["a1", "b1"])),
+            ),
             (
                 "compare lab a1,a2,a3 b1",
                 traces(&["a1", "a2", "a3"]),
@@ -411,10 +493,51 @@ mod tests {
                 project,
                 before,
                 after,
+                page: None,
                 json: false,
             };
             assert_eq!(typed(line), Ok(Command::Compare(compared)), "{line}");
         }
+        let of_page = Compare {
+            project: "lab".to_owned(),
+            before: Side::Set("before".to_owned()),
+            after: Some(Side::Set("after-2".to_owned())),
+            page: Some(page("/yarn")),
+            json: true,
+        };
+        assert_eq!(
+            typed("compare lab before --page /yarn after-2 --json"),
+            Ok(Command::Compare(of_page))
+        );
+        let summary = |last: usize, json: bool| {
+            let project = "lab".to_owned();
+            Ok(Command::Summary(pages::Summary { project, last, json }))
+        };
+        assert_eq!(typed("summary lab"), summary(5, false));
+        assert_eq!(typed("summary lab --last 1 --json"), summary(1, true));
+        let save = |what: pages::What, replace: bool| {
+            let (project, name) = ("lab".to_owned(), "before".to_owned());
+            Ok(Command::Save(pages::Save {
+                project,
+                name,
+                what,
+                replace,
+            }))
+        };
+        let newest = |last: usize, pages: Vec<Page>| pages::What::Newest { last, pages };
+        assert_eq!(typed("save lab before"), save(newest(5, Vec::new()), false));
+        assert_eq!(
+            typed("save lab before /yarn nl.lab.test/ --last 6 --replace"),
+            save(newest(6, vec![page("/yarn"), page("nl.lab.test/")]), true)
+        );
+        let ids = ["a1", "a2", "b1"].map(str::to_owned).to_vec();
+        assert_eq!(typed("save lab before a1,a2 b1"), save(pages::What::Traces(ids), false));
+        let project = "lab".to_owned();
+        let listed = pages::SetsAsked::List { project, json: false };
+        assert_eq!(typed("sets lab"), Ok(Command::Sets(listed)));
+        let (project, name) = ("lab".to_owned(), "before".to_owned());
+        let removed = pages::SetsAsked::Remove { project, name };
+        assert_eq!(typed("sets lab --remove before"), Ok(Command::Sets(removed)));
         assert_eq!(typed("skill"), Ok(Command::Skill(false)));
         assert_eq!(typed("skill --install"), Ok(Command::Skill(true)));
     }
@@ -470,6 +593,21 @@ mod tests {
             ("compare lab", "before the change"),
             ("compare lab /yarn", "flatline requests lab"),
             ("compare lab a1 b1 c1", "id,id,id"),
+            ("compare lab a1 --page /yarn", "for a saved set"),
+            ("compare lab before --page", "--page /news"),
+            ("compare lab before --page yarn", "“yarn” isn’t a page"),
+            ("summary", "name of a running project"),
+            ("summary lab /yarn", "“/yarn”"),
+            ("save lab", "needs a name"),
+            ("save lab face", "can’t be the name"),
+            ("save lab pinned", "can’t be the name"),
+            ("save lab ../other", "can’t be the name"),
+            ("save lab before a1 /yarn", "not both"),
+            ("save lab before a1 --last 2", "can’t go with trace IDs"),
+            ("save lab before yarn", "“yarn” isn’t a page"),
+            ("sets lab --remove", "name of a set"),
+            ("sets lab --remove ../../other", "can’t be the name"),
+            ("sets lab --remove before --json", "can’t go with"),
             ("skill --remove", "“--remove”"),
         ] {
             let message = typed(line).expect_err(line);

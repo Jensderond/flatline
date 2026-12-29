@@ -3,7 +3,7 @@
 
 use crate::analysis::{Analysis, Check, Layer, Request, SpanCount, Totals};
 use crate::finding::{
-    Caller, ErrorEvidence, Evidence, FileEvidence, Finding, Group, Kind, Place, Queries, StatementRuns,
+    Caller, ErrorEvidence, Evidence, FileEvidence, Finding, Group, Kind, Place, Queries, Reread, StatementRuns,
     TemplateEvidence,
 };
 use crate::findings::unmeasured;
@@ -126,7 +126,7 @@ fn as_shown(ms: f64) -> f64 {
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn listed(names: &[&str]) -> String {
+pub(crate) fn listed(names: &[&str]) -> String {
     match names {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -201,6 +201,8 @@ pub(crate) struct Context<'a> {
     pub site: &'a Site,
     /// File lookups that no template did. When they ran isn't recorded.
     pub lookups_outside_ms: f64,
+    /// Of the finding about file lookups, for what the other findings can say about it.
+    pub files: Option<&'a FileEvidence>,
     /// Whether other queries or calls ran at the same time as those of the finding.
     pub has_company: bool,
 }
@@ -232,9 +234,14 @@ pub(crate) fn write(findings: &mut [Finding], groups: &[Group], company: &[bool]
         others.map(|finding| (finding.kind, finding.cost_in_place_ms)).collect()
     };
     let others: Vec<_> = (0..findings.len()).map(others).collect();
+    let files = findings.iter().find_map(|finding| match &finding.evidence {
+        Evidence::Files(files) => Some(files.clone()),
+        _ => None,
+    });
     for ((finding, others), has_company) in findings.iter_mut().zip(others).zip(company) {
         let context = &Context {
             has_company: *has_company,
+            files: files.as_ref(),
             ..*context
         };
         let error = match &finding.evidence {
@@ -303,7 +310,30 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
                 Some(path) => format!(", {} {}", one_line(&path.path), times(path.count)),
                 None => String::new(),
             };
-            format!("PHP checks or reads files {often}{one}. Together that takes {cost}.")
+            let rereads = files.rereads();
+            let again = rereads.first().map(|most| {
+                let who = match most.template {
+                    Some(name) if names.tables => one_line(name),
+                    Some(_) => "one template".to_owned(),
+                    None => "code outside templates".to_owned(),
+                };
+                let first = most.files[0];
+                let what = match most.files.len() {
+                    1 if names.tables => format!("{} is read {}", one_line(&first.path), times(most.reads)),
+                    1 => format!("One file of this site is read {}", times(most.reads)),
+                    n => format!("{} files of this site are read {} in all", count(n), times(most.reads)),
+                };
+                let such_as = if most.files.len() > 1 && names.tables {
+                    format!(" ({} {})", one_line(&first.path), times(first.reads))
+                } else {
+                    String::new()
+                };
+                format!(
+                    " {what}{such_as}, most of all by {who}. What is done with a file each time isn’t in this time."
+                )
+            });
+            let again = again.unwrap_or_default();
+            format!("PHP checks or reads files {often}{one}. Together that takes {cost}.{again}")
         }
         Evidence::Http(call) => {
             let calls = if finding.count > 1 {
@@ -537,10 +567,12 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
             query_fixes(kind, queries, in_template, framework, names)
         }
         (Evidence::Template(template), Kind::SlowTemplate) => {
-            vec![format!(
+            let mut steps = reread_by(finding, names, context);
+            steps.push(format!(
                 "Move heavy work out of the template, or cache the result{}.",
                 cache(&template.engine)
-            )]
+            ));
+            steps
         }
         (Evidence::Template(template), _) => {
             let first = others.iter().any(|(kind, _)| *kind == Kind::NPlusOne);
@@ -549,16 +581,31 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
             } else {
                 "Show"
             };
-            vec![format!(
+            let mut steps = reread_by(finding, names, context);
+            steps.push(format!(
                 "{start} fewer items per page, or cache the list{}.",
                 cache(&template.engine)
-            )]
+            ));
+            steps
         }
-        (Evidence::Files(files), _) if is_mostly_framework(files) => {
-            let who = match framework {
-                Framework::Other(_) => "the framework",
-                known => known.name(),
-            };
+        (Evidence::Files(files), _) if !files.rereads().is_empty() => {
+            let is_svg = |path: &str| path.to_ascii_lowercase().ends_with(".svg");
+            let rereads = files.rereads();
+            let mut read = rereads.iter().flat_map(|one| &one.files);
+            let mut steps = one("Read each of your own files once per request, and remember what comes out of it: in the function that reads it, or in a variable before the loop.");
+            if read.any(|file| is_svg(&file.path)) {
+                let craft = if craft { "In Craft, svg() reads the file on every call. " } else { "" };
+                steps.push(format!(
+                    "{craft}An SVG that repeats can be in the page once: show it again with <use>."
+                ));
+            }
+            if files.is_mostly_framework() {
+                steps.push(format!("Leave the other lookups: they are mostly of {} itself.", who(framework)));
+            }
+            steps
+        }
+        (Evidence::Files(files), _) if files.is_mostly_framework() => {
+            let who = who(framework);
             vec![
                 format!("Mostly nothing to fix in your own code: {who} itself looks these up, for its cache, compiled templates and packages."),
                 format!("Fewer of them means rendering fewer templates, or caching a larger part of the page at once{}.", cache("twig")),
@@ -589,31 +636,42 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
     }
 }
 
-/// Whether most lookups of the paths that are known are of files that no code of the site asks for.
-fn is_mostly_framework(files: &FileEvidence) -> bool {
-    const OWN: [&str; 8] = [
-        "vendor",
-        "storage/runtime",
-        "storage/framework",
-        "storage/logs",
-        "bootstrap/cache",
-        "templates",
-        "resources/views",
-        "var/cache",
-    ];
-    let is_own = |path: &str| {
-        path == "storage"
-            || OWN.iter().any(|folder| {
-                path.strip_prefix(folder)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })
+fn who(framework: &Framework) -> &str {
+    match framework {
+        Framework::Other(_) => "the framework",
+        known => known.name(),
+    }
+}
+
+/// The files that the template of this finding reads again and again, if any.
+fn rereads_of<'a>(finding: &Finding, context: &Context<'a>) -> Option<Reread<'a>> {
+    let Place::Template { name, .. } = &finding.place else {
+        return None;
     };
-    let count = |own: bool| -> usize {
-        let paths = files.top_paths.iter().filter(|path| !own || is_own(&path.path));
-        paths.map(|path| path.count).sum()
+    let mut rereads = context.files?.rereads().into_iter();
+    rereads.find(|one| one.template == Some(name.as_str()))
+}
+
+/// The first step for a template that reads files again and again: showing fewer items only hides that.
+fn reread_by(finding: &Finding, names: &Names, context: &Context) -> Vec<String> {
+    let Some(reread) = rereads_of(finding, context) else {
+        return Vec::new();
     };
-    let all = count(false);
-    all > 0 && count(true) * 2 > all
+    let first = reread.files[0];
+    let what = match reread.files.len() {
+        1 if names.tables => format!("{}, which it uses, is", one_line(&first.path)),
+        1 => "A file that it uses is".to_owned(),
+        n if names.tables => format!(
+            "{} files that it uses, such as {}, are",
+            count(n),
+            one_line(&first.path)
+        ),
+        n => format!("{} files that it uses are", count(n)),
+    };
+    vec![format!(
+        "{what} read {} on this page. Read each once per request, and remember what comes out of it.",
+        times(reread.reads)
+    )]
 }
 
 /// Of a template that renders often, the one that renders it at least half of the time. Its loop is the cause then.
@@ -939,9 +997,7 @@ fn capitalized(word: &str) -> String {
 /// a fence that is longer than any in there. Outside it is nothing from the trace, however plain it looks: only
 /// Flatline's own words and figures, which point at what is in the block.
 fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> String {
-    let Context {
-        request, totals, site, ..
-    } = context;
+    let Context { request, site, .. } = context;
     let error = finding.kind == Kind::Error;
     let names = Names {
         host: "the address below",
@@ -990,7 +1046,7 @@ fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> Strin
         }
     }
 
-    let data = recorded(finding, request, totals);
+    let data = recorded(finding, context);
     let fence = "`".repeat((longest_run(&data, '`') + 1).max(3));
     lines.extend([
         String::new(),
@@ -1030,8 +1086,9 @@ fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> Strin
 }
 
 /// All that a prompt holds from the trace. Each value stays on its own line, or indented below its name.
-fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
+fn recorded(finding: &Finding, context: &Context) -> String {
     const PATHS: usize = 4;
+    let Context { request, totals, .. } = context;
     const FRAMES: usize = 5;
     let query = request
         .query
@@ -1091,10 +1148,20 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
                     one_line(&caller.template)
                 ));
             }
+            if let Some(reread) = rereads_of(finding, context) {
+                lines.extend(read_again(&reread).take(PATHS));
+            }
         }
         Evidence::Gap { before, after } => lines.push(format!("Between: {before}, and {after}")),
         Evidence::Page { bytes } => lines.push(format!("Size: {} of HTML, before compression", size(*bytes))),
         Evidence::Files(files) => {
+            for reread in files.rereads().iter().take(2) {
+                let by = reread.template.map_or("code outside templates".to_owned(), one_line);
+                lines.push(format!(
+                    "Files of this site that are read again and again, most of all by {by}:"
+                ));
+                lines.extend(read_again(reread).take(PATHS).map(|line| format!("    {line}")));
+            }
             let paths = files.top_paths.iter().take(PATHS);
             lines.extend(paths.map(|row| format!("Looked up {}×: {}", count(row.count), one_line(&row.path))));
         }
@@ -1117,6 +1184,11 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
     }
     lines.push(format!("Trace: {}", one_line(&request.trace_id)));
     masked(&lines.join("\n")).into_owned()
+}
+
+fn read_again(reread: &Reread) -> impl Iterator<Item = String> {
+    let files = reread.files.iter();
+    files.map(|file| format!("Read {}×: {}", count(file.reads), one_line(&file.path)))
 }
 
 /// Characters that end a line, are invisible or turn the direction of text around.

@@ -26,6 +26,7 @@ sites in [DDEV](https://ddev.com). It reads the traces that the
 | Slow or failed HTTP call | a call to another server takes 200 ms or more, or fails          |
 | Error                    | an exception, a query that fails, or an answer with a 5xx status |
 | Unexplained PHP time     | PHP is busy for 100 ms or more without a query, template or call |
+| Large page               | the page has 500 kB of HTML or more, before compression          |
 
 The most expensive finding comes first, and errors come before everything else.
 Red means that it needs attention. What only happens on a development site, such
@@ -95,10 +96,10 @@ Move Flatline from Applications to the Trash, and remove the command:
 rm ~/.local/bin/flatline
 ```
 
-Your pinned requests stay in `~/Library/Application Support/Flatline`, which you
-can delete too. If you built Flatline yourself, `./install.sh --uninstall`
-removes the app and the command, and `./install.sh --uninstall --pins` also your
-pinned requests.
+Your pinned requests and saved sets stay in
+`~/Library/Application Support/Flatline`, which you can delete too. If you built
+Flatline yourself, `./install.sh --uninstall` removes the app and the command,
+and `./install.sh --uninstall --pins` also your pinned requests and saved sets.
 
 ## The `ddev-otel-apm` add-on
 
@@ -207,6 +208,31 @@ flatline requests my-site /news --last 5 --ids
 Add `--json` to any of them for a script. With `inspect`, also add `--findings`:
 without it you get the whole trace, which is long.
 
+`flatline compare --help` explains the options of `compare`, and so on for each
+command.
+
+### All pages at once
+
+A small template on every page can cost your site more than the slowest query of
+one page. Load the pages that matter, and add up their findings:
+
+```bash
+flatline summary my-site
+```
+
+To check a change on all those pages, load each of them 6 times and save the
+last 5 loads under a name. Change your code, load the pages again, and compare:
+
+```bash
+flatline save my-site before
+flatline compare my-site before
+flatline compare my-site before --page /news    # everything about one page
+```
+
+It says which pages are faster or slower, and what became of each finding on all
+pages together. A saved set stays after `ddev restart`. `flatline sets my-site`
+lists what you saved, and `--remove before` deletes a set.
+
 ### For Claude Code and other agents
 
 `flatline skill` prints how an agent can find what is slow and check a fix. This
@@ -228,8 +254,8 @@ Flatline keeps it up to date after that. Delete the folder to remove it.
 3. It puts the queries of one loop together, finds out how much time each
    problem costs, and sorts them.
 
-A pinned request stays in `~/Library/Application Support/Flatline`. The others
-are gone after `ddev restart`.
+Pinned requests and saved sets stay in `~/Library/Application Support/Flatline`,
+where only you can read them. The others are gone after `ddev restart`.
 
 ### What leaves your Mac
 

@@ -3,7 +3,7 @@
 #
 #   ./install.sh                      the app in /Applications, the `flatline` command on your PATH
 #   ./install.sh --uninstall          removes both, and keeps your pinned requests
-#   ./install.sh --uninstall --pins   removes your pinned requests too
+#   ./install.sh --uninstall --pins   removes your pinned requests and saved sets too
 #
 #   FLATLINE_APPS=/some/dir   put the app here
 #   FLATLINE_BIN=/some/dir    put the command here
@@ -155,13 +155,13 @@ uninstall() {
     found=1
   fi
   if [[ -z $found ]]; then printf 'Flatline isn’t installed.\n'; fi
-  if [[ ! -d $data/pins ]]; then return; fi
+  if [[ ! -d $data/pins && ! -d $data/sets ]]; then return; fi
   if [[ -n $with_pins ]]; then
-    rm -rf "$data/pins"
+    rm -rf "$data/pins" "$data/sets"
     rmdir "$data" 2>/dev/null || true
-    printf 'Removed your pinned requests in %s\n' "$(short "$data")"
+    printf 'Removed your pinned requests and saved sets in %s\n' "$(short "$data")"
   else
-    printf 'Your pinned requests are still in %s\n' "$(short "$data")"
+    printf 'Your pinned requests and saved sets are still in %s\n' "$(short "$data")"
   fi
 }
 

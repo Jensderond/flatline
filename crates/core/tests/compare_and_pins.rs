@@ -5,7 +5,8 @@ mod common;
 
 use common::{close, request, site};
 use flatline_core::{
-    Analysis, Comparison, Evidence, Framework, Pin, PinError, Pins, Unit, What, changed_queries, compare, same_page,
+    Analysis, Comparison, Evidence, Framework, Load, Pin, PinError, Pins, Unit, What, changed_queries, compare,
+    same_page,
 };
 
 const IMAGE: &str = "select * from `images` where `id` = ?";
@@ -108,13 +109,83 @@ fn says_which_template_renders_another_one_so_often() {
     );
 }
 
+/// Loads that took this long and did the same.
+fn loads(times: &[f64]) -> Vec<Load> {
+    let load = |ms: &f64| Load {
+        trace_id: format!("{ms}"),
+        duration_ms: *ms,
+        queries: 1,
+        schema_queries: 0,
+        templates: None,
+        files: None,
+    };
+    times.iter().map(load).collect()
+}
+
+#[test]
+fn says_first_what_is_certain() {
+    let page = |queries: usize, ms: f64| {
+        request(|r| {
+            r.php(ms);
+            for id in 0..queries {
+                r.query(&format!("select {id} from `t{id}`"), 0.1);
+            }
+        })
+        .analyze()
+    };
+    let result = compare(&page(107, 300.0), &page(101, 300.0));
+    assert_eq!(result.counts_text(), "6 fewer queries (107 → 101).");
+    assert_eq!(
+        result.opening(),
+        "6 fewer queries (107 → 101). About as fast. The same findings as before."
+    );
+    assert_eq!(
+        compare(&page(100, 300.0), &page(101, 300.0)).counts_text(),
+        "1 more query (100 → 101)."
+    );
+    assert_eq!(compare(&page(101, 300.0), &page(101, 300.0)).counts_text(), "");
+    let faster = compare(&page(107, 300.0), &page(101, 100.0));
+    assert!(
+        faster.opening().starts_with("201 ms faster. 6 fewer queries"),
+        "{}",
+        faster.opening()
+    );
+
+    // Of sets, only when all loads agree on it. One load that filled a cache is enough to say nothing.
+    let set = |queries: [usize; 3]| -> Vec<Load> {
+        let each = loads(&[300.0, 301.0, 302.0]).into_iter().zip(queries);
+        each.map(|(load, queries)| Load { queries, ..load }).collect()
+    };
+    let said = |before, after| result.clone().of_sets(&set(before), &set(after)).opening();
+    assert!(
+        said([107, 107, 107], [101, 101, 104]).starts_with("6 fewer queries (107 → 101). No clear difference in time."),
+        "{}",
+        said([107, 107, 107], [101, 101, 104])
+    );
+    assert!(said([107, 107, 100], [101, 101, 101]).starts_with("No clear difference in time."));
+    // Nor when only the questions about tables, which come and go with a cache, make the difference.
+    let with_schema = |queries: usize, schema_queries: usize| -> Vec<Load> {
+        let each = set([queries; 3]).into_iter();
+        each.map(|load| Load { schema_queries, ..load }).collect()
+    };
+    let result = result.of_sets(&with_schema(107, 6), &with_schema(101, 0));
+    assert_eq!(result.counts, []);
+    // They don't make a gain larger, and don't hide one.
+    let result = result.of_sets(&with_schema(107, 50), &with_schema(56, 0));
+    assert_eq!(result.counts_text(), "1 fewer query (57 → 56 without [dev]).");
+    let result = result.of_sets(&with_schema(57, 0), &with_schema(70, 30));
+    assert_eq!(result.counts_text(), "17 fewer queries (57 → 40 without [dev]).");
+    let result = result.of_sets(&with_schema(58, 1), &with_schema(41, 1));
+    assert_eq!(result.counts_text(), "17 fewer queries (58 → 41).");
+}
+
 #[test]
 fn the_times_of_two_sets_say_whether_it_became_faster() {
     let (before, after) = (page(None, 100.0), page(None, 91.0));
     let one = || compare(&before, &after);
     assert_eq!(one().headline, "About as fast");
     let said = |before: &[f64], after: &[f64]| {
-        let result = one().of_sets(before, after);
+        let result = one().of_sets(&loads(before), &loads(after));
         (result.headline, result.note)
     };
     assert_eq!(said(&[90.0], &[81.0]), (one().headline, one().note));
@@ -130,7 +201,7 @@ fn the_times_of_two_sets_say_whether_it_became_faster() {
     let (small, smaller) = (page(None, 20.0), page(None, 1.0));
     let result = compare(&small, &smaller);
     assert!(result.summary.contains("within the noise"), "{}", result.summary);
-    let result = result.of_sets(&[60.0, 61.0, 62.0], &[40.0, 41.0, 42.0]);
+    let result = result.of_sets(&loads(&[60.0, 61.0, 62.0]), &loads(&[40.0, 41.0, 42.0]));
     assert_eq!(result.summary, "The same findings as before.");
 }
 

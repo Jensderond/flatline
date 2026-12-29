@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits;
 use crate::model::NOT_RECORDED;
 
 /// Milliseconds since the start of the request.
@@ -204,8 +205,91 @@ pub struct FileEvidence {
 pub struct PathLookups {
     pub path: String,
     pub count: usize,
+    /// How many of those read the file. The others only check it.
+    #[serde(default)]
+    pub reads: usize,
     pub ms: f64,
     pub template: Option<String>,
+}
+
+/// Files of the site that are read again and again in one request, and the template that looks them up most. Others can
+/// read them too: how often each does isn't recorded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reread<'a> {
+    /// `None`: code outside templates.
+    pub template: Option<&'a str>,
+    /// Those that were read more than once, the most read first.
+    pub files: Vec<&'a PathLookups>,
+    /// All reads of those files.
+    pub reads: usize,
+}
+
+impl PathLookups {
+    /// Whether no code of the site asks for it, but the framework or a package: their own files, caches, and templates.
+    /// Also what is outside the project.
+    pub(crate) fn is_of_framework(&self) -> bool {
+        const OWN: [&str; 8] = [
+            "vendor",
+            "storage/runtime",
+            "storage/framework",
+            "storage/logs",
+            "bootstrap/cache",
+            "templates",
+            "resources/views",
+            "var/cache",
+        ];
+        let path = self.path.trim_start_matches("./");
+        let is_in = |folder: &&str| {
+            path.strip_prefix(*folder)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        path == "storage" || path.starts_with('/') || OWN.iter().any(is_in)
+    }
+}
+
+impl FileEvidence {
+    /// Files of the site that are read again although nothing says they changed, per template that looks them up
+    /// most. The most reads first. At least: only the paths that are looked up most are recorded.
+    pub fn rereads(&self) -> Vec<Reread<'_>> {
+        let mut found: Vec<Reread> = Vec::new();
+        for path in self
+            .top_paths
+            .iter()
+            .filter(|path| path.reads > 1 && !path.is_of_framework())
+        {
+            let template = path.template.as_deref();
+            match found.iter_mut().find(|known| known.template == template) {
+                Some(known) => {
+                    known.files.push(path);
+                    known.reads += path.reads;
+                }
+                None => found.push(Reread {
+                    template,
+                    files: vec![path],
+                    reads: path.reads,
+                }),
+            }
+        }
+        found.retain(|one| one.reads - one.files.len() >= limits::READ_AGAIN);
+        for one in &mut found {
+            one.files.sort_by_key(|path| std::cmp::Reverse(path.reads));
+        }
+        found.sort_by_key(|one| std::cmp::Reverse(one.reads));
+        found
+    }
+
+    /// Whether most lookups of the paths that are known are of files that no code of the site asks for.
+    pub(crate) fn is_mostly_framework(&self) -> bool {
+        let count = |framework: bool| -> usize {
+            let paths = self
+                .top_paths
+                .iter()
+                .filter(|path| !framework || path.is_of_framework());
+            paths.map(|path| path.count).sum()
+        };
+        let all = count(false);
+        all > 0 && count(true) * 2 > all
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

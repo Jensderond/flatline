@@ -7,12 +7,16 @@ use crate::finding::{Evidence, Finding, Kind};
 use crate::limits;
 use crate::matching::{self, Match};
 use crate::sql::{self, Verb};
-use crate::texts::{one_line, time};
+use crate::texts::{count, listed, one_line, time};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
     /// `0.58 s faster` or `About as fast`. When the two had another outcome: which one failed.
     pub headline: String,
+    /// What the headline says about the time.
+    pub verdict: Verdict,
+    /// What one did more of than the other. Of two sets only what every load agrees on.
+    pub counts: Vec<CountChange>,
     /// `N+1 query is gone. 1 new finding.`
     pub summary: String,
     /// One of the two failed or redirected, or this one has another error, so a difference says nothing about the code:
@@ -25,6 +29,75 @@ pub struct Comparison {
     pub figures: Vec<Figure>,
     /// Gone and better first, then new and worse; what only happens in development last.
     pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Faster,
+    Slower,
+    /// About as fast, or the times of two sets overlap.
+    NoDifference,
+    /// Another outcome, so the times say nothing about each other.
+    NotComparable,
+}
+
+/// Another number of queries, templates or file lookups. That is no noise.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CountChange {
+    pub what: Counted,
+    pub before: usize,
+    pub after: usize,
+    /// The two are without the queries that only run in development, because one side had more of those.
+    pub without_dev: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Counted {
+    Queries,
+    Templates,
+    Files,
+}
+
+impl Counted {
+    pub fn name(self, n: usize) -> &'static str {
+        match (self, n) {
+            (Self::Queries, 1) => "query",
+            (Self::Queries, _) => "queries",
+            (Self::Templates, 1) => "template render",
+            (Self::Templates, _) => "template renders",
+            (Self::Files, 1) => "file lookup",
+            (Self::Files, _) => "file lookups",
+        }
+    }
+}
+
+/// One load of a page in short: what tells it from the other loads of its set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Load {
+    pub trace_id: String,
+    pub duration_ms: f64,
+    pub queries: usize,
+    /// Questions about the structure of tables, which are in `queries` too.
+    pub schema_queries: usize,
+    /// `None` when not measured.
+    pub templates: Option<usize>,
+    pub files: Option<usize>,
+}
+
+impl Load {
+    pub fn of(analysis: &Analysis) -> Self {
+        let totals = &analysis.totals;
+        Self {
+            trace_id: analysis.request.trace_id.clone(),
+            duration_ms: totals.duration_ms,
+            queries: totals.queries,
+            schema_queries: totals.schema_queries,
+            templates: totals.templates.as_ref().map(|templates| templates.renders),
+            files: totals.files.as_ref().map(|files| files.lookups),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +130,9 @@ pub struct Change {
     /// large page.
     pub pinned_ms: Option<f64>,
     pub current_ms: Option<f64>,
+    /// How often it happened in each, in the same way.
+    pub pinned_count: Option<usize>,
+    pub current_count: Option<usize>,
     /// Only of a large page: the size of both, whatever the limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<[u64; 2]>,
@@ -151,8 +227,21 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
                 difference(was, now)
             );
         }
+        let verdict = match moved {
+            None => Verdict::NoDifference,
+            Some(_) if now < was => Verdict::Faster,
+            Some(_) => Verdict::Slower,
+        };
+        let (before, after) = (Load::of(pinned), Load::of(current));
         return Comparison {
             headline: moved.unwrap_or_else(|| "About as fast".to_owned()),
+            verdict,
+            counts: counts(
+                std::slice::from_ref(&before),
+                std::slice::from_ref(&after),
+                &before,
+                &after,
+            ),
             summary,
             other_outcome,
             other_values: other_values(&pinned.request, &current.request),
@@ -194,6 +283,8 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
     };
     Comparison {
         headline: headline.to_owned(),
+        verdict: Verdict::NotComparable,
+        counts: Vec::new(),
         summary,
         other_outcome,
         other_values: other_values(&pinned.request, &current.request),
@@ -201,6 +292,46 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
         figures,
         changes,
     }
+}
+
+/// Of what every load of one side did more often than every load of the other. That is no noise, however little time it
+/// takes. The figures are those of the loads in the middle.
+fn counts(before: &[Load], after: &[Load], was: &Load, now: &Load) -> Vec<CountChange> {
+    // Questions about the structure of tables come and go with the caches.
+    let own = |load: &Load| load.queries.saturating_sub(load.schema_queries);
+    let as_much_dev = was.queries - own(was) == now.queries - own(now);
+    type Read<'a> = &'a dyn Fn(&Load) -> Option<usize>;
+    let figures: [(Counted, Read); 3] = [
+        (Counted::Queries, &|load| Some(own(load))),
+        (Counted::Templates, &|load| load.templates),
+        (Counted::Files, &|load| load.files),
+    ];
+    let changes = figures.into_iter().filter_map(|(what, read)| {
+        let range = |loads: &[Load]| -> Option<(usize, usize)> {
+            let all: Vec<usize> = loads.iter().map(read).collect::<Option<_>>()?;
+            Some((*all.iter().min()?, *all.iter().max()?))
+        };
+        let (old, new) = (range(before)?, range(after)?);
+        let (before, after) = (read(was)?, read(now)?);
+        let is_certain = new.1 < old.0 || old.1 < new.0;
+        if !is_certain || (before.abs_diff(after) as f64) < before as f64 * limits::SAME_FIGURE {
+            return None;
+        }
+        let without_dev = what == Counted::Queries && !as_much_dev;
+        // Else as they stand among the figures.
+        let dev = if what == Counted::Queries && as_much_dev {
+            was.queries - own(was)
+        } else {
+            0
+        };
+        Some(CountChange {
+            what,
+            before: before + dev,
+            after: after + dev,
+            without_dev,
+        })
+    });
+    changes.collect()
 }
 
 /// `None` when they are about as fast.
@@ -371,6 +502,7 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
             None => what(kind, (was.is_empty(), left_was), (now.is_empty(), left_now)),
         };
         let ms = |amount: Option<Amount>| amount.filter(|_| bytes.is_none()).map(|amount| amount.ms);
+        let often = |amount: Option<Amount>| amount.map(|amount| amount.count as usize);
         let (was_ms, now_ms) = (ms(left_was), ms(left_now));
         let any = |indexes: &[usize], is: fn(&Finding) -> bool, analysis: &Analysis| {
             indexes.iter().any(|i| is(&analysis.findings[*i]))
@@ -393,6 +525,8 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
             current: now,
             pinned_ms: was_ms,
             current_ms: now_ms,
+            pinned_count: often(left_was),
+            current_count: often(left_now),
             bytes,
             dev,
             alarm,
@@ -483,15 +617,52 @@ fn what(kind: Kind, was: (bool, Option<Amount>), now: (bool, Option<Amount>)) ->
 }
 
 impl Comparison {
-    /// The same, when the two are the loads in the middle of two sets. `before` and `after`: how long each load took, from
-    /// quick to slow. Whether the times of the sets overlap says more than how far the two are apart.
+    /// `6 fewer queries (107 → 101).`, or nothing when they did as much.
+    pub fn counts_text(&self) -> String {
+        let said = self.counts.iter().map(|change| {
+            let moved = change.before.abs_diff(change.after);
+            format!(
+                "{} {} {} ({} → {}{})",
+                count(moved),
+                if change.after < change.before { "fewer" } else { "more" },
+                change.what.name(moved),
+                count(change.before),
+                count(change.after),
+                if change.without_dev { " without [dev]" } else { "" }
+            )
+        });
+        let said: Vec<String> = said.collect();
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        if said.is_empty() {
+            String::new()
+        } else {
+            format!("{}.", listed(&said))
+        }
+    }
+
+    /// What to say first, in one line. What is certain comes before "no clear difference".
+    pub fn opening(&self) -> String {
+        let (headline, counts) = (format!("{}.", self.headline), self.counts_text());
+        let parts = if self.verdict == Verdict::NoDifference {
+            [counts, headline, self.summary.clone()]
+        } else {
+            [headline, counts, self.summary.clone()]
+        };
+        let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        parts.join(" ")
+    }
+
+    /// The same, when the two are the loads in the middle of two sets. `before` and `after`: all loads, from quick to slow.
+    /// Whether the times of the sets overlap says more than how far the two are apart.
     #[must_use]
-    pub fn of_sets(mut self, before: &[f64], after: &[f64]) -> Self {
+    pub fn of_sets(mut self, before: &[Load], after: &[Load]) -> Self {
         const ENOUGH: usize = 3;
         let (loads_before, loads_after) = (before.len(), after.len());
         if self.other_outcome || (loads_before, loads_after) == (1, 1) {
             return self;
         }
+        let (was, now) = (&before[(loads_before - 1) / 2], &after[(loads_after - 1) / 2]);
+        self.counts = counts(before, after, was, now);
         if loads_before.min(loads_after) < ENOUGH {
             "Give at least 3 loads of each side to tell a real difference in time from noise."
                 .clone_into(&mut self.note);
@@ -500,13 +671,15 @@ impl Comparison {
         if let Some(noise) = self.summary.find(" A difference of ") {
             self.summary.truncate(noise);
         }
-        let overlap = before[0] <= after[loads_after - 1] && after[0] <= before[loads_before - 1];
-        let (was, now) = (before[(loads_before - 1) / 2], after[(loads_after - 1) / 2]);
-        self.headline = if overlap {
-            "No clear difference in time".to_owned()
+        let ms = |load: &Load| load.duration_ms;
+        let overlap = ms(&before[0]) <= ms(&after[loads_after - 1]) && ms(&after[0]) <= ms(&before[loads_before - 1]);
+        let (was, now) = (ms(was), ms(now));
+        (self.verdict, self.headline) = if overlap {
+            (Verdict::NoDifference, "No clear difference in time".to_owned())
+        } else if now < was {
+            (Verdict::Faster, format!("{} faster", difference(was, now)))
         } else {
-            let word = if now < was { "faster" } else { "slower" };
-            format!("{} {word}", difference(was, now))
+            (Verdict::Slower, format!("{} slower", difference(was, now)))
         };
         self.note = if overlap {
             "The times of both sides overlap, so a difference in time can be noise. The figures are of the loads in the middle."
@@ -521,6 +694,9 @@ impl Comparison {
 /// A query that didn't run as often in both requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryChange {
+    /// Of the work: the same on every page.
+    #[serde(skip)]
+    pub(crate) id: u64,
     pub sql: String,
     pub before: usize,
     pub after: usize,
@@ -538,6 +714,7 @@ pub fn changed_queries(before: &Analysis, after: &Analysis) -> Vec<QueryChange> 
             }
             let at = changes.iter().position(|(id, _)| *id == work.id).unwrap_or_else(|| {
                 let change = QueryChange {
+                    id: work.id,
                     sql: work.detail.clone(),
                     before: 0,
                     after: 0,

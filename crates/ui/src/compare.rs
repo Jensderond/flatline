@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use flatline_core::{Analysis, Change, Comparison, Figure, Finding, Kind, Unit, What, compare, same_page, texts};
+use flatline_core::{
+    Analysis, Change, Comparison, Figure, Finding, Kind, Unit, Verdict, What, compare, same_page, texts,
+};
 use rune::{El, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text};
 
 use crate::controls::{Look, button, disabled, edge_below, edge_right, icons, list, list_row, tile_in};
@@ -452,9 +454,15 @@ fn figures_beside(comparison: &Comparison, now: &Analysis, pinned: &Analysis, la
         .ml(-1.0);
     let mut real = comparison.changes.iter().filter(|change| !change.dev);
     let changed = comparison.other_outcome || real.any(|change| change.what != What::Same);
-    let summary = text(comparison.summary.clone())
-        .font(BODY)
-        .color(color(if changed { INK } else { SOFT }));
+    // Next to "About as fast" the figures below are easily missed, and fewer queries are a gain all the same.
+    let is_hidden = comparison.verdict == Verdict::NoDifference && !comparison.counts.is_empty();
+    let words = if is_hidden {
+        format!("{} {}", comparison.counts_text(), comparison.summary)
+    } else {
+        comparison.summary.clone()
+    };
+    let changed = changed || is_hidden;
+    let summary = text(words).font(BODY).color(color(if changed { INK } else { SOFT }));
     let small = ui(12.0, 17.0, 400.0);
     let note = |words: &str| text(words.to_owned()).font(small).color(color(SOFT)).wrap().max_w(NOTE);
     let measured = |figure: &Figure| figure.pinned.is_some() && figure.current.is_some();

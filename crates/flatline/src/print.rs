@@ -1,13 +1,15 @@
 //! The analysis as text.
 
+pub mod pages;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatline_core::texts::{self, count, counted, percent, size, time};
 use flatline_core::{
-    Analysis, Comparison, Evidence, Finding, Finished, Kind, ListItem, Place, Project, QueryChange, Row, Tree, Unit,
-    What, shorten,
+    Analysis, Comparison, Evidence, Finding, Finished, Kind, ListItem, Load, Place, Project, QueryChange, Row, Tree,
+    Unit, What, shorten,
 };
 
 /// A closed pipe, as in `flatline inspect … | head`, is no error.
@@ -34,12 +36,7 @@ fn write_requests(out: &mut String, found: &[Finished], of_page: bool) -> std::f
         let request = &one.request;
         let status = request.status.map(|status| status.to_string()).unwrap_or_default();
         let seconds = (now.as_secs()).saturating_sub(request.started_at_ms / 1000);
-        let age = match seconds {
-            0..60 => format!("{seconds}s"),
-            60..3600 => format!("{}m", seconds / 60),
-            3600..86_400 => format!("{}h", seconds / 3600),
-            _ => format!("{}d", seconds / 86_400),
-        };
+        let age = age(seconds);
         writeln!(
             out,
             "{:<32}  {:>7}  {status:>6}  {age:>8}  {} {}{}",
@@ -58,8 +55,17 @@ fn write_requests(out: &mut String, found: &[Finished], of_page: bool) -> std::f
     Ok(())
 }
 
+pub fn age(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86_400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86_400),
+    }
+}
+
 /// `5 loads: 270 ms to 320 ms, the middle one 286 ms`. From quick to slow.
-fn spread(times: &[f64]) -> String {
+pub fn spread(times: &[f64]) -> String {
     match times {
         [only] => time(*only),
         _ => format!(
@@ -72,8 +78,12 @@ fn spread(times: &[f64]) -> String {
     }
 }
 
-/// Each side with how long all its loads took.
-pub fn comparison(sides: [(&Analysis, &[f64]); 2], result: &Comparison, queries: &[QueryChange]) -> String {
+pub fn times(loads: &[Load]) -> Vec<f64> {
+    loads.iter().map(|load| load.duration_ms).collect()
+}
+
+/// Each side with all its loads.
+pub fn comparison(sides: [(&Analysis, &[Load]); 2], result: &Comparison, queries: &[QueryChange]) -> String {
     let mut out = String::new();
     let _ = write_comparison(&mut out, sides, result, queries);
     out.trim_end().to_owned()
@@ -81,16 +91,16 @@ pub fn comparison(sides: [(&Analysis, &[f64]); 2], result: &Comparison, queries:
 
 fn write_comparison(
     out: &mut String,
-    sides: [(&Analysis, &[f64]); 2],
+    sides: [(&Analysis, &[Load]); 2],
     result: &Comparison,
     queries: &[QueryChange],
 ) -> std::fmt::Result {
     let [(before, _), (after, _)] = sides;
     writeln!(out, "{} {}\n", after.request.method, after.request.full_address())?;
     for (name, (side, loads)) in ["Before", "After"].iter().zip(sides) {
-        writeln!(out, "{name:<7} {}  {}", side.request.trace_id, spread(loads))?;
+        writeln!(out, "{name:<7} {}  {}", side.request.trace_id, spread(&times(loads)))?;
     }
-    writeln!(out, "\n{}. {}", result.headline, result.summary)?;
+    writeln!(out, "\n{}", result.opening())?;
     if let Some(values) = &result.other_values {
         writeln!(out, "{values}")?;
     }
@@ -162,7 +172,7 @@ fn write_comparison(
 }
 
 /// Which queries came, went, or ran more or less often.
-fn write_queries(out: &mut String, queries: &[QueryChange]) -> std::fmt::Result {
+pub fn write_queries(out: &mut String, queries: &[QueryChange]) -> std::fmt::Result {
     const QUERIES: usize = 10;
     if queries.is_empty() {
         return Ok(());
@@ -351,12 +361,16 @@ fn write_templates(out: &mut String, analysis: &Analysis) -> std::fmt::Result {
 
 /// `: users, posts (in card.twig)`, as far as there is something to say.
 fn subject_and_place(finding: &Finding) -> String {
-    let subject = if finding.subject.is_empty() {
+    about(&finding.subject, &finding.place)
+}
+
+pub fn about(subject: &str, place: &Place) -> String {
+    let subject = if subject.is_empty() {
         String::new()
     } else {
-        format!(": {}", finding.subject)
+        format!(": {subject}")
     };
-    match &finding.place {
+    match place {
         Place::Unknown => subject,
         place => format!("{subject} ({place})"),
     }

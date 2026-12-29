@@ -656,6 +656,7 @@ impl Finder<'_> {
         let top_paths = files.top_paths.iter().map(|row| PathLookups {
             path: row.path.clone(),
             count: row.count,
+            reads: row.reads(),
             ms: row.ms,
             template: row.template.clone(),
         });
