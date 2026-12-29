@@ -143,8 +143,10 @@ fn figures_of(analysis: &Analysis, finding: &Finding) -> String {
     if count > 1 {
         words += &format!(", {}×", texts::count(count));
     }
-    if finding.kind != Kind::Error {
-        words += &format!(", {}", texts::time(cost_ms));
+    match finding.kind {
+        Kind::Error => {}
+        Kind::LargePage => words += &format!(", {}", texts::cost(finding)),
+        _ => words += &format!(", {}", texts::time(cost_ms)),
     }
     words
 }

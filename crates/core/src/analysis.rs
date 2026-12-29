@@ -95,6 +95,17 @@ pub struct Totals {
     /// `None` when not measured, which is not the same as 0.
     pub templates: Option<TemplateTotals>,
     pub files: Option<FileTotals>,
+    /// `None` when the trace doesn't say, as with older versions of the add-on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+}
+
+/// What the browser got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    /// Of the body, before compression.
+    pub bytes: u64,
+    pub html: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -271,6 +282,7 @@ impl Analysis {
                 spans: outline.spans,
                 templates: None,
                 files: None,
+                answer: None,
             },
             layers: layers.map(|layer| LayerTime { layer, time: None }).to_vec(),
             heartbeat: Heartbeat {
@@ -356,6 +368,17 @@ impl Trace {
             started_at_ms: root.or(self.spans.first()).map_or(0, |span| span.start / 1_000_000),
             partial: !self.is_complete(),
         }
+    }
+
+    pub(crate) fn answer(&self) -> Option<Answer> {
+        let root = &self.spans[self.root?];
+        let bytes = root.number("http.response.body.size").filter(|bytes| *bytes >= 0.0)?;
+        let kind = root.text("http.response.header.content-type").unwrap_or_default();
+        let kind = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        Some(Answer {
+            bytes: bytes as u64,
+            html: matches!(kind.as_str(), "text/html" | "application/xhtml+xml"),
+        })
     }
 }
 
@@ -464,6 +487,7 @@ fn totals(model: &Model) -> Totals {
             lookups: files.count,
             ms: files.ms,
         }),
+        answer: model.trace.answer(),
     }
 }
 

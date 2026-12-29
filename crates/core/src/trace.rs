@@ -323,6 +323,13 @@ struct RawValue {
     string_value: Option<String>,
     int_value: Option<Value>,
     double_value: Option<Value>,
+    array_value: Option<RawArray>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawArray {
+    values: Vec<RawValue>,
 }
 
 #[derive(Deserialize, Default)]
@@ -368,8 +375,11 @@ impl RawAttribute {
             string_value,
             int_value,
             double_value,
+            array_value,
         } = self.value;
-        let value = match string_value {
+        // A header is a list, because it can be sent more than once.
+        let listed = || array_value?.values.into_iter().find_map(|value| value.string_value);
+        let value = match string_value.or_else(listed) {
             Some(text) if URL.contains(&self.key.as_str()) => Attribute::Text(address_without_credentials(text)),
             Some(text) => Attribute::Text(without_credentials(text)),
             None => Attribute::Number(number(&int_value.or(double_value)?)?),

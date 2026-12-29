@@ -44,7 +44,7 @@ this text differ, this text wins.
   and Esc show everything again, and so does another request. Dragging in a part goes further in.
   A comparison is always about whole requests.
 - **Big figure:** total duration, large, with counts of queries, spans, templates and file
-  lookups beside it.
+  lookups beside it, and the size of the answer when the trace has it.
 - **Layer bar:** a solid bar with drips for database, templates, files, HTTP and
   PHP/other. Drip length is that layer's share of the time. Each moment counts for
   one layer only (the innermost), so the shares add up to 100%.
@@ -83,7 +83,7 @@ A link opens the same trace in Jaeger.
 ### Compare
 
 The pinned request next to the current one: duration, duration without outgoing
-HTTP, queries, templates, file lookups, and findings that are new, gone or changed.
+HTTP, queries, templates, file lookups, size, and findings that are new, gone or changed.
 It says that a difference between two single runs can be noise. A request to another page
 (method and path) is not compared; other values after the `?` are mentioned. A finding counts as changed from 25% and
 at least 20 ms. For a loop, a template that renders often and file
@@ -113,6 +113,7 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Error | an exception or failed span |
 | Unexplained PHP time | a stretch of ≥ 100 ms without any span |
 | Schema lookups (`dev`) | the page asks the database for its table structure |
+| Large page | an answer with status 2xx is ≥ 500 kB of HTML, before compression |
 
 - Ranked by cost in ms; errors come first. Findings of one template that renders in a loop
   stand together under its name with their total, the N+1 first.
@@ -139,6 +140,10 @@ Starting limits; they live in one place in the code so they are easy to change.
 
 - An N+1 or repeated query on `queue` or `imagetransformindex` in Craft is about images that aren't there. The advice is
   to get the uploads first, not to change the code.
+- A large page has its size where others have their cost in ms: how long a browser needs for it isn't in the trace. So it
+  comes after the findings that cost time, is never red, and doesn't explain why a request is faster. In compare it is gone
+  under the limit with less than half of it left, and changed from 25%. Other answers, such as downloads and JSON, only show
+  their size.
 - Many file lookups name the path that is looked up most. When over half of the lookups that are known are in `vendor`,
   `storage` or the folders for templates, the advice says that the framework does this.
 
@@ -172,6 +177,9 @@ Repository: `~/Sites/ddev-otel-apm`. The add-on must keep working without Flatli
   about 3% on the Craft test site's homepage.
 - If a project doesn't send this data, Flatline says so for that layer. It never
   shows 0.
+- **Size:** the bytes of the answer's body before compression (`http.response.body.size`) with its `Content-Type`, on the
+  request's own span. The add-on leaves it out when it isn't certain, and older versions don't have it. Then Flatline says
+  nothing about size.
 
 ## Data and connections
 

@@ -114,8 +114,9 @@ ddev restart
 ddev apm insights on
 ```
 
-The last command also measures templates and file lookups. Without it Flatline
-shows everything else, and says that it didn't measure those two.
+The last command also measures templates, file lookups and the size of the page.
+Without it Flatline shows everything else, and says that it didn't measure
+templates and files.
 
 `ddev apm off` turns tracing off and `ddev apm on` turns it on again. If
 something is missing or off, Flatline says so and gives you the command.
@@ -252,6 +253,9 @@ so where you paste it is up to you.
   and the trace holds no sign of the error.
 - Files that PHP loads with `include` or the autoloader don't count as file
   lookups.
+- The size of a page is that of its HTML before compression, without its images,
+  styles and scripts. An older version of the add-on doesn't measure it, and for
+  some answers it isn't known: then Flatline doesn't mention it.
 - Flatline doesn't run your queries again, so it can't tell you which index is
   missing.
 - It is only tested on Apple Silicon, and only has dark colors.

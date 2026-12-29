@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flatline_core::{Analysis, Change, Comparison, Figure, Finding, Kind, What, compare, same_page, texts};
+use flatline_core::{Analysis, Change, Comparison, Figure, Finding, Kind, Unit, What, compare, same_page, texts};
 use rune::{El, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text};
 
 use crate::controls::{Look, button, disabled, edge_below, edge_right, icons, list, list_row, tile_in};
@@ -510,12 +510,10 @@ fn columns(cells: [El; 4], widths: [f32; 3]) -> El {
 
 /// `claims`: say how much it changed.
 fn figure_row(figure: &Figure, claims: bool, widths: [f32; 3], layout: &Layout) -> El {
-    let show = |value: f64| {
-        if figure.is_time {
-            texts::time(value)
-        } else {
-            texts::count(value as usize)
-        }
+    let show = |value: f64| match figure.unit {
+        Unit::Ms => texts::time(value),
+        Unit::Count => texts::count(value as usize),
+        Unit::Bytes => texts::size(value as u64),
     };
     let cell = |words: String, weight: f32, ink: u32| text(words).font(figures(14.0, 18.0, weight)).color(color(ink));
     let value = |value: Option<f64>, weight: f32, ink: u32| match value {
@@ -648,8 +646,14 @@ fn change_row(state: &State, change: &Change, now: &Analysis, pinned: &Analysis,
             _ => text(texts::time(ms)).font(style).color(color(ink)),
         })
     };
-    let was = cost(change.pinned_ms, figures(14.0, 18.0, 400.0), SECOND);
-    let is = cost(change.current_ms, figures(14.0, 18.0, 700.0), INK);
+    let styles = [(figures(14.0, 18.0, 400.0), SECOND), (figures(14.0, 18.0, 700.0), INK)];
+    let [was, is] = match change.bytes {
+        Some(bytes) => [0, 1].map(|i| Some(text(texts::size(bytes[i])).font(styles[i].0).color(color(styles[i].1)))),
+        None => [
+            cost(change.pinned_ms, styles[0].0, styles[0].1),
+            cost(change.current_ms, styles[1].0, styles[1].1),
+        ],
+    };
     let is = is.unwrap_or_else(|| text("–").font(BODY).color(color(soft)));
     let right = |cell: Option<El>| row().w(COLUMN).justify_end().children(cell);
     let dev = change.dev.then(|| text("dev").font(BODY).color(color(SECOND)));

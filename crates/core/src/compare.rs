@@ -30,12 +30,20 @@ pub struct Comparison {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Figure {
     pub name: String,
-    pub is_time: bool,
+    pub unit: Unit,
     /// `None` when not measured.
     pub pinned: Option<f64>,
     pub current: Option<f64>,
     /// Relative to the pinned request: -0.5 is half. `None` when it is about the same or can't be said.
     pub change: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    Ms,
+    Count,
+    Bytes,
 }
 
 /// What became of one problem. Loops that became one, or one that was split, are one change.
@@ -45,9 +53,13 @@ pub struct Change {
     /// Indexes in the findings of the pinned request and of the current one, most expensive first. Never both empty.
     pub pinned: Vec<usize>,
     pub current: Vec<usize>,
-    /// What it cost in each, also when it stayed just under the limits there. `None` when it wasn't there.
+    /// What it cost in each, also when it stayed just under the limits there. `None` when it wasn't there, and for a
+    /// large page.
     pub pinned_ms: Option<f64>,
     pub current_ms: Option<f64>,
+    /// Only of a large page: the size of both, whatever the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<[u64; 2]>,
     pub dev: bool,
     /// Asks for attention: new, failed or much worse, and expensive.
     pub alarm: bool,
@@ -201,7 +213,8 @@ fn headline(changes: &[Change], was: f64, now: f64) -> Option<String> {
     };
     let explained = changes
         .iter()
-        .any(|change| explains.contains(&change.what) && !change.dev);
+        // The size of the page explains nothing of the time that PHP takes.
+        .any(|change| explains.contains(&change.what) && !change.dev && change.bytes.is_none());
     let (share, least_ms) = if explained {
         (limits::ABOUT_AS_FAST, limits::ABOUT_AS_FAST_MS)
     } else {
@@ -261,7 +274,7 @@ fn summary(changes: &[Change], pinned: &Analysis, current: &Analysis) -> String 
 }
 
 fn figures(pinned: &Analysis, current: &Analysis) -> Vec<Figure> {
-    let figure = |name: &str, is_time: bool, read: fn(&Analysis) -> Option<f64>| {
+    let figure = |name: &str, unit: Unit, read: fn(&Analysis) -> Option<f64>| {
         let (was, now) = (read(pinned), read(current));
         let change = was
             .zip(now)
@@ -269,23 +282,47 @@ fn figures(pinned: &Analysis, current: &Analysis) -> Vec<Figure> {
             .map(|(was, now)| now / was - 1.0);
         Figure {
             name: name.to_owned(),
-            is_time,
+            unit,
             pinned: was,
             current: now,
             change: change.filter(|c| c.abs() >= limits::SAME_FIGURE),
         }
     };
-    vec![
-        figure("Duration", true, |a| Some(a.totals.duration_ms)),
-        figure("Without HTTP", true, |a| Some(a.totals.without_http_ms)),
-        figure("Queries", false, |a| Some(a.totals.queries as f64)),
-        figure("Templates", false, |a| {
+    let mut figures = vec![
+        figure("Duration", Unit::Ms, |a| Some(a.totals.duration_ms)),
+        figure("Without HTTP", Unit::Ms, |a| Some(a.totals.without_http_ms)),
+        figure("Queries", Unit::Count, |a| Some(a.totals.queries as f64)),
+        figure("Templates", Unit::Count, |a| {
             a.totals.templates.as_ref().map(|templates| templates.renders as f64)
         }),
-        figure("File lookups", false, |a| {
+        figure("File lookups", Unit::Count, |a| {
             a.totals.files.as_ref().map(|files| files.lookups as f64)
         }),
-    ]
+    ];
+    // Older versions of the add-on don't measure it, and then there is nothing to say.
+    let size = figure("Size", Unit::Bytes, |a| {
+        a.totals.answer.map(|answer| answer.bytes as f64)
+    });
+    figures.extend(Some(size).filter(|size| size.pinned.is_some() && size.current.is_some()));
+    figures
+}
+
+/// What became of a page that is over the limit in one of the two at least. `was` and `now`: whether it stayed under it
+/// there, and its size.
+fn what_of_size(was: (bool, u64), now: (bool, u64)) -> What {
+    let is_solved = |whole: u64, left: u64| (left as f64) < whole as f64 * limits::STILL_THERE;
+    let (before, after) = (was.1 as f64, now.1 as f64);
+    if now.0 && is_solved(was.1, now.1) {
+        What::Gone
+    } else if was.0 && is_solved(now.1, was.1) {
+        What::New
+    } else if (after - before).abs() < before * limits::CHANGED_SHARE {
+        What::Same
+    } else if after < before {
+        What::Better
+    } else {
+        What::Worse
+    }
 }
 
 fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
@@ -324,8 +361,17 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
                 left_was = left_was.map(|left| Amount { count: 1.0, ..left });
             }
         }
-        let what = what(kind, (was.is_empty(), left_was), (now.is_empty(), left_now));
-        let (was_ms, now_ms) = (left_was.map(|amount| amount.ms), left_now.map(|amount| amount.ms));
+        let sizes = [pinned, current].map(|analysis| analysis.totals.answer.map(|answer| answer.bytes));
+        let bytes = match sizes {
+            [Some(was), Some(now)] if kind == Kind::LargePage => Some([was, now]),
+            _ => None,
+        };
+        let what = match bytes {
+            Some([before, after]) => what_of_size((was.is_empty(), before), (now.is_empty(), after)),
+            None => what(kind, (was.is_empty(), left_was), (now.is_empty(), left_now)),
+        };
+        let ms = |amount: Option<Amount>| amount.filter(|_| bytes.is_none()).map(|amount| amount.ms);
+        let (was_ms, now_ms) = (ms(left_was), ms(left_now));
         let any = |indexes: &[usize], is: fn(&Finding) -> bool, analysis: &Analysis| {
             indexes.iter().any(|i| is(&analysis.findings[*i]))
         };
@@ -347,6 +393,7 @@ fn changes(pinned: &Analysis, current: &Analysis) -> Vec<Change> {
             current: now,
             pinned_ms: was_ms,
             current_ms: now_ms,
+            bytes,
             dev,
             alarm,
         };
@@ -537,6 +584,7 @@ fn can_be_compared(found: &Match, pinned: &Analysis, current: &Analysis) -> bool
             measured(other, Layer::Templates) && unmeasured(other) <= unmeasured(own)
         }
         Kind::ManyFileLookups => measured(other, Layer::Files),
+        Kind::LargePage => other.totals.answer.is_some_and(|answer| answer.html),
         // Without templates and files, their time has no name.
         Kind::UnexplainedPhpTime => [Layer::Templates, Layer::Files]
             .iter()

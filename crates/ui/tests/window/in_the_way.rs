@@ -313,7 +313,7 @@ fn what_is_not_measured_says_how_to_measure_it() {
 fn a_request_without_findings_shows_what_was_checked() {
     let mut window = window_in("no-findings", LARGE);
     let analysis = window.app.state.analysis().unwrap().clone();
-    assert_eq!(analysis.checks.len(), 10);
+    assert_eq!(analysis.checks.len(), 11);
     let words = window.words_in("clean");
     for check in &analysis.checks {
         for cell in [&check.what, &check.limit, &check.this_request] {
@@ -337,4 +337,33 @@ fn old_data_says_its_day_when_that_was_another_one() {
     };
     window.seconds_pass(3 * 86_400);
     assert!(date(&window).contains(", "), "{}", date(&window));
+}
+
+#[test]
+fn a_large_page_shows_its_size_and_not_a_time() {
+    let mut window = window_in("large-page", LARGE);
+    let analysis = window.app.state.analysis().unwrap().clone();
+    let finding = analysis.findings.iter().find(|finding| finding.kind == Kind::LargePage);
+    let id = finding.unwrap().id.clone();
+    window.click(&id);
+    assert_eq!(window.words_in(&id), ["Large page", "1.24 MB", "the whole page"]);
+    assert!(window.shows("The HTML is 1.24 MB before compression."));
+    assert!(window.shows("before compression. The limit is 500 kB."));
+
+    window.press(Key::Text("d".into()));
+    assert_eq!(window.words_in("figure-Size"), ["Size", "540 kB", "1.24 MB", "+130%"]);
+    let row = window.words_in(&format!("change-{id}"));
+    assert_eq!(row, ["worse", "Large page", "the whole page", "540 kB", "1.24 MB"]);
+}
+
+#[test]
+fn the_size_fits_above_the_bar_in_every_window() {
+    for size in [SMALL, (1200.0, 780.0), LARGE, (1900.0, 1100.0)] {
+        for state in ["no-findings", "large-page"] {
+            let window = window_in(state, size);
+            let [_, y, _, height] = window.rect("counts");
+            let [_, bar, ..] = window.rect("layers");
+            assert!(y + height <= bar, "{state} {size:?}: {} {bar}", y + height);
+        }
+    }
 }

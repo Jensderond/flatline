@@ -266,6 +266,8 @@ pub fn compare_two(asked: &Compare) -> Result<String, String> {
             "dev": change.dev,
             "before_ms": change.pinned_ms,
             "after_ms": change.current_ms,
+            "before_bytes": change.bytes.map(|[before, _]| before),
+            "after_bytes": change.bytes.map(|[_, after]| after),
             "before": findings(&change.pinned, &before),
             "after": findings(&change.current, &after),
         })
@@ -273,7 +275,7 @@ pub fn compare_two(asked: &Compare) -> Result<String, String> {
     let figures = result.figures.iter().map(|figure| {
         json!({
             "name": figure.name,
-            "is_time": figure.is_time,
+            "unit": figure.unit,
             "before": figure.pinned,
             "after": figure.current,
             "change": figure.change,

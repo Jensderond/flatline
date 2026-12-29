@@ -72,12 +72,16 @@ fn figure(analysis: &Analysis, layout: &Layout, reds: Reds, coming_in: bool) -> 
 }
 
 fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El {
-    let (height, size, line) = match layout.size {
-        Size::Small => (56.0, 13.0, 15.0),
-        Size::Medium | Size::Large => (66.0, 13.5, 17.0),
-        Size::Huge => (78.0, 13.5, 19.0),
-    };
     let totals = &analysis.totals;
+    // One figure more has to fit above the bar too.
+    let (height, size, line) = match (layout.size, totals.answer) {
+        (Size::Small, None) => (56.0, 13.0, 15.0),
+        (Size::Small, Some(_)) => (56.0, 12.5, 13.0),
+        (Size::Medium | Size::Large, None) => (66.0, 13.5, 17.0),
+        (Size::Medium | Size::Large, Some(_)) => (66.0, 13.0, 15.0),
+        (Size::Huge, None) => (78.0, 13.5, 19.0),
+        (Size::Huge, Some(_)) => (78.0, 13.5, 17.0),
+    };
     let mut rows = vec![(totals.queries, "query", "queries")];
     if analysis.too_large.is_some() {
         // What it did isn't known, and maybe not even how many spans it has.
@@ -97,6 +101,8 @@ fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El
         .iter()
         .map(|(n, one, many)| texts::counted(*n, one, many))
         .collect();
+    let size_of_answer = totals.answer.map(|answer| texts::size_parts(answer.bytes));
+    said.extend(totals.answer.map(|answer| texts::size(answer.bytes)));
     if analysis.too_large.is_some() {
         said = vec![texts::spans(analysis)];
     }
@@ -112,8 +118,10 @@ fn counts(analysis: &Analysis, pinned: Option<&Analysis>, layout: &Layout) -> El
     let numbers = rows
         .iter()
         .map(|(n, ..)| number(format!("{}{more}", texts::count(*n)), INK));
-    let numbers: Vec<El> = before.into_iter().chain(numbers).collect();
+    let bytes = size_of_answer.iter().map(|(bytes, _)| number(bytes.clone(), INK));
+    let numbers: Vec<El> = before.into_iter().chain(numbers).chain(bytes).collect();
     let words = rows.iter().map(|(n, one, many)| word(if *n == 1 { one } else { many }));
+    let words = words.chain(size_of_answer.iter().map(|(_, unit)| word(unit)));
     let words: Vec<El> = pinned.map(|_| word("pinned")).into_iter().chain(words).collect();
     row()
         .key("counts")

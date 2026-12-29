@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use flatline_core::{
-    Analysis, Evidence, FileEvidence, Finding, Kind, NOT_RECORDED, Place, Queries, TemplateEvidence, shorten, texts,
+    Analysis, Evidence, FileEvidence, Finding, Kind, NOT_RECORDED, Place, Queries, TemplateEvidence, limits, shorten,
+    texts,
 };
 use regex::{Captures, Regex};
 use rune::{El, ScrollSpec, Span, Tx, col, el, rich, row, spacer, text};
@@ -116,7 +117,7 @@ fn with_code(words: &str, template: Option<&str>) -> Words {
 fn conclusion(analysis: &Analysis, finding: &Finding, layout: &Layout, reds: Reds) -> El {
     let error = finding.kind == Kind::Error;
     let cost = (!error).then(|| {
-        let words = texts::time(finding.cost_ms);
+        let words = texts::cost(finding);
         if finding.alarm {
             tile_in(reds, &words, ui(14.0, 22.0, 700.0), 8.0)
         } else {
@@ -142,7 +143,7 @@ fn conclusion(analysis: &Analysis, finding: &Finding, layout: &Layout, reds: Red
     col()
         .child(title)
         .child(look(about(finding)).mt(3.0))
-        .children((!error).then(|| facts(analysis, finding).mt(1.0)))
+        .children((!error && finding.kind != Kind::LargePage).then(|| facts(analysis, finding).mt(1.0)))
         .child(advice(finding).mt(layout.pick(10.0, 14.0)))
         .child(
             row()
@@ -325,6 +326,12 @@ fn evidence(state: &State, finding: &Finding) -> El {
                 note(Words::default().plain(&words)),
                 code_box(&format!("{before}\n{after}")),
             ]
+        }
+        Evidence::Page { bytes } => {
+            let limit = texts::size(limits::LARGE_PAGE_BYTES);
+            let words = Words::default().strong(&texts::size(*bytes));
+            let words = words.plain(&format!(" of HTML, before compression. The limit is {limit}."));
+            vec![note(words)]
         }
     };
     col().child(head).children(parts)

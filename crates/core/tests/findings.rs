@@ -3,7 +3,7 @@
 mod common;
 
 use common::{close, kinds, large, only, request};
-use flatline_core::{Analysis, Check, Evidence, Finding, Kind, Layer, ListItem, Place, Queries, Range, Trace};
+use flatline_core::{Analysis, Answer, Check, Evidence, Finding, Kind, Layer, ListItem, Place, Queries, Range, Trace};
 use serde_json::json;
 
 const AUTHOR: &str = "select * from `authors` where `id` = ? limit 1";
@@ -386,6 +386,86 @@ fn many_file_lookups_from_200_or_10_of_one_path() {
         (only(&analysis).count, &only(&analysis).place),
         (10, &template("page.twig"))
     );
+}
+
+#[test]
+fn a_large_page_from_500_kb_of_html() {
+    let play = |bytes: u64, kind: &'static str, status: u16| {
+        request(|r| {
+            r.php(20.0);
+            r.status = status;
+            r.answer = Some((bytes, kind));
+        })
+        .analyze()
+    };
+    const HTML: &str = "text/html; charset=UTF-8";
+    assert!(play(499_999, HTML, 200).findings.is_empty());
+    let analysis = play(1_048_576, HTML, 200);
+    let finding = only(&analysis);
+    assert_eq!((finding.kind, &finding.place), (Kind::LargePage, &Place::WholePage));
+    // The time that the browser needs isn't in the trace, so there is no cost in ms and nothing to gain.
+    assert_eq!(
+        (finding.cost_ms, finding.gain.as_str(), finding.alarm),
+        (0.0, "", false)
+    );
+    assert!(
+        finding.why.starts_with("The HTML is 1.05 MB before compression."),
+        "{}",
+        finding.why
+    );
+    assert!(
+        finding.prompt.contains("Problem: Large page, 1.05 MB."),
+        "{}",
+        finding.prompt
+    );
+    assert!(finding.prompt.contains("\nSize: 1.05 MB of HTML"), "{}", finding.prompt);
+    for kind in ["Text/HTML", "application/xhtml+xml"] {
+        assert_eq!(only(&play(500_000, kind, 201)).kind, Kind::LargePage, "{kind}");
+    }
+    // A download, an answer that doesn't say what it is, and the page of an error.
+    for (kind, status) in [
+        ("application/pdf", 200),
+        ("application/json", 200),
+        ("", 200),
+        (HTML, 404),
+    ] {
+        assert!(play(9_000_000, kind, status).findings.is_empty(), "{kind} {status}");
+    }
+    assert!(!kinds(&play(900_000, HTML, 500)).contains(&Kind::LargePage));
+}
+
+#[test]
+fn the_size_of_an_answer_is_only_there_when_it_was_sent() {
+    let play = |answer| {
+        request(|r| {
+            r.php(20.0);
+            r.answer = answer;
+        })
+        .analyze()
+    };
+    let checked = |analysis: &Analysis| {
+        let mut checks = analysis.checks.iter();
+        let check = checks.find(|check| check.what == "Large pages");
+        check.map(|check| (check.limit.clone(), check.this_request.clone()))
+    };
+    let page = play(Some((48_200, "text/html")));
+    let expected = Answer {
+        bytes: 48_200,
+        html: true,
+    };
+    assert_eq!(page.totals.answer, Some(expected));
+    assert_eq!(checked(&page), Some(("500 kB of HTML".into(), "48 kB".into())));
+    let empty = play(Some((0, "text/html"))).totals.answer;
+    assert_eq!(
+        empty.map(|answer| answer.bytes),
+        Some(0),
+        "nothing isn't the same as not known"
+    );
+    assert_eq!(checked(&play(Some((48_200, "image/png")))), None);
+
+    let older = play(None);
+    assert_eq!((older.totals.answer, checked(&older)), (None, None));
+    assert!(!serde_json::to_string(&older.totals).unwrap().contains("answer"));
 }
 
 #[test]

@@ -116,6 +116,7 @@ fn pressable(shape: El, finding: &Finding, look: Look) -> El {
 fn cost(finding: &Finding, cost_ms: f64, look: Look) -> El {
     let words = match finding.kind {
         Kind::Error => "Error".to_owned(),
+        Kind::LargePage => texts::cost(finding),
         _ => texts::time(cost_ms),
     };
     if finding.alarm {
@@ -171,7 +172,7 @@ fn single(finding: &Finding, look: Look) -> El {
                 .color(color(ink)),
         )
         .children(more);
-    let share = (finding.kind != Kind::Error).then(|| {
+    let share = (!matches!(finding.kind, Kind::Error | Kind::LargePage)).then(|| {
         let bar = if finding.dev { look.reds.dim } else { look.reds.bar };
         share(finding.share, bar, look)
     });

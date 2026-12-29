@@ -8,7 +8,7 @@ use flatline_ui::Snapshot;
 use crate::data;
 use crate::recorder::Recorder;
 
-pub const NAMES: [&str; 31] = [
+pub const NAMES: [&str; 32] = [
     "server-stopped",
     "docker-off",
     "docker-silent",
@@ -40,6 +40,7 @@ pub const NAMES: [&str; 31] = [
     "several-sites",
     "too-large",
     "too-large-coming-in",
+    "large-page",
 ];
 
 pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
@@ -91,6 +92,16 @@ pub fn snapshot(name: &str, now_ms: u64) -> Option<Snapshot> {
             let mut snapshot = data::snapshot(now_ms);
             let queue = data::queue_run(now_ms, name == "too-large");
             snapshot.requests.insert(0, Arc::new(queue));
+            snapshot
+        }
+        // The newest page has much HTML. The one before it is pinned, and had half of that.
+        "large-page" => {
+            let page =
+                |seed, ago, bytes| Arc::new(data::exhibitions_in(Recorder::new(seed, now_ms - ago).with_size(bytes)));
+            let mut snapshot = data::snapshot(now_ms);
+            snapshot.requests[0] = page(11, 60_000, 540_000);
+            snapshot.pinned = snapshot.requests.first().cloned();
+            snapshot.requests.insert(0, page(17, 12_000, 1_240_000));
             snapshot
         }
         "old-fixed" => Snapshot {

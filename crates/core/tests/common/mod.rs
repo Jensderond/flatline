@@ -20,6 +20,8 @@ pub struct Request {
     pub status: u16,
     pub insights: bool,
     pub unmeasured: usize,
+    /// The size of the answer and its `Content-Type`. `None`: an older add-on, that doesn't send them.
+    pub answer: Option<(u64, &'static str)>,
 }
 
 struct Open {
@@ -52,6 +54,7 @@ pub fn request(play: impl FnOnce(&mut Request)) -> Request {
         status: 200,
         insights: true,
         unmeasured: 0,
+        answer: None,
     };
     play(&mut request);
     request
@@ -217,6 +220,9 @@ impl Request {
         if !self.host.is_empty() {
             pairs.push(("server.address", json!(self.host)));
         }
+        if let Some((bytes, _)) = self.answer {
+            pairs.push(("http.response.body.size", json!(bytes)));
+        }
         if self.insights {
             let mut paths = self.paths.clone();
             paths.sort_by_key(|row| std::cmp::Reverse(row.1));
@@ -256,6 +262,12 @@ impl Request {
             "kind": 2, "startTimeUnixNano": nanoseconds(0.0), "endTimeUnixNano": nanoseconds(self.now),
             "attributes": attributes(&pairs), "status": {},
         }));
+        if let (Some((_, kind)), Some(root)) = (self.answer, spans.last_mut()) {
+            // A header is a list.
+            let value = json!({ "arrayValue": { "values": [{ "stringValue": kind }] } });
+            let all = root["attributes"].as_array_mut().unwrap();
+            all.push(json!({ "key": "http.response.header.content-type", "value": value }));
+        }
         spans
     }
 

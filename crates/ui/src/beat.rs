@@ -555,7 +555,7 @@ fn causes(
 
 /// Its cost and what to call it.
 fn label_of(analysis: &Analysis, finding: &Finding) -> (String, String) {
-    let cost = texts::time(finding.cost_ms);
+    let cost = texts::cost(finding);
     let name = match (finding.kind, &finding.place) {
         (Kind::SlowTemplate, Place::Template { name, .. }) => {
             // Much of the stretch can be the work of others.
@@ -710,7 +710,7 @@ pub fn pointer(state: &State, layout: &Layout) -> Option<[El; 2]> {
     for finding in findings_at(analysis, ms, slack(scale)).into_iter().take(3) {
         lines.push(plain(match finding.kind {
             Kind::Error => finding.kind.label().to_owned(),
-            kind => format!("{}, {}", kind.label(), texts::time(finding.cost_ms)),
+            kind => format!("{}, {}", kind.label(), texts::cost(finding)),
         }));
     }
 

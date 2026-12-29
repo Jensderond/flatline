@@ -17,6 +17,8 @@ pub const FILE_LOOKUPS: usize = 200;
 pub const LOOKUPS_OF_ONE_PATH: usize = 10;
 pub const SLOW_HTTP_MS: f64 = 200.0;
 pub const UNEXPLAINED_MS: f64 = 100.0;
+/// Of HTML, before compression. Most pages have 20 to 200 kB.
+pub const LARGE_PAGE_BYTES: u64 = 500_000;
 
 /// A finding asks for attention (red) from this share of the request and this much time on.
 pub const ALARM_SHARE: f64 = 0.15;

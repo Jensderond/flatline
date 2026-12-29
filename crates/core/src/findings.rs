@@ -39,6 +39,7 @@ pub(crate) fn find(model: &Model, tree_index: &[u32]) -> (Vec<Found>, Vec<Findin
     finder.files();
     finder.http();
     finder.unexplained_time();
+    finder.page();
     let mut found = std::mem::take(&mut finder.found);
     found.sort_by(|a, b| rank(&a.finding, &b.finding));
 
@@ -672,6 +673,27 @@ impl Finder<'_> {
             ranges: burst_intervals(&intervals),
             spans,
             ..Draft::new(Kind::ManyFileLookups, place, evidence)
+        });
+    }
+
+    /// Not for an error: what a debug page weighs is no problem of the site. It happens at no moment, so it has no ranges.
+    fn page(&mut self) {
+        let trace = self.model.trace;
+        let made = trace
+            .request()
+            .status
+            .is_some_and(|status| (200..300).contains(&status));
+        let answer = trace.answer().filter(|answer| answer.html && made);
+        let Some(answer) = answer.filter(|answer| answer.bytes >= limits::LARGE_PAGE_BYTES) else {
+            return;
+        };
+        self.add(Draft {
+            spans: trace.root.into_iter().collect(),
+            ..Draft::new(
+                Kind::LargePage,
+                Place::WholePage,
+                Evidence::Page { bytes: answer.bytes },
+            )
         });
     }
 

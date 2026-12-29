@@ -1,6 +1,6 @@
 ---
 name: flatline
-description: "Find out what makes a page of a local DDEV site (Craft, Laravel or other PHP) slow, and check whether a fix helped, with the `flatline` command. It reads the traces of the ddev-otel-apm add-on and gives ranked findings (N+1 queries, slow queries and templates, file lookups, HTTP calls, errors) with what a fix saves at most. Use it when asked why a page is slow, to find N+1 queries or slow templates, or to prove a performance improvement on a site that runs in DDEV."
+description: "Find out what makes a page of a local DDEV site (Craft, Laravel or other PHP) slow, and check whether a fix helped, with the `flatline` command. It reads the traces of the ddev-otel-apm add-on and gives ranked findings (N+1 queries, slow queries and templates, file lookups, HTTP calls, errors, very large pages) with what a fix saves at most. Use it when asked why a page is slow, to find N+1 queries or slow templates, or to prove a performance improvement on a site that runs in DDEV."
 ---
 
 # Flatline
@@ -66,7 +66,7 @@ compare the two lines:
 flatline compare my-site <before-id>,<before-id>,<before-id> <after-id>,<after-id>,<after-id>
 ```
 
-- It compares the load in the middle of each side: time, queries, templates, file lookups, and each finding.
+- It compares the load in the middle of each side: time, queries, templates, file lookups, size, and each finding.
 - If it says that the times overlap, don't report a gain in time. Fewer queries or renders are still a fact.
 - "Queries that ran more or less often" shows what took the place of a loop, also when that is no finding.
 - In Craft, `{% cache %}` can go on serving the old HTML after you changed a template. Run
@@ -81,6 +81,8 @@ flatline compare my-site <before-id>,<before-id>,<before-id> <after-id>,<after-i
   every load, and `generate-transform` requests fail. Copy the uploads first: those queries aren't in the code.
 - **File lookups** in `vendor`, `storage` or `templates` are mostly the framework itself. There is nothing to fix for those
   in the code of the site.
+- **"Large page"** is about the HTML before compression, so it has a size instead of a time and stands low in the list. If no
+  size is mentioned, it isn't known: the add-on can be too old.
 - **"not measured"** isn't zero. Templates and files need `ddev apm insights on`.
 - **"(incomplete)"** means that parts of the trace are missing, so figures can be too low. Load the page again.
 - A fatal error in plain PHP can answer with status 200 and leave nothing in the trace. Check that the page is right.

@@ -38,6 +38,8 @@ pub enum Kind {
     UnexplainedPhpTime,
     /// All questions about the structure of tables together. Only in development.
     SchemaLookups,
+    /// Much HTML. It has a size instead of a cost: how long the browser needs for it isn't in the trace.
+    LargePage,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ pub enum Place {
     OutsideTemplates,
     /// Templates aren't measured, so the place isn't known.
     Unknown,
+    WholePage,
     /// After this piece of work.
     After {
         what: String,
@@ -120,6 +123,9 @@ pub enum Evidence {
     Gap {
         before: String,
         after: String,
+    },
+    Page {
+        bytes: u64,
     },
 }
 

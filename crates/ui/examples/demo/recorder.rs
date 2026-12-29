@@ -14,6 +14,8 @@ pub struct Recorder {
     paths: Vec<(String, usize)>,
     lookups: (usize, f64),
     insights: bool,
+    /// The HTML of the page.
+    bytes: u64,
     /// The part of the request that has come in.
     part: f64,
 }
@@ -53,6 +55,7 @@ impl Recorder {
             paths: Vec::new(),
             lookups: (0, 0.0),
             insights: true,
+            bytes: 84_310,
             part: 1.0,
         }
     }
@@ -63,6 +66,11 @@ impl Recorder {
             insights: false,
             ..self
         }
+    }
+
+    #[allow(dead_code, reason = "not every test that has this file uses it")]
+    pub fn with_size(self, bytes: u64) -> Self {
+        Self { bytes, ..self }
     }
 
     /// Only what had ended after this part of the request. The rest is still to come, with the request itself.
@@ -217,6 +225,8 @@ impl Recorder {
             ("http.request.method", json!(method)),
             ("url.path", json!(path)),
             ("http.response.status_code", json!(status)),
+            ("http.response.body.size", json!(self.bytes)),
+            ("http.response.header.content-type", json!("text/html; charset=UTF-8")),
             ("insights.parts", json!("templates,files")),
             ("template.count", json!(renders)),
             ("template.total_ms", json!(total)),
@@ -253,9 +263,15 @@ impl Recorder {
                 let pairs = span["attributes"].as_array_mut().expect("it has attributes");
                 pairs.retain(|pair| {
                     let key = pair["key"].as_str().unwrap_or_default();
-                    !["insights.", "template.", "file."]
-                        .iter()
-                        .any(|part| key.starts_with(part))
+                    ![
+                        "insights.",
+                        "template.",
+                        "file.",
+                        "http.response.body.",
+                        "http.response.header.",
+                    ]
+                    .iter()
+                    .any(|part| key.starts_with(part))
                 });
                 let failed = templates.iter().find(|template| !template["events"].is_null());
                 if let Some(failed) = failed {

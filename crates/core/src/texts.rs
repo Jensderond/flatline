@@ -38,6 +38,29 @@ pub fn time(ms: f64) -> String {
     }
 }
 
+/// `1.05 MB`, `512 kB`, `831 bytes`: the number and its unit.
+pub fn size_parts(bytes: u64) -> (String, &'static str) {
+    match bytes {
+        999_500.. => (format!("{:.2}", bytes as f64 / 1e6), "MB"),
+        1000.. => (format!("{:.0}", bytes as f64 / 1e3), "kB"),
+        1 => ("1".to_owned(), "byte"),
+        _ => (bytes.to_string(), "bytes"),
+    }
+}
+
+pub fn size(bytes: u64) -> String {
+    let (number, unit) = size_parts(bytes);
+    format!("{number} {unit}")
+}
+
+/// What a finding costs: time, or for a large page its size.
+pub fn cost(finding: &Finding) -> String {
+    match finding.evidence {
+        Evidence::Page { bytes } => size(bytes),
+        _ => time(finding.cost_ms),
+    }
+}
+
 /// `1,498`.
 pub fn count(n: usize) -> String {
     let digits = n.to_string();
@@ -128,6 +151,7 @@ impl Kind {
             Self::FailedHttpCall => "Failed HTTP call",
             Self::UnexplainedPhpTime => "Unexplained PHP time",
             Self::SchemaLookups => "Schema lookups",
+            Self::LargePage => "Large page",
         }
     }
 }
@@ -160,6 +184,7 @@ impl std::fmt::Display for Place {
             Self::Template { name, others, .. } => write!(f, "{name} and {others} more"),
             Self::OutsideTemplates => f.write_str("outside templates"),
             Self::Unknown => f.write_str("template not measured"),
+            Self::WholePage => f.write_str("the whole page"),
             Self::After { what } => write!(f, "after {what}"),
             Self::Code { location } => f.write_str(location),
         }
@@ -344,6 +369,10 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
                 ran
             }
         }
+        Evidence::Page { bytes } => format!(
+            "The HTML is {} before compression. The browser has to read all of it to show the page, and that takes long on a phone. It comes on top of the time of this request.",
+            size(*bytes)
+        ),
     }
 }
 
@@ -552,6 +581,11 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
             vec![format!("Measure templates first: {INSIGHTS_ON}")]
         }
         (Evidence::Gap { .. }, _) => one("Profile this stretch with Xdebug or XHProf."),
+        (Evidence::Page { .. }, _) => vec![
+            "Look in the source of the page for what takes the most room: images and SVGs inside the HTML, styles, scripts or JSON, a menu that is in it more than once, or a long list.".to_owned(),
+            "Put images, styles and scripts in files of their own, use an SVG that repeats with <use>, and show fewer items per page.".to_owned(),
+            "A debug bar can be a part of it too. Visitors don’t get that.".to_owned(),
+        ],
     }
 }
 
@@ -931,6 +965,8 @@ fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> Strin
     let label = finding.kind.label();
     lines.push(if error {
         format!("Problem: {label}.")
+    } else if finding.kind == Kind::LargePage {
+        format!("Problem: {label}, {}.", cost(finding))
     } else {
         let (cost, share) = (time(finding.cost_ms), percent(finding.share));
         format!("Problem: {label}, {cost}, {share} of the request.")
@@ -971,7 +1007,7 @@ fn prompt(finding: &Finding, others: &[(Kind, f64)], context: &Context) -> Strin
 
     lines.push(
         match (finding.dev, error) {
-            _ if finding.kind == Kind::TemplateRenderedOften => {
+            _ if matches!(finding.kind, Kind::TemplateRenderedOften | Kind::LargePage) => {
                 "Find the code that causes this and fix it. Apart from how many items it shows, the page must look the same afterwards."
             }
             (true, _) => "This only happens in development. Check whether anything needs to change at all.",
@@ -1057,6 +1093,7 @@ fn recorded(finding: &Finding, request: &Request, totals: &Totals) -> String {
             }
         }
         Evidence::Gap { before, after } => lines.push(format!("Between: {before}, and {after}")),
+        Evidence::Page { bytes } => lines.push(format!("Size: {} of HTML, before compression", size(*bytes))),
         Evidence::Files(files) => {
             let paths = files.top_paths.iter().take(PATHS);
             lines.extend(paths.map(|row| format!("Looked up {}×: {}", count(row.count), one_line(&row.path))));
@@ -1220,12 +1257,18 @@ pub(crate) fn checks(model: &Model, totals: &Totals) -> Vec<Check> {
             },
         ),
     ];
+    // Older versions of the add-on don't measure it, and then there is nothing to say.
+    let page = totals.answer.filter(|answer| answer.html).map(|answer| {
+        let limit = format!("{} of HTML", size(limits::LARGE_PAGE_BYTES));
+        ("Large pages", limit, size(answer.bytes))
+    });
+    let rows = rows.into_iter().chain(page);
     rows.map(|(what, limit, this_request)| Check {
         what: what.to_owned(),
         limit,
         this_request,
     })
-    .into()
+    .collect()
 }
 
 // ---------------------------------------------------------------- when there is nothing to show
@@ -1347,6 +1390,19 @@ mod tests {
         );
         assert_eq!([percent(0.0), percent(0.004), percent(0.345)], ["0%", "<1%", "34%"]);
         assert_eq!(listed(&["a", "b", "c"]), "a, b and c");
+        assert_eq!(
+            [0, 1, 999, 1000, 499_999, 999_499, 999_500, 1_048_576].map(size),
+            [
+                "0 bytes",
+                "1 byte",
+                "999 bytes",
+                "1 kB",
+                "500 kB",
+                "999 kB",
+                "1.00 MB",
+                "1.05 MB"
+            ]
+        );
     }
 
     #[test]

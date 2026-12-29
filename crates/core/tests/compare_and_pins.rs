@@ -5,7 +5,7 @@ mod common;
 
 use common::{close, request, site};
 use flatline_core::{
-    Analysis, Comparison, Evidence, Framework, Pin, PinError, Pins, What, changed_queries, compare, same_page,
+    Analysis, Comparison, Evidence, Framework, Pin, PinError, Pins, Unit, What, changed_queries, compare, same_page,
 };
 
 const IMAGE: &str = "select * from `images` where `id` = ?";
@@ -148,6 +148,49 @@ fn shows_which_queries_took_the_place_of_a_loop() {
         .map(|change| (change.sql.as_str(), change.before, change.after))
         .collect();
     assert_eq!(changes, [(IMAGE, 12, 0), (together, 0, 1)]);
+}
+
+#[test]
+fn compares_the_size_of_a_page() {
+    let page = |bytes: Option<u64>, ms: f64| {
+        request(|r| {
+            r.php(ms);
+            r.answer = bytes.map(|bytes| (bytes, "text/html"));
+        })
+        .analyze()
+    };
+    let change = |before: u64, after: u64| {
+        let result = compare(&page(Some(before), 50.0), &page(Some(after), 50.0));
+        result
+            .changes
+            .first()
+            .map(|change| (change.what, change.bytes, change.pinned_ms))
+    };
+    let expected = |what, before, after| Some((what, Some([before, after]), None));
+    assert_eq!(change(1_000_000, 400_000), expected(What::Gone, 1_000_000, 400_000));
+    // Under the limit, but more than half of it is left.
+    assert_eq!(change(900_000, 460_000), expected(What::Better, 900_000, 460_000));
+    assert_eq!(change(510_000, 490_000), expected(What::Same, 510_000, 490_000));
+    assert_eq!(change(200_000, 800_000), expected(What::New, 200_000, 800_000));
+    assert_eq!(change(600_000, 760_000), expected(What::Worse, 600_000, 760_000));
+    assert_eq!(change(100_000, 300_000), None);
+
+    let result = compare(&page(Some(1_000_000), 50.0), &page(Some(400_000), 50.0));
+    assert_eq!(result.summary, "Large page is gone.");
+    let size = result.figures.last().unwrap();
+    assert_eq!((size.name.as_str(), size.unit), ("Size", Unit::Bytes));
+    assert_eq!(size.change.map(|change| (change * 100.0).round()), Some(-60.0));
+
+    // Less HTML is no reason why PHP would be 12% faster, so that stays noise.
+    let result = compare(&page(Some(1_000_000), 100.0), &page(Some(400_000), 88.0));
+    assert_eq!(result.headline, "About as fast");
+
+    // An older add-on doesn't send it: then it isn't gone, and there is no figure.
+    for (before, after) in [(Some(900_000), None), (None, Some(900_000)), (None, None)] {
+        let result = compare(&page(before, 50.0), &page(after, 50.0));
+        assert!(result.changes.is_empty(), "{:?}", result.changes);
+        assert_eq!(result.figures.len(), 5);
+    }
 }
 
 #[test]

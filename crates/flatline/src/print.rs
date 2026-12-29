@@ -4,9 +4,10 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flatline_core::texts::{self, count, counted, percent, time};
+use flatline_core::texts::{self, count, counted, percent, size, time};
 use flatline_core::{
-    Analysis, Comparison, Evidence, Finding, Finished, ListItem, Place, Project, QueryChange, Row, Tree, What, shorten,
+    Analysis, Comparison, Evidence, Finding, Finished, Kind, ListItem, Place, Project, QueryChange, Row, Tree, Unit,
+    What, shorten,
 };
 
 /// A closed pipe, as in `flatline inspect … | head`, is no error.
@@ -97,8 +98,11 @@ fn write_comparison(
     for figure in &result.figures {
         let say = |value: Option<f64>| match value {
             None => "not measured".to_owned(),
-            Some(value) if figure.is_time => time(value),
-            Some(value) => count(value as usize),
+            Some(value) => match figure.unit {
+                Unit::Ms => time(value),
+                Unit::Count => count(value as usize),
+                Unit::Bytes => size(value as u64),
+            },
         };
         let change = figure.change.map(|change| format!("  {:+.0}%", change * 100.0));
         writeln!(
@@ -140,11 +144,13 @@ fn write_comparison(
             n => format!("{}×", count(n)),
         };
         let cost = |ms: Option<f64>| ms.map_or("–".to_owned(), time);
+        let [cost_was, cost_now] = match change.bytes {
+            Some(bytes) => bytes.map(size),
+            None => [change.pinned_ms, change.current_ms].map(cost),
+        };
         writeln!(
             out,
-            "  {word:<7} {:>7} → {:<7} {:>7} → {:<7} {}{}{}",
-            cost(change.pinned_ms),
-            cost(change.current_ms),
+            "  {word:<7} {cost_was:>7} → {cost_now:<7} {:>7} → {:<7} {}{}{}",
             runs(&was),
             runs(&now),
             finding.kind.label(),
@@ -244,8 +250,13 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis, trace:
         None => write!(out, ", templates not measured")?,
     }
     match &totals.files {
-        Some(files) => writeln!(out, ", {}", counted(files.lookups, "file lookup", "file lookups"))?,
-        None => writeln!(out, ", file lookups not measured")?,
+        Some(files) => write!(out, ", {}", counted(files.lookups, "file lookup", "file lookups"))?,
+        None => write!(out, ", file lookups not measured")?,
+    }
+    match &totals.answer {
+        Some(answer) if answer.html => writeln!(out, ", {} of HTML", size(answer.bytes))?,
+        Some(answer) => writeln!(out, ", an answer of {}", size(answer.bytes))?,
+        None => writeln!(out)?,
     }
     if let Some(missing) = totals
         .templates
@@ -359,12 +370,16 @@ fn write_finding(out: &mut String, finding: &Finding, number: usize) -> std::fmt
     } else {
         String::new()
     };
+    let share = match finding.kind {
+        Kind::LargePage => String::new(),
+        _ => percent(finding.share),
+    };
     writeln!(
         out,
         "\n{:>3}. {mark} {:>8} {:>4}  {}{dev}{times}{}",
         number,
-        time(finding.cost_ms),
-        percent(finding.share),
+        texts::cost(finding),
+        share,
         finding.kind.label(),
         subject_and_place(finding)
     )?;
