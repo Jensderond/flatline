@@ -155,3 +155,12 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
   own limit: they have no noise.
 - Craft's Twig always looks whether a template changed, also with dev mode off (`auto_reload` in `View.php`, 5.12). Only
   `{% cache %}` can go on serving the old HTML.
+
+## Updating itself (2026-12-29)
+
+- **Rune has an updater of its own** (`rune-update`): it reads GitHub's releases, checks the signature, swaps the app in one
+  step, and puts the old one back when the new one doesn't show a window.
+- It stops every other program with the same file, and `flatline web` is the same program. So its name is in
+  `excluded_sibling_binaries`.
+- Releases only have Apple's signature and no key of our own: a key that gets lost would mean no more updates for anyone.
+- To test it, never use the name of the app to quit it: your own Flatline has the same one. Use the process.

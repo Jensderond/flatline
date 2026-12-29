@@ -5,7 +5,7 @@ use rune::{Cx, El, Tx, el, row, spacer, text};
 use crate::controls::{Look, button, edge_below, icons, tile_in};
 use crate::state::State;
 use crate::theme::*;
-use crate::{compare, follow, names, side, trace};
+use crate::{compare, follow, names, side, trace, update};
 
 pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
     let gap = layout.pick(6.0, 8.0);
@@ -32,6 +32,7 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
     }
     let Some(analysis) = state.analysis() else {
         let bar = bar.child(spacer()).child(follow::status(state));
+        let bar = bar.children(update::toolbar_button(state, layout));
         return bar.child(keys()).child(edge_below(HAIR));
     };
     let request = &analysis.request;
@@ -68,6 +69,7 @@ pub(crate) fn view(state: &State, layout: &Layout, cx: &Cx<State>) -> El {
         .child(follow::status(state))
         .child(compare::pin_button(state, layout))
         .child(trace::jaeger_button(state, layout))
+        .children(update::toolbar_button(state, layout))
         .child(keys())
         .child(edge_below(HAIR))
 }

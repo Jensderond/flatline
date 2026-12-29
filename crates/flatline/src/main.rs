@@ -7,6 +7,11 @@ mod local;
 mod pins;
 mod print;
 mod skill;
+#[cfg(target_os = "macos")]
+mod update;
+#[cfg(not(target_os = "macos"))]
+#[path = "update/elsewhere.rs"]
+mod update;
 mod web;
 
 use std::process::ExitCode;
@@ -69,6 +74,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    update::take_over();
     let words: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|word| word.to_string_lossy().into_owned())
@@ -95,11 +101,14 @@ fn main() -> ExitCode {
         }
         Command::Window => {
             awake::stay_awake();
-            flatline_ui::app(live::Live::default()).run();
+            update::renew_skill();
+            flatline_ui::app(update::Updating::new(live::Live::default())).run();
             Ok(())
         }
         Command::Web(options) => {
             awake::stay_awake();
+            update::renew_skill();
+            update::in_the_background();
             web::run(&options)
         }
         Command::Requests(asked) => ask::requests(&asked).map(|output| print::to_stdout(&output)),

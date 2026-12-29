@@ -28,6 +28,7 @@ mod theme;
 mod toast;
 mod toolbar;
 mod trace;
+mod update;
 mod view;
 
 use rune::{App, AppSpec, ColorScheme, FontSmoothing, Titlebar};
@@ -36,10 +37,17 @@ pub use address::PORT;
 pub use rune::Waker;
 pub use snapshot::{Listed, Snapshot};
 pub use state::{Pane, Source, State};
+pub use update::{Leave, Update};
 
 /// The window, ready to run.
 pub fn app(source: impl Source + 'static) -> App<State> {
-    with(move || State::new(source))
+    with(move || State::new(source)).on_quit(|state, _| state.source.quit())
+}
+
+/// Before anything else in the program of the window: what the version before this one asks of it during an update.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn take_over() {
+    rune::handoff::Handoff::new().init();
 }
 
 /// The same in a browser, on a page with this address.

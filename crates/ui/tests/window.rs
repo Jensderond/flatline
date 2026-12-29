@@ -25,13 +25,15 @@ mod part;
 mod too_large;
 #[path = "window/trace.rs"]
 mod trace;
+#[path = "window/update.rs"]
+mod update;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use flatline_core::{Analysis, Framework, Kind, Site, texts};
-use flatline_ui::{Snapshot, Source, State, Waker};
+use flatline_ui::{Leave, Snapshot, Source, State, Update, Waker};
 use rune::{Color, ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 
 /// When the made-up requests were made, in milliseconds since 1970.
@@ -43,6 +45,10 @@ struct Wire {
     opened: Vec<String>,
     /// The trace IDs that had to be pinned, and `None` for none.
     pins: Vec<Option<String>>,
+    update: Update,
+    /// How often the newer version was asked for.
+    installs: usize,
+    leave: Option<Leave>,
 }
 
 struct Hand(Rc<RefCell<Wire>>);
@@ -60,6 +66,18 @@ impl Source for Hand {
 
     fn pin(&mut self, _: &str, trace_id: Option<&str>, _: Option<&str>) {
         self.0.borrow_mut().pins.push(trace_id.map(str::to_owned));
+    }
+
+    fn update(&mut self) -> Update {
+        self.0.borrow().update.clone()
+    }
+
+    fn install(&mut self) {
+        self.0.borrow_mut().installs += 1;
+    }
+
+    fn leave(&mut self) -> Option<Leave> {
+        self.0.borrow_mut().leave.take()
     }
 }
 

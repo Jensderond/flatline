@@ -14,6 +14,7 @@ use crate::snapshot::Snapshot;
 use crate::state::{State, finding_ids};
 use crate::tabs::Tab;
 use crate::theme::*;
+use crate::update;
 
 // ---------------------------------------------------------------- the rule
 
@@ -195,7 +196,7 @@ pub(crate) fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         state.source.latest()
     };
-    let mut changed = latest.is_some();
+    let mut changed = latest.is_some() | update::poll(state, tx);
     if let Some(snapshot) = latest {
         receive(state, snapshot, tx);
         compare::answered(state, tx);

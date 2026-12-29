@@ -27,7 +27,7 @@ fn every_state_says_what_is_the_matter() {
         (
             "no-addon",
             "brick-and-beam has no ddev-otel-apm add-on",
-            "[ -d ~/.ddev-otel-apm ] || git clone git@gitlab.redkiwi.nl:infrastructure/ddev-otel-apm.git ~/.ddev-otel-apm && ddev add-on get ~/.ddev-otel-apm",
+            "ddev add-on get Jensderond/ddev-otel-apm",
         ),
         ("php-too-old", "old-lighthouse runs PHP 7.4", ""),
         ("jaeger-off", "Jaeger isn’t running in tide-tables", "ddev restart"),

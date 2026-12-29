@@ -19,6 +19,21 @@ pub fn install() -> Result<String, String> {
     ))
 }
 
+/// Brings it up to date, when it is there and ours. Not through a link, which can lead to the source of the skill.
+pub fn renew() {
+    let Some(home) = std::env::home_dir() else { return };
+    renew_in(&home.join(".claude/skills/flatline"));
+}
+
+fn renew_in(folder: &Path) {
+    let file = folder.join("SKILL.md");
+    let is_link = |path: &Path| path.symlink_metadata().is_ok_and(|about| about.is_symlink());
+    if file.is_file() && !is_link(folder) && !is_link(&file) {
+        // It is only an extra. `flatline skill --install` says what is wrong with it.
+        install_at(&file).ok();
+    }
+}
+
 fn install_at(file: &Path) -> Result<&'static str, String> {
     let how = match std::fs::read(file) {
         Ok(there) if there == TEXT.as_bytes() => return Ok("This version is there already:"),
@@ -61,6 +76,27 @@ mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), other);
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_renews_what_is_there_and_ours() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("flatline");
+        let file = folder.join("SKILL.md");
+        renew_in(&folder);
+        assert!(!folder.exists());
+        std::fs::create_dir(&folder).unwrap();
+        let old = "---\nname: flatline\n---\nAn older version";
+        for (before, after) in [(old, TEXT), ("---\nname: other\n---", "---\nname: other\n---")] {
+            std::fs::write(&file, before).unwrap();
+            renew_in(&folder);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        }
+        std::fs::write(&file, old).unwrap();
+        let link = home.path().join("link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        renew_in(&link);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
     }
 
     /// An agent only sees the name and description at first, and types what the skill says.

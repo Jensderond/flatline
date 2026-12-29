@@ -36,60 +36,79 @@ as a call to Vite, stands apart at the bottom.
 You need:
 
 - a Mac with Apple Silicon and macOS 13 or newer
-- [Rust](https://rustup.rs) 1.99 or newer, installed with `rustup`
-- Apple's command line tools: `xcode-select --install`
 - a DDEV project with the [add-on](#the-ddev-otel-apm-add-on)
 
-Then build and install Flatline:
+[Download Flatline](https://github.com/Jensderond/flatline/releases/latest/download/Flatline.dmg),
+open the file, and drag Flatline to Applications.
+
+### The `flatline` command
+
+To use Flatline [in your browser](#in-your-browser) or
+[in a terminal](#in-a-terminal-or-a-script), put its command in a folder on your
+PATH, such as `~/.local/bin`:
 
 ```bash
-git clone git@github.com:Jensderond/flatline.git
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec /Applications/Flatline.app/Contents/MacOS/flatline "$@"\n' > ~/.local/bin/flatline
+chmod +x ~/.local/bin/flatline
+```
+
+### Updates
+
+Flatline updates itself. It downloads a new version in the background and puts
+it in place when you quit. If you don't want to wait, click **Update** at the
+top of the window. `flatline web` does the same, for the next time you start it.
+
+It only accepts a version that Apple has checked and that is signed by the maker
+of the one you have. To turn updates off:
+
+```bash
+defaults write nl.jensderond.flatline DisableUpdates -bool true
+```
+
+### Build it yourself
+
+This needs [Rust](https://rustup.rs) 1.99 or newer, installed with `rustup`, and
+Apple's command line tools (`xcode-select --install`):
+
+```bash
+git clone https://github.com/Jensderond/flatline.git
 cd flatline
 ./install.sh
 ```
 
 This puts `Flatline.app` in `/Applications`, or in `~/Applications` if you can't
-write there, and the `flatline` command in a folder on your PATH, such as
-`~/.local/bin`. The first build takes about 5 minutes and 3 GB of disk space,
-most of it in `target`, which you can delete afterwards.
+write there, and the `flatline` command in a folder on your PATH. The first
+build takes about 5 minutes and 3 GB of disk space, most of it in `target`,
+which you can delete afterwards. Set `FLATLINE_APPS` or `FLATLINE_BIN` to choose
+other folders.
 
-Set `FLATLINE_APPS` or `FLATLINE_BIN` to choose other folders.
-
-### Updates
-
-Flatline doesn't update itself. Get the new code and install again:
-
-```bash
-git pull
-./install.sh
-```
+What you build yourself doesn't update itself. Run `git pull` and `./install.sh`
+again.
 
 ### Uninstall
 
-This removes the app and the command, and keeps your pinned requests:
+Move Flatline from Applications to the Trash, and remove the command:
 
 ```bash
-./install.sh --uninstall
+rm ~/.local/bin/flatline
 ```
 
-Add `--pins` to remove those too.
+Your pinned requests stay in `~/Library/Application Support/Flatline`, which you
+can delete too. If you built Flatline yourself, `./install.sh --uninstall`
+removes the app and the command, and `./install.sh --uninstall --pins` also your
+pinned requests.
 
 ## The `ddev-otel-apm` add-on
 
 The add-on records what PHP does while it makes a page. It needs DDEV 1.24.3 or
-newer and PHP 8.2 to 8.6, and changes nothing in the code of your site.
+newer and PHP 8.2 to 8.6, and changes nothing in the code of your site. It has
+[its own repository](https://github.com/Jensderond/ddev-otel-apm).
 
-It isn't public: it is on Redkiwi's GitLab, so you need access to that. Clone it
-once, for all your sites:
-
-```bash
-git clone git@gitlab.redkiwi.nl:infrastructure/ddev-otel-apm.git ~/.ddev-otel-apm
-```
-
-Then run this in the folder of your site:
+Run this in the folder of your site:
 
 ```bash
-ddev add-on get ~/.ddev-otel-apm
+ddev add-on get Jensderond/ddev-otel-apm
 ddev restart
 ddev apm insights on
 ```
@@ -195,7 +214,7 @@ installs it for Claude Code, in `~/.claude/skills/flatline`:
 flatline skill --install
 ```
 
-`./install.sh` keeps it up to date after that, and `--uninstall` removes it.
+Flatline keeps it up to date after that. Delete the folder to remove it.
 
 ## How it works
 
@@ -212,9 +231,10 @@ are gone after `ddev restart`.
 
 ### What leaves your Mac
 
-Nothing. Flatline has no account and no statistics, and doesn't look for
-updates. It only talks to Docker and Jaeger on your own Mac. Building it does
-download its source code.
+Nothing about you or your sites. Flatline has no account and no statistics, and
+reads your sites only from Docker and Jaeger on your own Mac. Every 4 hours it
+asks GitHub whether there is a new version, so GitHub sees your IP address and
+the version you have.
 
 A prompt that you copy can contain SQL, paths and error messages of your site,
 so where you paste it is up to you.
@@ -249,6 +269,11 @@ cargo clippy --workspace --all-targets
 These scripts do the rest:
 
 - `scripts/bundle.sh` makes `target/Flatline.app` without installing it.
+- `scripts/try-update.sh` tries whether Flatline can replace itself, on your own
+  Mac.
+- `scripts/release.sh` makes a release, and `scripts/release.sh --publish` puts
+  it on GitHub. Set the version in `Cargo.toml` and write what is new in
+  `docs/releases` first.
 - `scripts/readme-images.sh` draws the images above again, from made-up data.
 - `scripts/licenses.py` writes the list of licenses again after a change of
   dependencies.

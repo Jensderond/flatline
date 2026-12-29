@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes target/Flatline.app: the window, `flatline web` and `flatline inspect` in one release build.
-# Signed for this Mac only (ad hoc). Needs what ./install.sh checks.
+# Signed for this Mac only (ad hoc), or with the certificate in FLATLINE_SIGN. Needs what ./install.sh checks.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,6 +12,8 @@ export CARGO_TARGET_DIR=$PWD/target
 export RUSTC_WRAPPER=''
 
 scripts/build-web.sh
+# Messages in the program don't have to say where this Mac keeps its files.
+export RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/flatline"
 cargo build --release --locked -p flatline
 
 version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
@@ -58,7 +60,11 @@ cat > "$new/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint -s "$new/Contents/Info.plist"
-codesign --force --sign - "$new"
+if [[ -n ${FLATLINE_SIGN:-} ]]; then
+  codesign --force --options runtime --timestamp --sign "$FLATLINE_SIGN" "$new"
+else
+  codesign --force --sign - "$new"
+fi
 codesign --verify --strict "$new"
 rm -rf "$app"
 mv "$new" "$app"

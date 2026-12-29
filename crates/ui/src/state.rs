@@ -18,6 +18,7 @@ use crate::tabs::Tab;
 use crate::theme::Reds;
 use crate::toast::Toast;
 use crate::trace::{self, Trace};
+use crate::update::{Leave, Update};
 
 /// Where the data comes from: this Mac, or in a browser the server of the page.
 pub trait Source {
@@ -31,6 +32,18 @@ pub trait Source {
     /// data. Of the request that was pinned before it also takes the trace ID, which undoes the change.
     /// `seen`: which one is pinned as far as the window knows. When that is another one by now, nothing changes.
     fn pin(&mut self, project: &str, trace_id: Option<&str>, seen: Option<&str>);
+    /// The newer version of Flatline that there is. In a browser the program that serves the page looks for it.
+    fn update(&mut self) -> Update {
+        Update::None
+    }
+    /// Asks for that version now. The answer is in `leave`.
+    fn install(&mut self) {}
+    /// What the window has to do for that version, once.
+    fn leave(&mut self) -> Option<Leave> {
+        None
+    }
+    /// The window is about to close.
+    fn quit(&mut self) {}
 }
 
 /// Which part of the window the arrow keys are for.
@@ -85,6 +98,7 @@ pub struct State {
     /// The ID of the finding under the pointer in the list.
     pub(crate) peek: Option<String>,
     pub(crate) toast: Option<Toast>,
+    pub(crate) update: Update,
     pub(crate) window: Window,
     /// Only in a browser.
     pub(crate) address: Option<Address>,
@@ -114,6 +128,7 @@ impl State {
             pointer: None,
             peek: None,
             toast: None,
+            update: Update::None,
             window: Window::default(),
             address: None,
         }

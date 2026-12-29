@@ -256,10 +256,21 @@ your page, drawn in a few square blocks. The same face is the mark next to the n
 - Checked through Rune's headless mode (screenshots, element tree, scripted input)
   as well as in the real app.
 
+## Releases and updates
+
+- Releases are on GitHub: `Flatline.dmg` for people, and an archive with `latest.json` for the app itself. They are signed
+  by Redkiwi B.V. and checked by Apple (notarized). `scripts/release.sh` makes them.
+- **Flatline updates itself**, because hardly anyone does it by hand. It looks for a new version when it starts and every
+  4 hours, downloads it, and puts it in place when it quits. A button in the toolbar does it at once. `flatline web` puts
+  it in place for its next start. The commands that print an answer never look.
+- It only takes an app that Apple has checked, with the same name and signed by the same team. If the new version doesn't
+  open, the old one comes back.
+- What someone built from the source never replaces itself.
+
 ## Not in this version
 
 EXPLAIN, re-running requests from the app, traces of CLI and queue runs, production or staging,
-other Jaeger servers, using the web UI from another computer or phone, light mode, Windows and Linux, signing and auto-update.
+other Jaeger servers, using the web UI from another computer or phone, light mode, Windows and Linux.
 
 ## Tested beforehand
 
@@ -293,8 +304,8 @@ files. Still to be seen by a person: smooth scrolling on an unlocked screen, and
   new, it works directly in `~/work/flatline` instead of in a worktree.
 - **Plan:** write `PLAN.md` and carry straight on, no approval needed. Mockups do need
   the user's approval.
-- **Git, app:** `~/work/flatline`, with a **private** repository `Jensderond/flatline` on
-  GitHub. One commit per finished piece, pushed after each. No attribution lines.
+- **Git, app:** `~/work/flatline`, with the repository `Jensderond/flatline` on
+  GitHub, private while it was built and public since its first release. One commit per finished piece, pushed after each. No attribution lines.
 - **Git, add-on:** work on a branch in `~/Sites/ddev-otel-apm`. Commit locally; pushing
   to GitLab or opening a merge request needs a yes.
 - **Test sites:** a Craft site and a new throwaway Laravel app. The build may start and
