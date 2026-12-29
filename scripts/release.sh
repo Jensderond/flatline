@@ -35,7 +35,7 @@ notarize() {
 
 make() {
   check
-  local identity work archive image
+  local identity archive image
   identity=$(security find-identity -v -p codesigning | sed -n "s/.*\"\(Developer ID Application: .*($team)\)\"\$/\1/p" | head -1)
   [[ -n $identity ]] || die "the certificate “Developer ID Application” of team $team isn’t in your keychain"
   xcrun notarytool history --keychain-profile "$login" >/dev/null 2>&1 ||
@@ -46,6 +46,7 @@ make() {
 
   rm -rf "$files"
   mkdir -p "$files"
+  # Not local: it is cleaned up after this function.
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   ditto -c -k --keepParent "$app" "$work/Flatline.zip"
