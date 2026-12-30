@@ -108,12 +108,16 @@ mod tests {
         assert!(commands.len() >= 6, "{commands:?}");
         for command in commands {
             let command = command.split(" #").next().unwrap_or(command);
-            let words: Vec<String> = command
-                .split_whitespace()
+            // Every second part is between quotes, and one word.
+            let parts = command.split('\'').enumerate();
+            let words = parts.flat_map(|(at, part)| match at % 2 {
+                0 => part.split_whitespace().collect(),
+                _ => vec![part],
+            });
+            let words: Vec<String> = words
                 .skip(1)
                 .map(|word| {
-                    word.trim_matches('\'')
-                        .replace("<before-id>", "a1")
+                    word.replace("<before-id>", "a1")
                         .replace("<after-id>", "b1")
                         .replace("<id>", "c1")
                         .replace('…', "")
