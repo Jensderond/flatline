@@ -18,6 +18,11 @@ pub fn to_stdout(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
 
+/// Also when nobody can read it any more, as after closing the terminal: that is no other end than the one it tells about.
+pub fn to_stderr(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
+
 /// `of_page`: they are all loads of one page.
 pub fn requests(found: &[Finished], of_page: bool) -> String {
     let mut out = String::new();

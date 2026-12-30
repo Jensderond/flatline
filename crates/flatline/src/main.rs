@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     let command = match read(&words) {
         Ok(command) => command,
         Err(message) => {
-            eprintln!("flatline: {message}\n{TRY_HELP}");
+            print::to_stderr(&format!("flatline: {message}\n{TRY_HELP}"));
             return ExitCode::from(2);
         }
     };
@@ -96,7 +96,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("flatline: {message}");
+            print::to_stderr(&format!("flatline: {message}"));
             ExitCode::FAILURE
         }
     }
