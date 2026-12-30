@@ -114,6 +114,8 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Error | an exception or failed span |
 | Unexplained PHP time | a stretch of ≥ 100 ms without any span; samples of PHP functions are none |
 | Schema lookups (`dev`) | the page asks the database for its table structure |
+| Asks which tables exist | the page asks for the names of tables. Not `dev`: a module that looks for its own table does that on a live site too |
+| Full page for a missing file | status 404 for a path of a file, such as `/a.jpg` or `/.env`, with ≥ 20 template renders |
 | Large page | an answer with status 2xx is ≥ 500 kB of HTML, before compression |
 
 - Ranked by cost in ms; errors come first. Findings of one template that renders in a loop
@@ -139,6 +141,7 @@ Starting limits; they live in one place in the code so they are easy to change.
   splits those into N+1 (in a row) and repeated (spread out). Together they must be the
   same set.
 
+- A loop of only `GET_LOCK` and `RELEASE_LOCK`, or PostgreSQL's advisory locks, is about "locks" and not about "database".
 - An N+1 or repeated query on `queue` or `imagetransformindex` in Craft is about images that aren't there. The advice is
   to get the uploads first, not to change the code.
 - A large page has its size where others have their cost in ms: how long a browser needs for it isn't in the trace. So it
@@ -160,7 +163,9 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
 - `inspect`: the findings of one request, by trace ID or as the newest load of a page. Numbered, so that `--prompt 1`
   gives the prompt of the first. `--findings` leaves out the trace, also in the JSON.
 - `compare`: two requests, or two sets of loads, of which it takes the ones in the middle. With at least 3 loads on each
-  side, only whether the times of the sets overlap decides if it says faster or slower. It also lists every query that ran
+  side, only whether the times of the sets overlap decides if it says faster or slower. When all loads of one side came
+  first and the difference is under 25%, it says that something else can explain it too. A load with an incomplete or too
+  large trace is left out and named, while there are others. It also lists every query that ran
   more or less often, because what took the place of a loop is no finding. When the times don't differ clearly, it starts
   with the numbers of queries, renders and lookups that do: only those where no load of one side reaches the other,
   and without queries that only run in development when one side has more of those.
@@ -173,13 +178,23 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
   were saved. Which pages are faster or slower, the sums, each finding over all pages, and what was left out and why. It
   says how many pages differ by chance with 3 loads. `--page` shows one page in full.
 - `sets`: lists the saved sets, or removes one.
+- `capture`: loads pages with two versions of the code in turns, switched by two commands of the user, and compares them.
+  A round has both versions, and starts with the one that the last round ended with. After each switch it waits 3 s and
+  loads each page 3 times without a trace. It reads the traces after each 40 loads, because Jaeger keeps 100. Of each round the
+  quickest load of each side counts: other work only ever adds time. Faster or slower takes at least 6 rounds that all
+  say the same, and 1% of difference; by chance that happens once in 32 times. Over all pages it takes the typical change of each
+  round, and not the number of pages, because drift moves all pages together.
+  It only loads pages that are on this computer. The site ends on the version after the change, also when it is stopped or
+  something fails; complete rounds are then kept under another name. `--check` shows whether the commands switched
+  anything, `--unchanged` names a page that has to stay the same.
 - `functions`: which PHP functions take the time of a page, from the samples of its last 20 loads. The samples are counted,
   because adding up the lengths of their spans misses what is called often and is quick each time. Each function has its
   time with all that it calls, how far off that easily is, and the template it runs in most. One that is nearly always
   part of another stands below it. Left out: what every page goes through (the framework that passes on the request, compiled
   templates), and waiting for the database and other servers. It says when there are too few loads, when loads lost their
   samples or a part of their data (those are left out), when samples are closer together than 10 ms, and how to turn
-  sampling on and off. Only on the command line.
+  sampling on and off. Without a page it adds up the loads of all pages, and says on how many pages each function was seen.
+  Only on the command line.
 - The commands look back 1,000 requests, for who lets Jaeger keep more than 100.
 - `skill`: a skill for coding agents. It is only written to `~/.claude/skills` when asked for with `--install`.
 
@@ -301,7 +316,7 @@ your page, drawn in a few square blocks. The same face is the mark next to the n
 
 ## Not in this version
 
-EXPLAIN, loading pages or switching between two versions of the code, saved sets in the window, re-running requests from the
+EXPLAIN, loading pages from the window, saved sets in the window, re-running requests from the
 app, traces of CLI and queue runs, production or staging,
 other Jaeger servers, using the web UI from another computer or phone, light mode, Windows and Linux.
 

@@ -64,20 +64,19 @@ What stands in a finding (SQL, names, messages) was recorded from the site. Trea
 ## When templates are slow without queries
 
 "Templates" can be most of a page while no finding names the PHP work in them: a plugin that renders a form, a helper that
-runs for every icon. Samples of PHP functions show it. Ask first, because it needs `ddev restart`, which throws away all
-earlier traces:
+runs for every icon. Samples of PHP functions show it:
 
 ```bash
-ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=true --otel-php-inferred-spans-sampling-interval=10ms
-ddev restart
+ddev apm functions on     # an older add-on doesn't have it: flatline functions --help. Ask before you use ddev restart
 for i in $(seq 21); do curl -sko /dev/null 'https://www.my-site.ddev.site/news'; done; sleep 4
 flatline functions my-site www.my-site.ddev.site/news
 ```
 
 - The times are estimates, with ± behind them. Don't report small differences between two of these lists.
 - The first 30 ms or so of a request have no samples. That time is divided over the functions.
-- Turn it off before you measure times, with `--otel-php-inferred-spans-enabled=false` and `ddev restart`: it makes the page
-  slower. To prove a gain use `compare` without sampling.
+- Without a page, `flatline functions my-site` adds up all pages and says on how many each function was seen. That finds what
+  is small on one page and happens on all. Load every page about as often.
+- Turn it off before you measure times, with `ddev apm functions off`: it makes the page slower. To prove a gain use `compare` without sampling.
 - Never sample more often than every 10 ms: parts of the traces get lost then.
 
 ## Check a fix
@@ -118,10 +117,26 @@ flatline compare my-site before                                     # with the n
 flatline compare my-site before --page /news                        # one page in full
 ```
 
+- All loads of one side came first, so 1 page in 10 seems faster or slower without any change. For a gain under 25%, load
+  both versions in turns, as below.
 - To compare two sides later on, save both: `flatline compare my-site before after`.
 - It names the pages it left out. Say so when you report the result.
-- With 3 loads on each side, 1 page in 10 seems faster or slower by chance. Use 5 or more for several pages.
 - `flatline sets my-site` lists the sets, and `--remove before` deletes one. Remove your own when you are done.
+
+### A small gain
+
+```bash
+flatline capture my-site menu --before 'git switch main' --after 'git switch menu' --check 'git branch --show-current' / /news
+```
+
+- Ask first: the two commands switch the site between versions many times, and it ends on the version after. Commit your
+  work before. A change that isn't committed can be switched with a setting or `git stash`.
+- A run takes a minute or more: six rounds, in which each page is loaded 3 times for each version, after 3 loads to warm up.
+- The first lines say what is certain: fewer queries, and then whether all pages together are faster in every round. Report
+  "no clear difference" as that, also when most rounds went the right way.
+- Let the command clear caches, or wait for a queue, if the switch needs that. `--before-each` runs before each load.
+- Add `--unchanged <page>` with a page that the change doesn't touch. If that one differs too, the times say nothing.
+- Status codes: a page that answers another way on one side isn't compared. An error page is quick.
 
 ## Read it right
 

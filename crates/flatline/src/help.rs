@@ -139,14 +139,17 @@ It comes from samples: every 10 ms the add-on writes down what PHP is doing. One
 them, so this adds up the last 20 loads of the page. It is an estimate. A request has no samples in
 its first 30 ms or so: that time is divided over the functions, which matters for a quick page.
 
-Turn it on in the folder of the project, and load the page 20 times:
+Turn it on in the folder of the project, load the page 20 times, and turn it off again, because it
+makes pages slower:
+
+  ddev apm functions on
+  ddev apm functions off
+
+With an add-on from before version 1.2.0 it needs these, and a ddev restart after each:
 
   ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=true \\
     --otel-php-inferred-spans-sampling-interval=10ms
-  ddev restart
-
-Turn it off again with --otel-php-inferred-spans-enabled=false and ddev restart: it makes the page
-slower. Don’t sample more often than every 10 ms, because then parts of the traces get lost.
+  ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=false
 
   --last 40   the last 40 loads. More loads make small functions more certain
   --json      for scripts

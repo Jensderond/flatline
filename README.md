@@ -218,9 +218,11 @@ can write down every 10 ms what PHP is doing. Turn it on in the folder of your
 site:
 
 ```bash
-ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=true --otel-php-inferred-spans-sampling-interval=10ms
-ddev restart
+ddev apm functions on
 ```
+
+This needs version 1.2.0 of the add-on. `flatline functions --help` says how it
+goes with an older one.
 
 Load the page 20 times, and add up what was seen:
 
@@ -229,9 +231,10 @@ flatline functions my-site /news
 ```
 
 This lists the functions with about how long each takes, and in which template
-that is. It is an estimate: more loads make it better. It also makes the page
-slower, so turn it off when you are done, with
-`--otel-php-inferred-spans-enabled=false` and `ddev restart`.
+that is. It is an estimate: more loads make it better. Without a page it adds up
+all pages, which finds what is small on one page and happens on every page.
+Sampling makes pages slower, so turn it off when you are done, with
+`ddev apm functions off`.
 
 ### All pages at once
 
@@ -254,6 +257,23 @@ flatline compare my-site before --page /news    # everything about one page
 It says which pages are faster or slower, and what became of each finding on all
 pages together. A saved set stays after `ddev restart`. `flatline sets my-site`
 lists what you saved, and `--remove before` deletes a set.
+
+### Small gains: load both versions in turns
+
+When you load all pages before your change and then all pages after it, something
+else that your Mac does in between can look like a gain. `flatline capture` loads
+both versions in turns, so that it slows down both. Give it the commands that
+switch your site to each version:
+
+```bash
+flatline capture my-site menu --before 'git switch main' --after 'git switch menu' / /news /contact
+```
+
+It switches, warms up, loads and compares, six rounds long. A page counts as
+faster only when it was faster in every round, and the first line says how all
+pages did together. That way it can find a gain of a few percent.
+`flatline capture --help` has the rest, such as pages behind a login and a page
+that shouldn't change.
 
 ### For Claude Code and other agents
 

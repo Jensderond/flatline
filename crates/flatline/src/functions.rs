@@ -1,6 +1,6 @@
 //! The command `functions`: which PHP functions take the time of a page, or of all pages together.
 
-use flatline_core::{Functions, Trace, functions, limits};
+use flatline_core::{Functions, Project, Trace, functions, limits};
 use serde_json::json;
 
 use crate::ask::{self, Page, same_page_or};
@@ -23,11 +23,33 @@ pub enum Which {
     Traces(Vec<String>),
 }
 
-pub const TURN_ON: &str = "ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=true --otel-php-inferred-spans-sampling-interval=10ms";
-pub const TURN_OFF: &str = "ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled=false";
+/// How to turn sampling on or off. An add-on from before version 1.2.0 has no command for it.
+pub struct Switch {
+    pub on: String,
+    pub off: String,
+}
+
+impl Switch {
+    fn of(project: &Project) -> Self {
+        let command = std::fs::read_to_string(project.root.join(".ddev/commands/host/apm")).unwrap_or_default();
+        if command.contains("apply_functions") {
+            Self {
+                on: "ddev apm functions on".to_owned(),
+                off: "ddev apm functions off".to_owned(),
+            }
+        } else {
+            const SET: &str = "ddev dotenv set .ddev/.env.web.otel-apm --otel-php-inferred-spans-enabled";
+            Self {
+                on: format!("{SET}=true --otel-php-inferred-spans-sampling-interval=10ms\n  ddev restart"),
+                off: format!("{SET}=false\n  ddev restart"),
+            }
+        }
+    }
+}
 
 pub fn answer(asked: &Asked) -> Result<String, String> {
-    let (_, jaeger) = ask::open(&asked.project)?;
+    let (project, jaeger) = ask::open(&asked.project)?;
+    let switch = Switch::of(&project);
     let found = ask::finished(&jaeger)?;
     let loads: Vec<(String, Option<u64>)> = match &asked.which {
         Which::Page(page, last) => {
@@ -84,17 +106,21 @@ pub fn answer(asked: &Asked) -> Result<String, String> {
     for trace in traces.iter().filter(|_| !is_whole_site) {
         same_page_or(&request, &trace.request())?;
     }
-    let mut found = functions(&traces).ok_or_else(|| not_sampled(&traces))?;
+    let mut found = functions(&traces).ok_or_else(|| not_sampled(&traces, &switch))?;
     found.lost += asked_for - traces.len();
     let page = (!is_whole_site).then(|| name(&request));
     if asked.json {
         ask::to_json(&json!({ "project": asked.project, "page": page, "functions": found }))
     } else {
-        Ok(print::functions::text(page.as_deref().unwrap_or("All pages"), &found))
+        Ok(print::functions::text(
+            page.as_deref().unwrap_or("All pages"),
+            &found,
+            &switch.off,
+        ))
     }
 }
 
-fn not_sampled(loads: &[Trace]) -> String {
+fn not_sampled(loads: &[Trace], switch: &Switch) -> String {
     if !loads.iter().any(Trace::is_complete) {
         return "the traces of these loads are incomplete. Load the page again. If that keeps happening, set the time between two samples to 10 ms: flatline functions --help says how.".to_owned();
     }
@@ -105,12 +131,13 @@ fn not_sampled(loads: &[Trace]) -> String {
         ""
     };
     format!(
-        "{} no samples of PHP functions. Turn sampling on in the folder of the project:\n  {TURN_ON}\n  ddev restart\nThen load the page 20 times and try again.{quick}",
+        "{} no samples of PHP functions. Turn sampling on in the folder of the project:\n  {}\nThen load the page 20 times and try again.{quick}",
         if loads.len() == 1 {
             "this load has"
         } else {
             "these loads have"
-        }
+        },
+        switch.on
     )
 }
 
@@ -146,4 +173,23 @@ pub fn notes(found: &Functions) -> Vec<String> {
         ));
     }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_switch_that_this_add_on_has() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut project = Project::absent("lab");
+        project.root = folder.path().to_owned();
+        assert!(Switch::of(&project).on.contains("ddev restart"));
+        let commands = folder.path().join(".ddev/commands/host");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("apm"), "apply_insights() {\n").unwrap();
+        assert!(Switch::of(&project).off.contains("ddev restart"));
+        std::fs::write(commands.join("apm"), "apply_functions() {\n").unwrap();
+        assert_eq!(Switch::of(&project).off, "ddev apm functions off");
+    }
 }

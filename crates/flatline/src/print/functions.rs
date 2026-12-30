@@ -5,19 +5,19 @@ use std::fmt::Write as _;
 use flatline_core::texts::{count, counted, percent, time};
 use flatline_core::{Function, Functions, limits};
 
-use crate::functions::{TURN_OFF, notes};
+use crate::functions::notes;
 
 const ROWS: usize = 25;
 const OWN: usize = 8;
 
-pub fn text(page: &str, found: &Functions) -> String {
+pub fn text(page: &str, found: &Functions, turn_off: &str) -> String {
     let mut out = String::new();
     // Writing to a String can't fail.
-    let _ = write_text(&mut out, page, found);
+    let _ = write_text(&mut out, page, found, turn_off);
     out.trim_end().to_owned()
 }
 
-fn write_text(out: &mut String, page: &str, found: &Functions) -> std::fmt::Result {
+fn write_text(out: &mut String, page: &str, found: &Functions, turn_off: &str) -> std::fmt::Result {
     writeln!(
         out,
         "{page}\n{}{}, {} each on average. {}, one about every {:.0} ms.",
@@ -77,7 +77,7 @@ fn write_text(out: &mut String, page: &str, found: &Functions) -> std::fmt::Resu
     }
     writeln!(
         out,
-        "\nSampling makes a page slower. Turn it off before you measure times, and run ddev restart:\n  {TURN_OFF}"
+        "\nSampling makes a page slower. Turn it off before you measure times:\n  {turn_off}"
     )
 }
 
@@ -144,21 +144,21 @@ mod tests {
                 samples: 46,
             }],
         };
-        let said = text("shop.test/news", &found);
+        let said = text("shop.test/news", &found, "turn it off");
         for part in [
             "shop.test/news\n20 loads, 210 ms each on average. 328 samples, one about every 10 ms.\n\n",
             "\n    78 ms ±7     37%  a\\Rendering::renderForm → a\\Rendering::renderPage  (mostly in _parts/form)\n",
             "\n    18 ms ±7      9%      a\\Html::merge\n",
             "\n    27 ms  finfo_file\n",
             "about 24 ms",
-            TURN_OFF,
+            "\n  turn it off",
         ] {
             assert!(said.contains(part), "{part:?} isn’t in\n{said}");
         }
         assert_eq!(notes(&found), [""; 0]);
 
         (found.pages, found.functions[1].pages) = (14, 12);
-        let said = text("All pages", &found);
+        let said = text("All pages", &found, "turn it off");
         for part in [
             "All pages\n20 loads of 14 pages, 210 ms each",
             "9%   12 of 14      a\\Html::merge\n",

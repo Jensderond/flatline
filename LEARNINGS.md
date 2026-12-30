@@ -180,7 +180,27 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
 - The first 30 ms or so of a request have no samples. Dividing that time over the functions came closer than leaving it out
   on the Craft page, and made no difference on the quick one.
 - Taking samples costs about 15% (182 to 209 ms), so measure without.
-- Turning it on or off needs `ddev restart`.
+- Turning it on or off works by php-fpm's ini file and a reload, as with insights: 0 samples, 21 for each load, and 0 again.
+  The environment variables need `ddev restart`, which also empties Jaeger.
+
+## Two versions in turns (2026-12-30)
+
+From a session that measured one large Craft site for two days: its untraced times of some 90 comparisons, each A B B A, of
+9 to 28 pages.
+
+- **Loading one side after the other misleads.** The same code in two blocks of 5 loads, one right after the other, had no
+  overlap in 9% of 4,145 pairs, and in 16% of 11,058 pairs that were further apart. Independent loads would give 0.8%. Of
+  the neighbours 0.3% were 25% apart or more, and 3.9% were 10% apart.
+- **Pages aren't independent of each other.** In 94 of 347 neighbouring blocks at least 9 in 10 pages moved the same way
+  without a change. "9 of 9 pages are faster" was wrong for 6 of the 9.
+- **The quickest load of a round says more than the one in the middle**, because other work only ever adds time. With 6
+  rounds of 3 to 5 loads it found four known gains of 1 to 5%. The middle one missed one of them, because of one busy round.
+- Runs without a real change (one with the same code on both sides, two PHP settings without effect) gave no verdict over
+  all pages, and 3 of 80 single pages in 4 rounds.
+- On a page of my own with 5% less work, 6 rounds of 3 loads found 5.0% while the Mac's load went from 12 to 9. It took 45
+  seconds for 4 pages. The page that did the same stayed the same.
+- The add-on's extension doesn't turn off PHP's JIT on PHP 8.4: a loop took 81 ms with the extension, with tracing on
+  and without it, and 112 ms without JIT.
 
 ## Updating itself (2026-12-29)
 
