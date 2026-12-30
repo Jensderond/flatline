@@ -9,6 +9,7 @@ use crate::address;
 use crate::compare;
 use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
+use crate::pace;
 use crate::part::Part;
 use crate::snapshot::Snapshot;
 use crate::state::{State, finding_ids};
@@ -196,7 +197,7 @@ pub(crate) fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         state.source.latest()
     };
-    let mut changed = latest.is_some() | update::poll(state, tx);
+    let mut changed = latest.is_some() | update::poll(state, tx) | pace::poll(state, now, tx);
     if let Some(snapshot) = latest {
         receive(state, snapshot, tx);
         compare::answered(state, tx);

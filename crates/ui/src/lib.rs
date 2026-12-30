@@ -17,6 +17,7 @@ mod keys;
 mod lanes;
 mod menu;
 mod names;
+mod pace;
 mod part;
 mod side;
 mod snapshot;

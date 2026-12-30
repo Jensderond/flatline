@@ -12,6 +12,7 @@ use crate::compare::{self, Compare};
 use crate::follow::Follow;
 use crate::gather::{Entry, Opened};
 use crate::menu::Menu;
+use crate::pace::{self, Pace};
 use crate::part::{self, Part};
 use crate::snapshot::Snapshot;
 use crate::tabs::Tab;
@@ -84,6 +85,7 @@ pub struct State {
     pub(crate) trace: Trace,
     pub(crate) compare: Compare,
     pub(crate) pane: Pane,
+    pub(crate) pace: Pace,
     pub(crate) filter: TextEdit,
     pub(crate) opened: Opened,
     pub(crate) whole_sql: bool,
@@ -118,6 +120,7 @@ impl State {
             trace: Trace::default(),
             compare: Compare::default(),
             pane: Pane::Main,
+            pace: Pace::default(),
             filter: TextEdit::new(""),
             opened: Opened::new(),
             whole_sql: false,
@@ -177,6 +180,7 @@ impl State {
 
     pub(crate) fn select_request(&mut self, trace_id: &str, tx: &mut Tx) {
         self.pane = Pane::Requests;
+        self.forget_step();
         self.compare.leave();
         if self.request.as_deref() == Some(trace_id) {
             return;
@@ -251,6 +255,7 @@ impl State {
 
     /// Nothing that was selected or typed is about the next project.
     pub(crate) fn leave_project(&mut self) {
+        self.forget_step();
         self.request = None;
         self.part = Part::default();
         self.finding = None;
@@ -319,9 +324,10 @@ impl State {
 
     /// Keys in the filter that do something else than typing.
     pub(crate) fn key_in_filter(&mut self, key: &Key, tx: &mut Tx) -> bool {
+        self.settle_step(tx);
         match key {
-            Key::Down => self.step(1, tx),
-            Key::Up => self.step(-1, tx),
+            Key::Down => pace::step(self, 1, tx),
+            Key::Up => pace::step(self, -1, tx),
             // The first time only empties the field.
             Key::Escape if !self.filter.text.is_empty() => {
                 self.clear_filter();

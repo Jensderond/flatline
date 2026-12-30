@@ -15,6 +15,8 @@ mod address;
 mod controls;
 #[path = "window/following.rs"]
 mod following;
+#[path = "window/held.rs"]
+mod held;
 #[path = "window/in_the_way.rs"]
 mod in_the_way;
 #[path = "window/media.rs"]

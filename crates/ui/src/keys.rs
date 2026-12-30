@@ -6,7 +6,7 @@ use crate::controls::{Look, button, icons, keycap};
 use crate::state::{Pane, State};
 use crate::tabs::{self, Tab};
 use crate::theme::*;
-use crate::{compare, copy, follow, side, states, trace};
+use crate::{compare, copy, follow, pace, side, states, trace};
 
 /// In the order of the overview. No key goes with cmd, ctrl or alt: those belong to the browser and the system.
 const KEYS: [(&str, &[&str]); 22] = [
@@ -42,6 +42,7 @@ impl State {
             return false;
         }
         tx.instant();
+        self.settle_step(tx);
         let letter = letter_of(event, tx);
         if self.overview {
             let is_same = letter.as_deref() == Some("?");
@@ -119,8 +120,8 @@ impl State {
 
     fn move_by(&mut self, key: &Key, shift: bool, tx: &mut Tx) -> bool {
         match key {
-            Key::Down => self.step(1, tx),
-            Key::Up => self.step(-1, tx),
+            Key::Down => pace::step(self, 1, tx),
+            Key::Up => pace::step(self, -1, tx),
             Key::Home => self.step(isize::MIN, tx),
             Key::End => self.step(isize::MAX, tx),
             Key::PageDown => self.page(1, tx),
