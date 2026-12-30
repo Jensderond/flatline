@@ -32,6 +32,10 @@ rune = { workspace = true, features = [
 serde_json.workspace = true
 
 [[bench]]
+name = "arrows"
+harness = false
+
+[[bench]]
 name = "trace"
 harness = false
 
