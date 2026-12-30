@@ -6,6 +6,7 @@ use flatline_core::{Analysis, Problem, Request, same_page};
 use rune::{El, Tx, el, row, text};
 
 use crate::address;
+use crate::command;
 use crate::compare;
 use crate::controls::{Look, button_led, icons, tile};
 use crate::names;
@@ -197,7 +198,8 @@ pub(crate) fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     } else {
         state.source.latest()
     };
-    let mut changed = latest.is_some() | update::poll(state, tx) | pace::poll(state, now, tx);
+    let mut changed =
+        latest.is_some() | update::poll(state, tx) | pace::poll(state, now, tx) | command::poll(state, now, tx);
     if let Some(snapshot) = latest {
         receive(state, snapshot, tx);
         compare::answered(state, tx);

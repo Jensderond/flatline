@@ -127,6 +127,7 @@ fn kind_of(project: &Project) -> String {
 pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
     let menu = state.menu.as_ref().filter(|_| !state.holds_still())?;
     let now = cx.unix_ms();
+    let numbered = state.snapshot.projects.len() > 1;
     let items = state.snapshot.projects.iter().map(|listed| {
         let project = &listed.project;
         let on = menu.marked.as_ref() == Some(&project.name);
@@ -153,6 +154,14 @@ pub fn menu(state: &State, cx: &Cx<State>) -> Option<El> {
             .child(text(kind_of(project)).font(BODY).color(soft))
             .child(spacer())
             .child(text(news).font(BODY).color(soft).pl(16.0))
+            .children(numbered.then(|| {
+                let key = menu.number_of(&project.name).map(|number| match state.address {
+                    // There ⌘ and a number belong to the tabs of the browser.
+                    Some(_) => number.to_string(),
+                    None => format!("⌘{number}"),
+                });
+                row().w(34.0).justify_end().children(key.map(|key| keycap(&key)))
+            }))
     });
     let list = menu::list("Projects", menu, items.collect()).min_w(380.0);
     Some(list.anchored_fit("project", rune::Side::Bottom, rune::Align::Start, 5.0))
@@ -185,7 +194,7 @@ fn filter(state: &State) -> El {
                 state.pane = Pane::Requests;
             }
         })
-        .on_input_key(|state: &mut State, event, tx: &mut Tx| state.key_in_filter(&event.key, tx));
+        .on_input_key(|state: &mut State, event, tx: &mut Tx| state.key_in_filter(event, tx));
     let end = if state.filter.text.is_empty() {
         keycap("/")
     } else {

@@ -284,6 +284,11 @@ native desktop app. Dark only in this version.
   and figures that must line up. No character grid.
 - Visible, clickable controls with hover, focus and pressed states; keyboard shortcuts are
   an extra, shown in tooltips or menus.
+- Projects have a number, by name: `⌘1` to `⌘9` go there. Holding `⌘` for 0.3 s shows the list with those keys, and
+  letting go closes it without switching. It stays away when another key comes first (`⌘C`, `⌘Tab`), with one project, and
+  while a menu or the overview of shortcuts is open. A project keeps its number while the list is open. In a browser `⌘`
+  and a number belong to the tabs, so there it is `S` and then the number.
+- An arrow key that is held moves at an even pace: the time between two steps is a whole number of frames.
 - **A filled red tile means "needs attention"** and is used for nothing else.
 - Layers are told apart by label and position, not by extra colors.
 - Motion: the line draws itself once for a new request. No looping animation;

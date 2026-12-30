@@ -3,11 +3,13 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flatline_core::{Analysis, Finding, ListItem, Range};
-use rune::{Key, TextEdit, Tx, Waker};
+use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 
 use crate::address::{self, Address};
+use crate::command::Held;
 use crate::compare::{self, Compare};
 use crate::follow::Follow;
 use crate::gather::{Entry, Opened};
@@ -41,6 +43,10 @@ pub trait Source {
     fn install(&mut self) {}
     /// What the window has to do for that version, once.
     fn leave(&mut self) -> Option<Leave> {
+        None
+    }
+    /// How long ago a key was pressed, in whatever program, if that is known. Keys like Shift and ⌘ don't count.
+    fn last_key(&mut self) -> Option<Duration> {
         None
     }
     /// The window is about to close.
@@ -93,6 +99,7 @@ pub struct State {
     pub(crate) prompt: bool,
     pub(crate) show_side: bool,
     pub(crate) menu: Option<Menu>,
+    pub(crate) command: Held,
     /// The overview of all keys is open.
     pub(crate) overview: bool,
     /// Where the pointer is on the heartbeat.
@@ -127,6 +134,7 @@ impl State {
             prompt: false,
             show_side: true,
             menu: None,
+            command: Held::No,
             overview: false,
             pointer: None,
             peek: None,
@@ -323,9 +331,13 @@ impl State {
     // ------------------------------------------------------------ moving
 
     /// Keys in the filter that do something else than typing.
-    pub(crate) fn key_in_filter(&mut self, key: &Key, tx: &mut Tx) -> bool {
+    pub(crate) fn key_in_filter(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if event.mods.cmd {
+            // Such as ⌘V, which the field does. A number comes back as a key that it doesn't take.
+            self.command = Held::Used;
+        }
         self.settle_step(tx);
-        match key {
+        match &event.key {
             Key::Down => pace::step(self, 1, tx),
             Key::Up => pace::step(self, -1, tx),
             // The first time only empties the field.

@@ -6,6 +6,7 @@
 mod address;
 mod band;
 mod beat;
+mod command;
 mod compare;
 mod controls;
 mod copy;
@@ -42,7 +43,9 @@ pub use update::{Leave, Update};
 
 /// The window, ready to run.
 pub fn app(source: impl Source + 'static) -> App<State> {
-    with(move || State::new(source)).on_quit(|state, _| state.source.quit())
+    with(move || State::new(source))
+        .on_modifiers(command::changed)
+        .on_quit(|state, _| state.source.quit())
 }
 
 /// Before anything else in the program of the window: what the version before this one asks of it during an update.

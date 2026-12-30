@@ -11,6 +11,8 @@ mod states;
 
 #[path = "window/address.rs"]
 mod address;
+#[path = "window/command.rs"]
+mod command;
 #[path = "window/controls.rs"]
 mod controls;
 #[path = "window/following.rs"]
@@ -51,6 +53,8 @@ struct Wire {
     /// How often the newer version was asked for.
     installs: usize,
     leave: Option<Leave>,
+    /// How long ago a key was pressed that the window didn't get.
+    last_key: Option<std::time::Duration>,
 }
 
 struct Hand(Rc<RefCell<Wire>>);
@@ -76,6 +80,10 @@ impl Source for Hand {
 
     fn install(&mut self) {
         self.0.borrow_mut().installs += 1;
+    }
+
+    fn last_key(&mut self) -> Option<std::time::Duration> {
+        self.0.borrow().last_key
     }
 
     fn leave(&mut self) -> Option<Leave> {

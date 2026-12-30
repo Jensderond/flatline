@@ -231,6 +231,10 @@ impl<S: Source> Source for Updating<S> {
         self.source.open(project);
     }
 
+    fn last_key(&mut self) -> Option<Duration> {
+        self.source.last_key()
+    }
+
     fn pin(&mut self, project: &str, trace_id: Option<&str>, seen: Option<&str>) {
         self.source.pin(project, trace_id, seen);
     }

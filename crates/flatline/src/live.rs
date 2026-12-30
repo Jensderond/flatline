@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use flatline_core::{Analysis, DockerError, JaegerError, Pins, Problem, Project, limits};
 use flatline_ui::{Listed, Snapshot, Source, Waker};
+#[cfg(target_os = "macos")]
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 
 use crate::local::Local;
 use crate::pins::Keeper;
@@ -94,6 +96,14 @@ impl Source for Live {
 
     fn latest(&mut self) -> Option<Snapshot> {
         self.news.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn last_key(&mut self) -> Option<Duration> {
+        // Only when that was, and not which key. macOS asks no permission for it.
+        let from = CGEventSourceStateID::HIDSystemState;
+        let seconds = CGEventSource::seconds_since_last_event_type(from, CGEventType::KeyDown);
+        Duration::try_from_secs_f64(seconds).ok()
     }
 
     fn open(&mut self, project: &str) {

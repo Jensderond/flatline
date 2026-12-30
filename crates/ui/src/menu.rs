@@ -15,6 +15,11 @@ pub(crate) struct Menu {
     of: Of,
     /// The name of the item that Enter chooses.
     pub marked: Option<String>,
+    /// The names of the first projects, in the order of their numbers. They stay as they are while the list is open:
+    /// a project that starts or stops doesn't give another one its number.
+    numbers: Vec<String>,
+    /// It is there because ⌘ is held, and goes away with it.
+    shown_by_command: bool,
 }
 
 #[derive(PartialEq)]
@@ -81,9 +86,47 @@ impl State {
             None if first.is_some() => Some(Menu {
                 of: Of::Projects,
                 marked,
+                numbers: self.numbered(),
+                shown_by_command: false,
             }),
             _ => None,
         };
+    }
+
+    /// While ⌘ is held. False when something else is open, or there is nothing to choose.
+    pub(crate) fn show_projects(&mut self) -> bool {
+        if self.menu.is_some() || self.overview || self.holds_still() || self.snapshot.projects.len() < 2 {
+            return false;
+        }
+        self.toggle_projects();
+        if let Some(menu) = &mut self.menu {
+            menu.shown_by_command = true;
+        }
+        true
+    }
+
+    /// Not the one that was opened by hand. True when it was there.
+    pub(crate) fn close_shown_projects(&mut self) -> bool {
+        self.menu.take_if(|menu| menu.shown_by_command).is_some()
+    }
+
+    /// The projects that have a number, which starts at 1. Docker gives them by name, so the order is always the same.
+    fn numbered(&self) -> Vec<String> {
+        let projects = self.snapshot.projects.iter().take(9);
+        projects.map(|listed| listed.project.name.clone()).collect()
+    }
+
+    /// Goes to the project with this number: the one that the list shows, if it is open. Without one nothing happens.
+    pub(crate) fn open_project_at(&mut self, number: usize) {
+        let shown = self.menu.as_ref().filter(|menu| menu.of == Of::Projects);
+        let names = shown.map_or_else(|| self.numbered(), |menu| menu.numbers.clone());
+        let mut running = self.snapshot.projects.iter().map(|listed| &listed.project.name);
+        if let Some(name) = names
+            .get(number - 1)
+            .filter(|name| running.any(|running| running == *name))
+        {
+            self.open_project(name);
+        }
     }
 
     /// Of the selected row.
@@ -91,6 +134,8 @@ impl State {
         self.menu = Some(Menu {
             of: Of::Row(at),
             marked: None,
+            numbers: Vec::new(),
+            shown_by_command: false,
         });
         // The first one that works now.
         let first = self.menu_names().into_iter().next();
@@ -151,6 +196,16 @@ impl State {
             Key::Text(_) if letter == Some("s") && menu.of == Of::Projects => {
                 self.menu = None;
                 return true;
+            }
+            // Also without ⌘, which a browser keeps to itself.
+            Key::Text(_) if menu.of == Of::Projects => {
+                let number = letter
+                    .and_then(|letter| letter.parse().ok())
+                    .filter(|number| *number > 0);
+                if let Some(number) = number {
+                    self.open_project_at(number);
+                }
+                return number.is_some();
             }
             _ => return false,
         };
@@ -343,6 +398,11 @@ pub(crate) fn list(label: &'static str, menu: &Menu, items: Vec<El>) -> El {
 }
 
 impl Menu {
+    pub fn number_of(&self, project: &str) -> Option<usize> {
+        let place = self.numbers.iter().position(|name| name == project);
+        place.map(|place| place + 1)
+    }
+
     fn entry_key(&self, name: &str) -> String {
         match self.of {
             Of::Projects => format!("project-{name}"),

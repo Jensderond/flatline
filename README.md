@@ -180,8 +180,12 @@ the usual fix. Paste it in Claude Code, in the folder of your site.
 | `N`         | Go to the newest request               |
 | `/`         | Filter the requests                    |
 | `S`         | Switch to another project              |
+| `⌘1` … `⌘9` | Go to a project, or hold `⌘` to choose |
 | `O`         | Open the request in Jaeger             |
 | `?`         | Show all shortcuts                     |
+
+In a browser, `⌘` with a number goes to another tab. There you press `S` and then
+the number.
 
 ### In a terminal or a script
 

@@ -8,8 +8,12 @@ use crate::tabs::{self, Tab};
 use crate::theme::*;
 use crate::{compare, copy, follow, pace, side, states, trace};
 
-/// In the order of the overview. No key goes with cmd, ctrl or alt: those belong to the browser and the system.
-const KEYS: [(&str, &[&str]); 22] = [
+/// What a key does, and the key.
+type Shortcut = (&'static str, &'static [&'static str]);
+
+/// In the order of the overview. No other key goes with ⌘, Ctrl or Alt than ⌘ and a number: those belong to the system,
+/// and in a browser that one does too.
+const KEYS: [Shortcut; 22] = [
     ("Findings", &["F"]),
     ("Trace", &["T"]),
     ("Compare", &["D"]),
@@ -33,11 +37,17 @@ const KEYS: [(&str, &[&str]); 22] = [
     ("Copy command to measure templates", &["M"]),
     ("These shortcuts", &["?"]),
 ];
+/// After `Switch project`: how to do that at once.
+const BY_NUMBER: Shortcut = ("Go to a project, or hold ⌘", &["⌘", "1–9"]);
+const BY_NUMBER_IN_BROWSER: Shortcut = ("Go to a project, in that list", &["1–9"]);
 
 impl State {
     /// Every key that no text field took.
     pub(crate) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
+        if mods.cmd && self.address.is_none() {
+            return self.key_with_command(event, tx);
+        }
         if mods.cmd || mods.ctrl || mods.alt {
             return false;
         }
@@ -263,7 +273,7 @@ pub(crate) fn overview(state: &State, layout: &Layout) -> Option<El> {
         return None;
     }
     let close = |state: &mut State, _: &mut Tx| state.overview = false;
-    let line = |(name, keys): &(&'static str, &[&'static str])| {
+    let line = |(name, keys): &Shortcut| {
         row()
             .h(29.0)
             .items_center()
@@ -273,8 +283,15 @@ pub(crate) fn overview(state: &State, layout: &Layout) -> Option<El> {
             .child(spacer())
             .children(keys.iter().map(|key| keycap(key)))
     };
-    let (left, right) = KEYS.split_at(KEYS.len() / 2);
-    let column = |keys: &[(&'static str, &[&'static str])]| col().grow(1.0).children(keys.iter().map(line));
+    let mut all = KEYS.to_vec();
+    let place = all
+        .iter()
+        .position(|(_, keys)| *keys == ["S"])
+        .map_or(0, |place| place + 1);
+    let by_number = state.address.as_ref().map_or(BY_NUMBER, |_| BY_NUMBER_IN_BROWSER);
+    all.insert(place, by_number);
+    let (left, right) = all.split_at(all.len().div_ceil(2));
+    let column = |keys: &[Shortcut]| col().grow(1.0).children(keys.iter().map(line));
     let head = row()
         .items_center()
         .mb(8.0)
