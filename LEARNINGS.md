@@ -185,7 +185,7 @@ Measured with a made-up queue run that grows to 650,001 spans in 30 s, a small p
 
 ## Two versions in turns (2026-12-30)
 
-From a session that measured one large Craft site for two days: its untraced times of some 90 comparisons, each A B B A, of
+From a session that measured one large Craft site for two days: its untraced times of some 70 comparisons, each A B B A, of
 9 to 28 pages.
 
 - **Loading one side after the other misleads.** The same code in two blocks of 5 loads, one right after the other, had no

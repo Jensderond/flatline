@@ -130,7 +130,7 @@ flatline capture my-site menu --before 'git switch main' --after 'git switch men
 ```
 
 - Ask first: the two commands switch the site between versions many times, and it ends on the version after. Commit your
-  work before. A change that isn't committed can be switched with a setting or `git stash`.
+  work before, or switch with a setting.
 - A run takes a minute or more: six rounds, in which each page is loaded 3 times for each version, after 3 loads to warm up.
 - The first lines say what is certain: fewer queries, and then whether all pages together are faster in every round. Report
   "no clear difference" as that, also when most rounds went the right way.
