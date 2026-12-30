@@ -15,6 +15,8 @@ use crate::{compare, lanes, names, part, trace};
 pub(crate) const AXIS: f32 = 24.0;
 const HEAD: f32 = 44.0;
 const LINE: f32 = 1.7;
+/// How many pieces of the line each strip of the area under it has.
+const STRIP: usize = 16;
 
 // ---------------------------------------------------------------- from starts to a line
 
@@ -150,13 +152,17 @@ impl Pen {
     }
 
     fn area(&mut self, points: &[[f32; 2]], stretch: Stretch, bottom: f32, ink: u32) {
-        let mut points = part_of(points, [stretch[0], stretch[1].min(self.until)]);
-        if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
-            && last[0] > first[0]
-        {
-            points.push([last[0], bottom]);
-            points.push([first[0], bottom]);
-            self.shape = std::mem::take(&mut self.shape).fill_crisp(points, color(ink));
+        let points = part_of(points, [stretch[0], stretch[1].min(self.until)]);
+        // Filling a shape takes the square of its number of points, so it is cut into upright strips. Each pixel belongs
+        // to one of them, by where its middle is, so the seams can't be seen.
+        for at in (0..points.len().saturating_sub(1)).step_by(STRIP) {
+            let mut strip = points[at..points.len().min(at + STRIP + 1)].to_vec();
+            let (first, last) = (strip[0], strip[strip.len() - 1]);
+            if last[0] > first[0] {
+                strip.push([last[0], bottom]);
+                strip.push([first[0], bottom]);
+                self.shape = std::mem::take(&mut self.shape).fill_crisp(strip, color(ink));
+            }
         }
     }
 
