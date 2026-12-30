@@ -91,7 +91,8 @@ pub(crate) fn times(model: &Model, statement: usize) -> usize {
     let busy: u64 = runs.iter().map(|(start, end)| end - start).sum();
     // Queries that overlap don't run one after another.
     let at_once = busy as f64 > (end - start).max(1) as f64 * 1.05;
-    if model.statements[statement].schema || at_once {
+    let statement = &model.statements[statement];
+    if statement.schema || statement.table_check || at_once {
         0
     } else {
         runs.len()

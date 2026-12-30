@@ -11,7 +11,7 @@ use flatline_core::{
 
 use super::{about, age, spread, times, write_queries};
 use crate::ask::{Loads, Pair};
-use crate::pages::{LeftOut, SetPair, name as page_name};
+use crate::pages::{LeftOut, SetPair, loads_left_out, name as page_name};
 
 /// At most this many rows of what is long; `--json` has all.
 const ROWS: usize = 12;
@@ -30,6 +30,16 @@ fn write_left_out(out: &mut String, left_out: &[LeftOut]) -> std::fmt::Result {
         writeln!(out, "  {}: {}", one.page(), one.why)?;
     }
     Ok(())
+}
+
+fn write_loads_left_out(out: &mut String, left_out: &[LeftOut]) -> std::fmt::Result {
+    if !left_out.is_empty() {
+        writeln!(out, "\nLoads left out")?;
+    }
+    for one in left_out.iter().take(ROWS) {
+        writeln!(out, "  {}: {}", one.page(), one.why)?;
+    }
+    write_more(out, left_out.len())
 }
 
 fn write_more(out: &mut String, all: usize) -> std::fmt::Result {
@@ -164,6 +174,7 @@ fn write_saved(out: &mut String, project: &str, name: &str, pages: &[Loads], lef
         )?;
     }
     write_left_out(out, left_out)?;
+    write_loads_left_out(out, &loads_left_out(pages))?;
     writeln!(
         out,
         "\nLoad the same pages again after the change, and then:\n  flatline compare {project} {name}"
@@ -242,10 +253,16 @@ fn all_pages(together: &AllPages) -> String {
             );
         }
     };
+    // Pages that take long can go the other way.
+    let same_way = together.change_ms * together.change > 0.0;
+    let ms = if same_way {
+        format!(" ({})", time(together.change_ms.abs()))
+    } else {
+        String::new()
+    };
     format!(
-        "{word} over all pages: in all {all} rounds, and by {:.1}% for the typical page ({}).",
-        change * 100.0,
-        time(together.change_ms.abs())
+        "{word} over all pages: in all {all} rounds, and by {:.1}% for the typical page{ms}.",
+        change * 100.0
     )
 }
 
@@ -384,7 +401,12 @@ fn write_comparison(out: &mut String, pair: &SetPair) -> std::fmt::Result {
 
     let figures = figures(pair);
     if !figures.is_empty() {
-        writeln!(out, "\nAll pages together, the load in the middle of each")?;
+        let which = if pair.pages.iter().all(|page| page.rounds().is_some()) {
+            "All pages together: the time of the quickest loads, and the rest of the load in the middle"
+        } else {
+            "All pages together, the load in the middle of each"
+        };
+        writeln!(out, "\n{which}")?;
     }
     for (name, unit, before, after) in &figures {
         let say = |value: &Option<f64>| match (value, unit) {
@@ -452,6 +474,8 @@ fn write_comparison(out: &mut String, pair: &SetPair) -> std::fmt::Result {
     write_more(out, changes.len())?;
     write_queries(out, &pair.queries())?;
     write_left_out(out, &pair.left_out)?;
+    let sides = pair.pages.iter().flat_map(|page| [&page.before, &page.after]);
+    write_loads_left_out(out, &loads_left_out(sides))?;
     writeln!(out, "\nAll about one page: the same command with --page <page>")
 }
 

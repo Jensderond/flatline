@@ -308,6 +308,9 @@ pub fn compare(pinned: &Analysis, current: &Analysis) -> Comparison {
 fn counts(before: &[Load], after: &[Load], was: &Load, now: &Load) -> Vec<CountChange> {
     // Questions about the structure of tables come and go with the caches.
     let own = |load: &Load| load.queries.saturating_sub(load.schema_queries);
+    // Before version 0.5.0, which didn't save when a load started, more kinds of queries counted as those questions.
+    let is_old = |loads: &[Load]| loads.iter().any(|load| load.started_at_ms.is_none());
+    let count_alike = is_old(before) == is_old(after);
     let as_much_dev = was.queries - own(was) == now.queries - own(now);
     type Read<'a> = &'a dyn Fn(&Load) -> Option<usize>;
     let figures: [(Counted, Read); 3] = [
@@ -315,7 +318,10 @@ fn counts(before: &[Load], after: &[Load], was: &Load, now: &Load) -> Vec<CountC
         (Counted::Templates, &|load| load.templates),
         (Counted::Files, &|load| load.files),
     ];
-    let changes = figures.into_iter().filter_map(|(what, read)| {
+    let figures = figures
+        .into_iter()
+        .filter(|(what, _)| count_alike || *what != Counted::Queries);
+    let changes = figures.filter_map(|(what, read)| {
         let range = |loads: &[Load]| -> Option<(usize, usize)> {
             let all: Vec<usize> = loads.iter().map(read).collect::<Option<_>>()?;
             Some((*all.iter().min()?, *all.iter().max()?))
@@ -720,6 +726,9 @@ impl Comparison {
                 counted(all, "round", "rounds"),
                 limits::ROUNDS
             ),
+            Verdict::NoDifference if rounds.agree() => {
+                "All rounds say the same, but the difference is under 1%: too little to speak of.".to_owned()
+            }
             Verdict::NoDifference => {
                 let faster = rounds.ratios.iter().filter(|ratio| **ratio < 1.0).count();
                 format!(
@@ -731,6 +740,13 @@ impl Comparison {
                 1_u64 << (all - 1).min(62)
             ),
         };
+        self.note
+            .push_str(" The time is of the quickest loads, and the other figures are of the load in the middle.");
+        if let Some(duration) = self.figures.iter_mut().find(|figure| figure.name == "Duration") {
+            duration.pinned = Some(was);
+            duration.current = Some(now);
+            duration.change = (was > 0.0).then(|| now / was - 1.0);
+        }
         self
     }
 }

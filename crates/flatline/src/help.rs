@@ -104,9 +104,10 @@ else the computer does then slows down both sides.
 
   flatline capture <project> <name> --before <command> --after <command> [page …]
 
-The commands switch the site to each version. A round is one turn of both: before after, after
-before, and so on. The site ends on the version after. The pages have to be of a site on this
-computer. Without pages it takes every page that Jaeger has.
+The commands switch the site to each version. They run in the folder of the project, wherever you
+are. A round is one turn of both: before after, after before, and so on. The site ends on the version
+after. The pages have to be of a site on this computer. Without pages it takes every page that Jaeger
+has.
 
   --urls pages.txt       a file with one page on each line
   --unchanged /contact   a page that the change doesn’t touch, to see whether it stays the same

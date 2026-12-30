@@ -74,9 +74,10 @@ impl Page {
     /// `None` for what can't be an address, such as a trace ID.
     pub fn read(text: &str) -> Option<Self> {
         let text = text.split('#').next().unwrap_or(text);
+        // An address can have another one after its `?`.
         let (text, is_whole) = match text.split_once("://") {
-            Some((_, rest)) => (rest, true),
-            None => (text, false),
+            Some((scheme, rest)) if !scheme.contains(['/', '?']) => (rest, true),
+            _ => (text, false),
         };
         let (address, query) = match text.split_once('?') {
             Some((address, query)) => (address, Some(query)),
@@ -430,6 +431,8 @@ pub struct Loads {
     pub newest_ms: u64,
     /// Those that say too little, and why.
     pub left_out: Vec<(String, &'static str)>,
+    /// The change doesn't touch this page.
+    pub unchanged: bool,
 }
 
 fn side(jaeger: &Jaeger, project: &Project, side: &Side) -> Result<Loads, String> {
@@ -512,6 +515,7 @@ pub fn gather(loads: Vec<Analysis>) -> Result<Loads, String> {
         newest_ms: loads.iter().map(|load| load.request.started_at_ms).max().unwrap_or(0),
         middle: loads.swap_remove((loads.len() - 1) / 2),
         left_out,
+        unchanged: false,
     })
 }
 
@@ -676,6 +680,11 @@ mod tests {
         };
         assert!(!Page::read("/yarn/red?page=3").unwrap().is(&plain));
         assert!(Page::read("/yarn/red?page=2").unwrap().is(&plain));
+        let back = Page::read("nl.lab.test/login?return=https://other.test/yarn").unwrap();
+        assert_eq!(
+            back.address("https://lab.test"),
+            "https://nl.lab.test/login?return=https://other.test/yarn"
+        );
         let secret = Request {
             query: Some("token=***&page=3".to_owned()),
             ..plain

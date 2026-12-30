@@ -1805,6 +1805,34 @@ fn asking_which_tables_exist_is_not_only_for_development() {
 }
 
 #[test]
+fn a_loop_of_table_checks_is_one_finding() {
+    let r = request(|r| {
+        for i in 0..12 {
+            r.query(
+                "select exists (select 1 from information_schema.tables where table_name = ?)",
+                1.0,
+            );
+            r.query(&format!("select * from `posts` where `id` = {i}"), 1.0);
+        }
+    });
+    let analysis = r.analyze_as(flatline_core::Framework::Laravel);
+    let mut found: Vec<(Kind, usize)> = analysis.findings.iter().map(|f| (f.kind, f.count)).collect();
+    found.sort_by_key(|(kind, _)| format!("{kind:?}"));
+    assert_eq!(found, [(Kind::NPlusOne, 12), (Kind::TableCheck, 12)]);
+}
+
+#[test]
+fn one_slow_lock_is_no_loop() {
+    let r = request(|r| _ = r.query("SELECT GET_LOCK('sync', 5)", 3000.0));
+    let analysis = r.analyze_as(flatline_core::Framework::Craft);
+    let finding = only(&analysis);
+    assert_eq!((finding.kind, finding.subject.as_str()), (Kind::SlowQuery, "locks"));
+    assert!(finding.why.contains("waits 3.00 s for it"), "{}", finding.why);
+    assert_eq!(finding.fixes.len(), 1);
+    assert!(finding.fixes[0].contains("what holds the lock"));
+}
+
+#[test]
 fn locks_have_their_name() {
     let play = |framework| {
         let r = request(|r| {

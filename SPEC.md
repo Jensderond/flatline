@@ -178,7 +178,8 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
   were saved. Which pages are faster or slower, the sums, each finding over all pages, and what was left out and why. It
   says how many pages differ by chance with 3 loads. `--page` shows one page in full.
 - `sets`: lists the saved sets, or removes one.
-- `capture`: loads pages with two versions of the code in turns, switched by two commands of the user, and compares them.
+- `capture`: loads pages with two versions of the code in turns, switched by two commands of the user that run in the
+  folder of the project, and compares them.
   A round has both versions, and starts with the one that the last round ended with. After each switch it waits 3 s and
   loads each page 3 times without a trace. It reads the traces after each 40 loads, because Jaeger keeps 100. Of each round the
   quickest load of each side counts: other work only ever adds time. Faster or slower takes at least 6 rounds that all

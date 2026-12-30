@@ -42,6 +42,12 @@ impl Rounds {
         })
     }
 
+    /// Whether all rounds went the same way, however little that was.
+    pub fn agree(&self) -> bool {
+        let all = |is: fn(&f64) -> bool| self.ratios.iter().all(is);
+        all(|ratio| *ratio < 1.0) || all(|ratio| *ratio > 1.0)
+    }
+
     pub fn verdict(&self) -> Verdict {
         verdict(&self.ratios)
     }

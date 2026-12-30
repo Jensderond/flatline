@@ -80,6 +80,8 @@ pub(crate) struct Statement<'a> {
     /// The text of the first run.
     pub text: &'a str,
     pub schema: bool,
+    /// Asks which tables there are. All of those are one finding, so no other has them.
+    pub table_check: bool,
     /// Indexes in `queries`.
     pub runs: Vec<usize>,
 }
@@ -272,7 +274,7 @@ impl<'a> Model<'a> {
     pub fn same_queries(&self, statement: usize) -> Vec<Vec<&Query<'a>>> {
         let statement = &self.statements[statement];
         let mut groups: Vec<Vec<&Query>> = Vec::new();
-        if statement.schema || sql::is_session(statement.text) {
+        if statement.schema || statement.table_check || sql::is_session(statement.text) {
             return groups;
         }
         let mut known: HashMap<(Option<usize>, &str), usize> = HashMap::new();
@@ -321,6 +323,7 @@ impl<'a> Model<'a> {
                 let statement = *statements.entry(normalized.clone()).or_insert_with(|| {
                     self.statements.push(Statement {
                         schema: sql::is_schema(&normalized),
+                        table_check: sql::is_table_check(&normalized),
                         normalized,
                         text,
                         runs: Vec::new(),

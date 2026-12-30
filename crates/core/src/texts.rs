@@ -450,16 +450,17 @@ fn why_queries(finding: &Finding, queries: &Queries, context: &Context) -> Strin
         };
     }
     if is_about_locks(queries) {
-        let locks = queries
-            .statements
-            .iter()
-            .map(|row| row.count)
-            .max()
-            .unwrap_or(finding.count);
-        return format!(
-            "{page} takes or releases a lock in the database {often}, in {} for one kind of query. A few around a save or a job are normal, so many point at one for each item of a list.",
-            times(locks)
-        );
+        let is_loop = matches!(finding.kind, Kind::NPlusOne | Kind::RepeatedQuery);
+        return if is_loop {
+            format!(
+                "{page} takes and releases locks in the database: {} queries for that. A few around a save or a job are normal. This many point at one for each item of a list.",
+                count(finding.count)
+            )
+        } else {
+            format!(
+                "{page} asks for a lock in the database {often}, and waits {cost} for it. Something else has the lock for that long, such as another request or a job."
+            )
+        };
     }
     match finding.kind {
         Kind::TableCheck => format!(
@@ -753,6 +754,9 @@ fn error_fix(error: &ErrorEvidence) -> &'static str {
 fn query_fixes(kind: Kind, queries: &Queries, in_template: bool, framework: &Framework, names: &Names) -> Vec<String> {
     if !queries.statements.iter().any(StatementRuns::is_recorded) {
         return vec!["Find out first which SQL this is: look in the trace at what runs just before it.".to_owned()];
+    }
+    if is_about_locks(queries) && !matches!(kind, Kind::NPlusOne | Kind::RepeatedQuery) {
+        return vec!["Find out what holds the lock, and let it do less while it has it. The name of the lock is in the query, unless that shows a ?.".to_owned()];
     }
     if is_about_locks(queries) {
         let mut steps = vec![

@@ -319,9 +319,18 @@ fn write_report(out: &mut String, project: &Project, analysis: &Analysis, trace:
                 }
             }
         }
+        let whole = analysis
+            .findings
+            .iter()
+            .any(|finding| finding.kind == Kind::MissingFilePage);
         writeln!(
             out,
-            "\nCosts don’t overlap: a template’s time leaves out its queries, calls and file lookups. What fixes save at most can."
+            "\nCosts don’t overlap: a template’s time leaves out its queries, calls and file lookups. What fixes save at most can.{}",
+            if whole {
+                " Only a full page for a missing file is the whole request, with the others in it."
+            } else {
+                ""
+            }
         )?;
         writeln!(out, "Prompt for a finding: add --prompt and its number.")?;
     }

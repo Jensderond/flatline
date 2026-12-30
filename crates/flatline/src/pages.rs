@@ -356,6 +356,7 @@ impl SetPair {
     /// How all pages did together, when they were loaded in turns.
     pub fn all_pages(&self) -> Option<AllPages> {
         let pages = self.pages.iter().filter(|page| !page.result.other_outcome);
+        let pages = pages.filter(|page| !(page.before.unchanged || page.after.unchanged));
         let rounds: Vec<Rounds> = pages.map(Pair::rounds).collect::<Option<_>>()?;
         AllPages::of(&rounds.iter().collect::<Vec<_>>())
     }
@@ -416,6 +417,7 @@ impl Sides<'_> {
                         loads: page.loads.clone(),
                         newest_ms: page.newest_ms,
                         left_out: Vec::new(),
+                        unchanged: page.unchanged,
                     })
                 });
                 read.into_iter().collect()
@@ -519,20 +521,32 @@ fn usable(load: Analysis) -> Result<Analysis, String> {
     }
 }
 
+/// Of pages that are used: the loads that aren't.
+pub fn loads_left_out<'a>(pages: impl IntoIterator<Item = &'a Loads>) -> Vec<LeftOut> {
+    let of_page = |page: &Loads| -> Vec<LeftOut> {
+        let loads = page.left_out.iter().map(|(id, why)| LeftOut {
+            request: page.middle.request.clone(),
+            why: format!("load {id}, because {why}."),
+        });
+        loads.collect()
+    };
+    pages.into_iter().flat_map(of_page).collect()
+}
+
 /// Reads the loads of each page. A load that can't be used is left out while there are others.
 fn read_pages(jaeger: &Jaeger, site: &Site, pages: &[Vec<Finished>]) -> (Vec<Loads>, Vec<LeftOut>) {
     let read = in_parallel(pages, |loads| {
-        let mut usable_loads = Vec::new();
+        let mut read = Vec::new();
         let mut problem = None;
         for one in loads {
-            match ask::analyse_known(jaeger, site, &one.request).and_then(usable) {
-                Ok(load) => usable_loads.push(load),
+            match ask::analyse_known(jaeger, site, &one.request) {
+                Ok(load) => read.push(load),
                 Err(why) => problem = Some(why),
             }
         }
         match problem {
-            Some(why) if usable_loads.is_empty() => Err(why),
-            _ => ask::gather(usable_loads),
+            Some(why) if read.is_empty() => Err(why),
+            _ => ask::gather(read),
         }
     });
     let mut left_out = Vec::new();
@@ -769,6 +783,57 @@ mod tests {
         assert!(print::comparison(&pair).starts_with("GET lab.test/a\n"));
         let why = one(Vec::new()).err().unwrap();
         assert!(why.contains("no page of the set before was loaded again"), "{why}");
+    }
+
+    #[test]
+    fn a_page_that_should_not_change_does_not_hide_the_others() {
+        // Six rounds of a page: `ms` in each, and loads that start one after the other.
+        let turns = |path: &str, name: &str, ms: u64, offset: u64| {
+            let mut side = loads(path, name, 3, [ms, ms, ms]);
+            let first = side.loads[0].clone();
+            side.loads = (0..6)
+                .map(|round| flatline_core::Load {
+                    round: Some(round),
+                    started_at_ms: Some(1000 * (round as u64 + 1) + offset),
+                    trace_id: format!("{name}{round}"),
+                    ..first.clone()
+                })
+                .collect();
+            side
+        };
+        let pair = |unchanged: bool| {
+            let before = vec![
+                turns("/a", "a", 1000, 0),
+                Loads {
+                    unchanged,
+                    ..turns("/same", "a", 1000, 0)
+                },
+            ];
+            let after = vec![turns("/a", "b", 983, 500), turns("/same", "b", 1000, 500)];
+            pair_up(&asked(Some("after")), before, after, Vec::new()).unwrap_or_else(|why| panic!("{why}"))
+        };
+        let first = |pair: &SetPair| print::verdict(pair).lines().next().unwrap().to_owned();
+        assert!(first(&pair(false)).starts_with("No clear difference over all pages"));
+        assert_eq!(
+            first(&pair(true)),
+            "Faster over all pages: in all 6 rounds, and by 1.7% for the typical page (17 ms)."
+        );
+
+        // The typical page is a bit faster, but a slow one takes more than that away.
+        let before = vec![turns("/a", "a", 100, 0), turns("/bb", "a", 1000, 0)];
+        let after = vec![turns("/a", "b", 90, 500), turns("/bb", "b", 1050, 500)];
+        let pair = pair_up(&asked(Some("after")), before, after, Vec::new()).unwrap_or_else(|why| panic!("{why}"));
+        assert!(first(&pair).ends_with("2.5% for the typical page."), "{}", first(&pair));
+    }
+
+    #[test]
+    fn names_the_loads_that_were_left_out() {
+        let mut before = loads("/a", "a", 3, [100, 101, 102]);
+        before.left_out = vec![("a9".to_owned(), "its trace is incomplete")];
+        let left_out = loads_left_out([&before]);
+        assert_eq!(left_out[0].page(), "lab.test/a");
+        assert_eq!(left_out[0].why, "load a9, because its trace is incomplete.");
+        assert!(print::saved("lab", "before", &[before], &[]).contains("Loads left out\n  lab.test/a: load a9"));
     }
 
     #[test]

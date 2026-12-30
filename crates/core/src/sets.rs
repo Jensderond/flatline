@@ -30,6 +30,9 @@ pub struct SavedPage {
     pub loads: Vec<Load>,
     /// When the last of them started, in milliseconds since 1970.
     pub newest_ms: u64,
+    /// The change doesn't touch this page.
+    #[serde(default)]
+    pub unchanged: bool,
     trace: Box<RawValue>,
 }
 
@@ -66,6 +69,7 @@ impl SavedPage {
         Ok(Self {
             loads,
             newest_ms,
+            unchanged: false,
             trace: RawValue::from_string(String::from_utf8_lossy(json).into_owned())?,
         })
     }

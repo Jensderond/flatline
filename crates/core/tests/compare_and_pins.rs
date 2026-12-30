@@ -5,8 +5,8 @@ mod common;
 
 use common::{close, request, site};
 use flatline_core::{
-    Analysis, Comparison, Evidence, Framework, Load, Pin, PinError, Pins, Unit, What, changed_queries, compare,
-    same_page,
+    Analysis, Comparison, Evidence, Framework, Load, Pin, PinError, Pins, Unit, Verdict, What, changed_queries,
+    compare, same_page,
 };
 
 const IMAGE: &str = "select * from `images` where `id` = ?";
@@ -525,4 +525,63 @@ fn an_address_shows_its_query_but_no_secrets() {
         ("/blog", Some("page=2&token=***"))
     );
     assert_eq!(request.address(), "/blog?page=2&token=***");
+}
+
+/// Two sides in turns, six rounds of three loads. The first load of each round has bad luck.
+fn in_turns(ms: f64, offset: u64) -> Vec<Load> {
+    let mut all = Vec::new();
+    for round in 0..6 {
+        for (at, more) in [60.0, 0.0, 30.0].into_iter().enumerate() {
+            let load = loads(&[ms + more + round as f64]).remove(0);
+            let started_at_ms = Some(1000 * (round as u64 + 1) + offset + at as u64);
+            all.push(Load {
+                started_at_ms,
+                round: Some(round),
+                ..load
+            });
+        }
+    }
+    all.sort_by(|a, b| a.duration_ms.total_cmp(&b.duration_ms));
+    all
+}
+
+#[test]
+fn loads_in_turns_are_judged_by_their_rounds() {
+    let (before, after) = (page(None, 100.0), page(None, 100.0));
+    let said = |was: f64, now: f64| compare(&before, &after).of_sets(&in_turns(was, 0), &in_turns(now, 500));
+    // The times of all loads overlap, and the figures don't contradict the headline.
+    let result = said(100.0, 96.0);
+    assert_eq!(
+        (result.verdict, result.headline.as_str()),
+        (Verdict::Faster, "4.0 ms faster")
+    );
+    assert!(
+        result.note.contains("in all 6 rounds") && result.note.contains("once in 32"),
+        "{}",
+        result.note
+    );
+    let duration = result.figures.iter().find(|figure| figure.name == "Duration").unwrap();
+    assert_eq!((duration.pinned, duration.current), (Some(102.5), Some(98.5)));
+    let result = said(100.0, 99.5);
+    assert_eq!(result.verdict, Verdict::NoDifference);
+    assert!(result.note.contains("under 1%"), "{}", result.note);
+}
+
+#[test]
+fn a_set_from_before_counts_other_queries_so_those_are_not_compared() {
+    let (before, after) = (page(None, 100.0), page(None, 100.0));
+    let set = |queries: usize, schema_queries: usize, started_at_ms: Option<u64>| -> Vec<Load> {
+        let all = loads(&[100.0, 101.0, 102.0]).into_iter();
+        all.map(|load| Load {
+            queries,
+            schema_queries,
+            started_at_ms,
+            ..load
+        })
+        .collect()
+    };
+    let old = set(23, 3, None);
+    let counts = |other: &[Load]| compare(&before, &after).of_sets(&old, other).counts;
+    assert_eq!(counts(&set(23, 0, Some(5))), []);
+    assert_eq!(counts(&set(12, 3, None)).len(), 1);
 }

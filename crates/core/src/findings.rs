@@ -11,7 +11,7 @@ use crate::finding::{
 use crate::intervals::{Interval, burst_intervals, clip, covered, gaps, merge, ms};
 use crate::limits;
 use crate::loops;
-use crate::model::{Call, Model, NOT_RECORDED, Query, Role, Template, are_identical, calls_of};
+use crate::model::{Call, Model, NOT_RECORDED, Query, Role, Statement, Template, are_identical, calls_of};
 use crate::samples::is_sample;
 use crate::sql;
 use crate::texts;
@@ -334,17 +334,13 @@ impl Finder<'_> {
         if !schema.is_empty() {
             self.query_finding(Kind::SchemaLookups, &schema, None);
         }
-        let is_check = |s: &usize| sql::is_table_check(&model.statements[*s].normalized);
-        let checks: Vec<(usize, Vec<&Query>)> = (0..model.statements.len())
-            .filter(is_check)
-            .map(|s| (s, runs(s)))
-            .collect();
+        let checks = (0..model.statements.len()).filter(|s| model.statements[*s].table_check);
+        let checks: Vec<(usize, Vec<&Query>)> = checks.map(|s| (s, runs(s))).collect();
         if !checks.is_empty() {
             self.query_finding(Kind::TableCheck, &checks, None);
         }
-        let mut done: Vec<bool> = (0..model.statements.len())
-            .map(|s| model.statements[s].schema || is_check(&s))
-            .collect();
+        let known = |statement: &Statement| statement.schema || statement.table_check;
+        let mut done: Vec<bool> = model.statements.iter().map(known).collect();
         for found in loops::find(model) {
             for statement in &found.statements {
                 done[*statement] = true;
@@ -396,7 +392,12 @@ impl Finder<'_> {
                 seen.extend(rows.map(|row| (row.normalized.as_str(), queries.in_called_site)));
             }
         }
-        for (i, statement) in model.statements.iter().enumerate().filter(|(_, s)| !s.schema) {
+        for (i, statement) in model
+            .statements
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.schema && !s.table_check)
+        {
             for in_called_site in [false, true] {
                 if seen.contains(&(statement.normalized.as_str(), in_called_site)) || sql::is_session(statement.text) {
                     continue;

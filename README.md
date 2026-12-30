@@ -269,7 +269,8 @@ switch your site to each version:
 flatline capture my-site menu --before 'git switch main' --after 'git switch menu' / /news /contact
 ```
 
-It switches, warms up, loads and compares, six rounds long. A page counts as
+The commands run in the folder of your site. Flatline switches, warms up, loads
+and compares, six rounds long. A page counts as
 faster only when it was faster in every round, and the first line says how all
 pages did together. That way it can find a gain of a few percent.
 `flatline capture --help` has the rest, such as pages behind a login and a page

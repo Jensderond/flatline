@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::net::ToSocketAddrs as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -96,12 +96,27 @@ pub fn run(asked: &Asked) -> Result<String, String> {
         is_on_this_computer(address)?;
     }
 
+    if !project.root.is_dir() {
+        return Err(format!(
+            "the folder of {} can’t be found, and the commands have to run there.",
+            project.name
+        ));
+    }
+
+    let unchanged = asked.unchanged.as_ref().map(|page| page.address(site));
     stop_on_interrupt();
     let mut work = Work {
         asked,
         jaeger: &jaeger,
         site: project.site(),
-        pages: addresses.iter().map(|address| Measured::new(address)).collect(),
+        root: &project.root,
+        pages: addresses
+            .iter()
+            .map(|address| Measured {
+                unchanged: Some(address) == unchanged.as_ref(),
+                ..Measured::new(address)
+            })
+            .collect(),
         // Without a name on the disk, so that nothing is left of it, however this ends.
         traces: tempfile::tempfile().map_err(|error| format!("no temporary file can be made: {error}"))?,
         said: [Vec::new(), Vec::new()],
@@ -114,7 +129,7 @@ pub fn run(asked: &Asked) -> Result<String, String> {
     };
 
     // The site may be on either version now, or halfway.
-    let ends = match shell(&asked.after, None) {
+    let ends = match shell(&asked.after, &project.root, None) {
         Ok(_) => "The site is on the version after the change.".to_owned(),
         Err(problem) if why.contains(&problem) => "Look which version your site is on now.".to_owned(),
         Err(problem) => format!("Look which version your site is on now. {problem}"),
@@ -122,7 +137,7 @@ pub fn run(asked: &Asked) -> Result<String, String> {
     if work.rounds == 0 {
         return Err(format!("{why}\nNothing is saved. {ends}"));
     }
-    let names = [Side::Before, Side::After].map(|side| format!("{}-partial-{}", asked.name, side.name()));
+    let names = partial_names(&asked.name, |name| sets.exists(&project.name, name));
     let kept = match work.save(&sets, &project.name, &names) {
         Ok(_) => format!(
             "The first {} saved: flatline compare {} {} {}",
@@ -138,6 +153,22 @@ pub fn run(asked: &Asked) -> Result<String, String> {
         Err(problem) => format!("Nothing could be saved: {problem}"),
     };
     Err(format!("{why}\n{kept}\n{ends}"))
+}
+
+/// Names that are still free, so that earlier work stays.
+fn partial_names(name: &str, exists: impl Fn(&str) -> bool) -> [String; 2] {
+    let names = |number: usize| {
+        let number = if number == 1 {
+            String::new()
+        } else {
+            format!("-{number}")
+        };
+        [Side::Before, Side::After].map(|side| format!("{name}-partial{number}-{}", side.name()))
+    };
+    let free = (1..1000)
+        .map(names)
+        .find(|names| !names.iter().any(|name| exists(name)));
+    free.unwrap_or_else(|| names(1))
 }
 
 fn answer(asked: &Asked, names: &[String; 2], work: &Work, left_out: Vec<LeftOut>) -> Result<String, String> {
@@ -260,6 +291,8 @@ struct Work<'a> {
     asked: &'a Asked,
     jaeger: &'a Jaeger,
     site: Site,
+    /// The folder of the project.
+    root: &'a Path,
     pages: Vec<Measured>,
     /// What Jaeger sent for each load. Of each page and side only one is kept, and which is only clear at the end.
     traces: File,
@@ -274,6 +307,8 @@ struct Measured {
     address: String,
     loads: [Vec<One>; 2],
     problem: Option<String>,
+    /// The change doesn't touch it, so it doesn't count in what is said about all pages.
+    unchanged: bool,
 }
 
 struct One {
@@ -290,6 +325,7 @@ impl Measured {
             address: address.to_owned(),
             loads: [Vec::new(), Vec::new()],
             problem: None,
+            unchanged: false,
         }
     }
 }
@@ -331,12 +367,12 @@ impl Work<'_> {
             Side::Before => &self.asked.before,
             Side::After => &self.asked.after,
         };
-        let switched = shell(command, None);
+        let switched = shell(command, self.root, None);
         is_stopped()?;
         switched?;
         wait(Duration::from_secs(self.asked.wait as u64))?;
         if let Some(check) = &self.asked.check {
-            let said = shell(check, None);
+            let said = shell(check, self.root, None);
             is_stopped()?;
             let said = said?;
             let known = &mut self.said[side as usize];
@@ -347,7 +383,7 @@ impl Work<'_> {
                 .checked()
                 .filter(|_| self.rounds == 0 && !self.said.iter().any(Vec::is_empty))
             {
-                eprintln!("{problem}");
+                say(&problem);
             }
         }
         Ok(())
@@ -401,7 +437,7 @@ impl Work<'_> {
         let typical = times
             .get(times.len() / 2)
             .map(|ms| format!("the typical page {}", time(*ms)));
-        eprintln!(
+        say(&format!(
             "Round {} of {}, {}: {}{}",
             round + 1,
             self.asked.rounds,
@@ -410,7 +446,7 @@ impl Work<'_> {
             busy()
                 .map(|load| format!(", load of the computer {load}"))
                 .unwrap_or_default()
-        );
+        ));
         if times.is_empty() {
             return Err(
                 "none of these loads is in Jaeger. Are these pages of this project, and does the add-on record them?"
@@ -424,7 +460,7 @@ impl Work<'_> {
     fn load(&self, page: usize, id: Option<&str>) -> Result<(), String> {
         let address = &self.pages[page].address;
         if let Some(command) = &self.asked.before_each {
-            let result = shell(command, Some(address));
+            let result = shell(command, self.root, Some(address));
             is_stopped()?;
             result?;
         }
@@ -490,14 +526,11 @@ impl Work<'_> {
                 loads.retain(|one| one.load.round.is_some_and(|round| round < rounds));
             }
             if let Some(why) = page.lacks(rounds) {
-                // Without any load there is no request to name it by.
-                match page.loads.iter().flatten().next() {
-                    Some(one) => left_out.push(LeftOut {
-                        request: one.request.clone(),
-                        why,
-                    }),
-                    None => eprintln!("{} is left out: {why}", page.address),
-                }
+                let known = page.loads.iter().flatten().next();
+                left_out.push(LeftOut {
+                    request: known.map_or_else(|| request_for(&page.address), |one| one.request.clone()),
+                    why,
+                });
                 continue;
             }
             for (loads, saved) in page.loads.iter_mut().zip(&mut saved) {
@@ -509,7 +542,9 @@ impl Work<'_> {
                     .map_err(|error| error.to_string())?;
                 let newest = loads.iter().map(|one| one.request.started_at_ms).max().unwrap_or(0);
                 let figures = loads.iter().map(|one| one.load.clone()).collect();
-                saved.push(SavedPage::new(figures, newest, &json).map_err(|error| error.to_string())?);
+                let mut one = SavedPage::new(figures, newest, &json).map_err(|error| error.to_string())?;
+                one.unchanged = page.unchanged;
+                saved.push(one);
             }
         }
         if saved[0].is_empty() {
@@ -533,6 +568,26 @@ impl Work<'_> {
             sets.save(project, &set).map_err(|error| error.to_string())?;
         }
         Ok(left_out)
+    }
+}
+
+/// To name a page of which no trace was read.
+fn request_for(address: &str) -> Request {
+    let address = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let (place, query) = address
+        .split_once('?')
+        .map_or((address, None), |(place, query)| (place, Some(query)));
+    let (host, path) = place.split_once('/').unwrap_or((place, ""));
+    Request {
+        trace_id: String::new(),
+        method: "GET".to_owned(),
+        host: host.split(':').next().map(str::to_owned),
+        path: format!("/{path}"),
+        query: query.map(str::to_owned),
+        status: None,
+        started_at_ms: 0,
+        page_load: true,
+        partial: true,
     }
 }
 
@@ -566,10 +621,11 @@ impl Measured {
 
 // ---------------------------------------------------------------- programs
 
-/// Runs what the user typed, and returns what it printed.
-fn shell(command: &str, address: Option<&str>) -> Result<String, String> {
+/// Runs what the user typed in the folder of the project, and returns what it printed. Flatline itself can be started from
+/// anywhere, and `git switch` must never reach another repository.
+fn shell(command: &str, folder: &Path, address: Option<&str>) -> Result<String, String> {
     let mut shell = Command::new("/bin/sh");
-    shell.arg("-c").arg(command).stdin(Stdio::null());
+    shell.arg("-c").arg(command).current_dir(folder).stdin(Stdio::null());
     if let Some(address) = address {
         shell.env("FLATLINE_URL", address);
     }
@@ -613,9 +669,9 @@ fn fetch(address: &str, traceparent: &str, headers: &[String]) -> Result<u16, St
 }
 
 fn settings(address: &str, traceparent: &str, headers: &[String]) -> String {
-    // The certificate of DDEV isn't always known, and this is a site on this computer.
+    // The certificate of DDEV isn't always known. This is a site on this computer, so no proxy may see it either.
     let mut text =
-        "silent\nshow-error\ninsecure\ngloboff\noutput = \"/dev/null\"\nwrite-out = \"%{http_code}\"\nmax-time = 120\n"
+        "silent\nshow-error\ninsecure\nnoproxy = \"*\"\ngloboff\noutput = \"/dev/null\"\nwrite-out = \"%{http_code}\"\nmax-time = 120\n"
             .to_owned();
     let mut add = |name: &str, value: &str| {
         let value = value
@@ -654,20 +710,36 @@ fn busy() -> Option<String> {
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
-/// The site has to end on the version after the change, and complete rounds are worth keeping. A second Ctrl-C ends at once.
+/// The site has to end on the version after the change, and complete rounds are worth keeping: also when the terminal is
+/// closed, or a script has waited long enough. A second signal ends at once.
 fn stop_on_interrupt() {
-    std::thread::spawn(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-        let Ok(runtime) = runtime else { return };
+    use tokio::signal::unix::{SignalKind, signal};
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    let Ok(runtime) = runtime else { return };
+    std::thread::spawn(move || {
         runtime.block_on(async {
-            while tokio::signal::ctrl_c().await.is_ok() {
+            let kinds = [SignalKind::interrupt(), SignalKind::terminate(), SignalKind::hangup()];
+            let [Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)] = kinds.map(signal) else {
+                return;
+            };
+            loop {
+                tokio::select! {
+                    _ = interrupt.recv() => {}
+                    _ = terminate.recv() => {}
+                    _ = hangup.recv() => {}
+                }
                 if STOPPED.swap(true, Ordering::Relaxed) {
                     std::process::exit(130);
                 }
-                eprintln!("\nStopping. Ctrl-C again ends at once, and leaves the site as it is.");
+                say("\nStopping. Ctrl-C again ends at once, and leaves the site as it is.");
             }
         });
     });
+}
+
+/// While it works. That nobody reads it any more, as with `| head`, is no reason to leave the site halfway.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 fn is_stopped() -> Result<(), String> {
@@ -766,14 +838,79 @@ mod tests {
 
     #[test]
     fn tells_why_a_command_failed() {
+        let here = Path::new("/");
         assert_eq!(
-            shell("echo $FLATLINE_URL", Some("https://a.test/")).as_deref(),
+            shell("echo $FLATLINE_URL", here, Some("https://a.test/")).as_deref(),
             Ok("https://a.test/")
         );
-        let why = shell("echo out; echo wrong >&2; exit 3", None).unwrap_err();
+        let why = shell("echo out; echo wrong >&2; exit 3", here, None).unwrap_err();
         assert!(
             why.contains("exit 3") && why.contains("wrong") && why.contains("status: 3"),
             "{why}"
+        );
+    }
+
+    #[test]
+    fn commands_run_in_the_folder_of_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        assert_eq!(shell("pwd -P", &folder, None).as_deref(), Ok(folder.to_str().unwrap()));
+    }
+
+    #[test]
+    fn earlier_partial_work_stays() {
+        assert_eq!(
+            partial_names("fix", |_| false),
+            ["fix-partial-before", "fix-partial-after"]
+        );
+        let there = |name: &str| ["fix-partial-after", "fix-partial-2-before"].contains(&name);
+        assert_eq!(
+            partial_names("fix", there),
+            ["fix-partial-3-before", "fix-partial-3-after"]
+        );
+        assert!(Sets::is_name(&partial_names(&"a".repeat(40), |_| false)[0]));
+    }
+
+    #[test]
+    fn a_page_needs_loads_of_both_sides_in_every_round() {
+        let one = |round: usize, status: u16| One {
+            load: Load {
+                trace_id: "a1".to_owned(),
+                duration_ms: 10.0,
+                queries: 0,
+                schema_queries: 0,
+                templates: None,
+                files: None,
+                started_at_ms: Some(1),
+                round: Some(round),
+            },
+            request: Request {
+                status: Some(status),
+                ..request_for("https://shop.ddev.site:8443/news?page=2")
+            },
+            start: 0,
+            length: 0,
+        };
+        let page = |before: Vec<One>, after: Vec<One>| Measured {
+            loads: [before, after],
+            ..Measured::new("https://shop.ddev.site/news")
+        };
+        assert_eq!(
+            page(vec![one(0, 200), one(1, 200)], vec![one(0, 500), one(1, 500)]).lacks(2),
+            None
+        );
+        let why = page(vec![one(0, 200), one(1, 200)], vec![one(0, 200)])
+            .lacks(2)
+            .unwrap();
+        assert!(why.starts_with("round 2 has no load of it after the change"), "{why}");
+        let why = page(vec![one(0, 200), one(1, 500)], vec![one(0, 200), one(1, 200)])
+            .lacks(2)
+            .unwrap();
+        assert!(why.contains("200, and also with 500"), "{why}");
+        assert!(page(Vec::new(), Vec::new()).lacks(1).is_some());
+        assert_eq!(
+            pages::name(&request_for("https://shop.ddev.site:8443/news?page=2")),
+            "shop.ddev.site/news?page=2"
         );
     }
 }

@@ -129,7 +129,7 @@ flatline compare my-site before --page /news                        # one page i
 flatline capture my-site menu --before 'git switch main' --after 'git switch menu' --check 'git branch --show-current' / /news
 ```
 
-- Ask first: the two commands switch the site between versions many times, and it ends on the version after. Commit your
+- Ask first: the two commands run in the folder of the project and switch the site between versions many times, and it ends on the version after. Commit your
   work before, or switch with a setting.
 - A run takes a minute or more: six rounds, in which each page is loaded 3 times for each version, after 3 loads to warm up.
 - The first lines say what is certain: fewer queries, and then whether all pages together are faster in every round. Report
