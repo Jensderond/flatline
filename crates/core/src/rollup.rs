@@ -87,7 +87,7 @@ fn key(finding: &Finding) -> String {
             };
             match &finding.place {
                 Place::Template { name, .. } => vec![kind, &finding.subject, name],
-                _ if finding.kind == Kind::SchemaLookups => vec![kind],
+                _ if matches!(finding.kind, Kind::SchemaLookups | Kind::TableCheck) => vec![kind],
                 _ => {
                     let sql = queries.statements.iter().map(|row| row.normalized.as_str()).min();
                     vec![kind, sql.unwrap_or_default()]
@@ -106,7 +106,9 @@ fn key(finding: &Finding) -> String {
             let origin = error.origin.as_deref().unwrap_or_default();
             return ["error", &error.exception, &without_numbers(&error.message), origin].join("\n");
         }
-        Evidence::Files(_) | Evidence::Gap { .. } | Evidence::Page { .. } => vec![finding.kind.label()],
+        Evidence::Files(_) | Evidence::Gap { .. } | Evidence::Page { .. } | Evidence::MissingFile { .. } => {
+            vec![finding.kind.label()]
+        }
     };
     words.join("\n")
 }

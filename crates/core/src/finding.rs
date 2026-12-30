@@ -39,6 +39,10 @@ pub enum Kind {
     UnexplainedPhpTime,
     /// All questions about the structure of tables together. Only in development.
     SchemaLookups,
+    /// Asks which tables there are. Not only in development.
+    TableCheck,
+    /// All templates of a page, for a file that isn't there.
+    MissingFilePage,
     /// Much HTML. It has a size instead of a cost: how long the browser needs for it isn't in the trace.
     LargePage,
 }
@@ -127,6 +131,10 @@ pub enum Evidence {
     },
     Page {
         bytes: u64,
+    },
+    MissingFile {
+        path: String,
+        renders: usize,
     },
 }
 

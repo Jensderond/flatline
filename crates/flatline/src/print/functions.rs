@@ -20,8 +20,13 @@ pub fn text(page: &str, found: &Functions) -> String {
 fn write_text(out: &mut String, page: &str, found: &Functions) -> std::fmt::Result {
     writeln!(
         out,
-        "{page}\n{}, {} each on average. {}, one about every {:.0} ms.",
+        "{page}\n{}{}, {} each on average. {}, one about every {:.0} ms.",
         counted(found.loads, "load", "loads"),
+        if found.pages > 1 {
+            format!(" of {} pages", count(found.pages))
+        } else {
+            String::new()
+        },
         time(found.duration_ms),
         counted(found.samples, "sample", "samples"),
         found.interval_ms
@@ -34,7 +39,12 @@ fn write_text(out: &mut String, page: &str, found: &Functions) -> std::fmt::Resu
     } else {
         writeln!(
             out,
-            "\nPHP functions with all that they call, in one load. An estimate: ± is how far off it easily is"
+            "\nPHP functions with all that they call, in one load{}. An estimate: ± is how far off it easily is",
+            if found.pages > 1 {
+                ", and on how many pages they were seen"
+            } else {
+                ""
+            }
         )?;
     }
     let near = found
@@ -43,7 +53,7 @@ fn write_text(out: &mut String, page: &str, found: &Functions) -> std::fmt::Resu
         .filter(|one| one.depth <= limits::FUNCTION_LEVELS);
     let shown: Vec<&Function> = near.take(ROWS).collect();
     for function in &shown {
-        write_function(out, function)?;
+        write_function(out, function, found.pages)?;
     }
     if found.functions.len() > shown.len() {
         writeln!(
@@ -71,14 +81,18 @@ fn write_text(out: &mut String, page: &str, found: &Functions) -> std::fmt::Resu
     )
 }
 
-fn write_function(out: &mut String, function: &Function) -> std::fmt::Result {
+fn write_function(out: &mut String, function: &Function, pages: usize) -> std::fmt::Result {
     let through = function.through.as_ref().map(|name| format!(" → {name}"));
     // The one above it says it already.
     let template = function.template.as_ref().filter(|_| function.depth == 0);
     let template = template.map(|name| format!("  (mostly in {name})"));
+    let seen_on = match pages {
+        0 | 1 => String::new(),
+        _ => format!("{:>9}  ", format!("{} of {pages}", function.pages)),
+    };
     writeln!(
         out,
-        "  {:>7} {:<5} {:>4}  {}{}{}{}",
+        "  {:>7} {:<5} {:>4}  {seen_on}{}{}{}{}",
         time(function.ms),
         format!("±{:.0}", function.margin_ms.max(1.0)),
         percent(function.share),
@@ -104,6 +118,7 @@ mod tests {
             margin_ms: 6.8,
             share: ms / 210.0,
             samples: 130,
+            pages: 1,
             template: Some("_parts/form".to_owned()),
         }
     }
@@ -116,6 +131,7 @@ mod tests {
         };
         let mut found = Functions {
             loads: 20,
+            pages: 1,
             lost: 0,
             duration_ms: 210.0,
             samples: 328,
@@ -140,6 +156,17 @@ mod tests {
             assert!(said.contains(part), "{part:?} isn’t in\n{said}");
         }
         assert_eq!(notes(&found), [""; 0]);
+
+        (found.pages, found.functions[1].pages) = (14, 12);
+        let said = text("All pages", &found);
+        for part in [
+            "All pages\n20 loads of 14 pages, 210 ms each",
+            "9%   12 of 14      a\\Html::merge\n",
+            "about as often",
+        ] {
+            assert!(said.contains(part), "{part:?} isn’t in\n{said}");
+        }
+        found.pages = 1;
 
         (found.loads, found.lost, found.interval_ms) = (5, 3, 5.0);
         let notes = notes(&found).join("\n");

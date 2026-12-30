@@ -327,6 +327,14 @@ fn evidence(state: &State, finding: &Finding) -> El {
                 code_box(&format!("{before}\n{after}")),
             ]
         }
+        Evidence::MissingFile { path, renders } => {
+            let words = Words::default().strong(path);
+            let words = words.plain(&format!(
+                " isn’t there. {} template renders to say so.",
+                texts::count(*renders)
+            ));
+            vec![note(words)]
+        }
         Evidence::Page { bytes } => {
             let limit = texts::size(limits::LARGE_PAGE_BYTES);
             let words = Words::default().strong(&texts::size(*bytes));

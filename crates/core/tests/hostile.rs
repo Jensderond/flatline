@@ -37,6 +37,7 @@ fn hostile() -> Vec<Analysis> {
             r.query(&format!("select 1 from d where x = '{EVIL}'"), 1.0);
             r.query(&format!("select 1 from d where x = '{EVIL}'"), 1.0);
             r.query(&format!("select '{EVIL}' from information_schema.tables"), 1.0);
+            r.query(&format!("select '{EVIL}' from information_schema.columns"), 1.0);
             if fail {
                 let query = r.query(&format!("insert into e values ('{EVIL}')"), 1.0);
                 r.fail(query, &format!("Data too long: {EVIL}"));
@@ -62,7 +63,12 @@ fn hostile() -> Vec<Analysis> {
         for span in 0..quiet.spans().len() - 1 {
             quiet.edit(span)["traceId"] = json!(EVIL);
         }
-        out.push(quiet.analyze_as(framework));
+        out.push(quiet.analyze_as(framework.clone()));
+        let mut missing = play(false);
+        missing.method = "GET";
+        missing.status = 404;
+        missing.path = format!("/{EVIL}/.{EVIL}");
+        out.push(missing.analyze_as(framework));
     }
     out
 }
@@ -114,6 +120,7 @@ fn text_from_a_trace_stays_in_its_block() {
             "Rendered by, ",
             "Between: ",
             "Size: ",
+            "Asked for: ",
             "Looked up ",
             "Call: ",
             "Error: ",
@@ -149,6 +156,8 @@ fn text_from_a_trace_stays_in_its_block() {
         Kind::FailedHttpCall,
         Kind::UnexplainedPhpTime,
         Kind::SchemaLookups,
+        Kind::TableCheck,
+        Kind::MissingFilePage,
         Kind::LargePage,
     ];
     for kind in all {

@@ -90,7 +90,7 @@ fn parts(analysis: &Analysis, other: &Analysis) -> Vec<Part> {
             });
         };
         match &finding.evidence {
-            Evidence::Queries(queries) if finding.kind != Kind::SchemaLookups => {
+            Evidence::Queries(queries) if !matches!(finding.kind, Kind::SchemaLookups | Kind::TableCheck) => {
                 let site = if queries.in_called_site { "called site" } else { "page" };
                 let kind = if finding.kind == Kind::SlowQuery {
                     "slow"

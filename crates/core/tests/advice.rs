@@ -82,7 +82,7 @@ fn only_a_limit_of_one_asks_for_the_first_row() {
 
 #[test]
 fn a_statement_that_does_not_say_what_it_is_for() {
-    for sql in ["select nextval('ids')", "call rebuild(?)", "select get_lock('a', 1)"] {
+    for sql in ["select nextval('ids')", "call rebuild(?)"] {
         assert_eq!(
             fixes(Framework::Laravel, &[sql]),
             ["Check whether this query has to run in every round."],

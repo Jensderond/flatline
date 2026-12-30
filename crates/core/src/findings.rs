@@ -41,6 +41,7 @@ pub(crate) fn find(model: &Model, tree_index: &[u32]) -> (Vec<Found>, Vec<Findin
     finder.http();
     finder.unexplained_time();
     finder.page();
+    finder.missing_file();
     let mut found = std::mem::take(&mut finder.found);
     found.sort_by(|a, b| rank(&a.finding, &b.finding));
 
@@ -333,7 +334,17 @@ impl Finder<'_> {
         if !schema.is_empty() {
             self.query_finding(Kind::SchemaLookups, &schema, None);
         }
-        let mut done: Vec<bool> = model.statements.iter().map(|statement| statement.schema).collect();
+        let is_check = |s: &usize| sql::is_table_check(&model.statements[*s].normalized);
+        let checks: Vec<(usize, Vec<&Query>)> = (0..model.statements.len())
+            .filter(is_check)
+            .map(|s| (s, runs(s)))
+            .collect();
+        if !checks.is_empty() {
+            self.query_finding(Kind::TableCheck, &checks, None);
+        }
+        let mut done: Vec<bool> = (0..model.statements.len())
+            .map(|s| model.statements[s].schema || is_check(&s))
+            .collect();
         for found in loops::find(model) {
             for statement in &found.statements {
                 done[*statement] = true;
@@ -457,7 +468,7 @@ impl Finder<'_> {
         };
         let ranges = match &looped {
             Some((_, bursts)) => bursts.clone(),
-            None if kind == Kind::SchemaLookups => {
+            None if matches!(kind, Kind::SchemaLookups | Kind::TableCheck) => {
                 let mut runs = time;
                 runs.sort_unstable();
                 burst_intervals(&runs)
@@ -465,7 +476,7 @@ impl Finder<'_> {
             None => merge(time),
         };
         let identity = match kind {
-            Kind::SchemaLookups => String::new(),
+            Kind::SchemaLookups | Kind::TableCheck => String::new(),
             _ => rows
                 .iter()
                 .map(|row| row.normalized.as_str())
@@ -678,6 +689,31 @@ impl Finder<'_> {
         });
     }
 
+    /// A page with menu and footer for a browser or scanner that asks for a file: nobody sees it.
+    fn missing_file(&mut self) {
+        let trace = self.model.trace;
+        let request = trace.request();
+        let renders: usize = self
+            .model
+            .templates
+            .iter()
+            .flatten()
+            .map(|template| template.count)
+            .sum();
+        if request.status != Some(404) || !request.is_for_file() || renders < limits::TEMPLATE_RENDERS {
+            return;
+        }
+        let evidence = Evidence::MissingFile {
+            path: request.path,
+            renders,
+        };
+        self.add(Draft {
+            cost_ms: ms(self.model.duration()),
+            spans: trace.root.into_iter().collect(),
+            ..Draft::new(Kind::MissingFilePage, Place::WholePage, evidence)
+        });
+    }
+
     /// Not for an error: what a debug page weighs is no problem of the site. It happens at no moment, so it has no ranges.
     fn page(&mut self) {
         let trace = self.model.trace;
@@ -873,6 +909,7 @@ fn subject_of(rows: &[StatementRuns]) -> String {
         }
     }
     match tables.as_slice() {
+        [] if rows.iter().all(|row| sql::is_lock(&row.normalized)) => "locks".to_owned(),
         [] => "database".to_owned(),
         [one] => (*one).to_owned(),
         [first, others @ ..] => format!("{first} and {} more", others.len()),

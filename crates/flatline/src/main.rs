@@ -296,23 +296,23 @@ fn not_a_page(word: &str) -> String {
 fn read_functions(words: &[String]) -> Result<functions::Asked, String> {
     let (last, words) = take_number(words, "--last", LAST)?;
     let (options, rest) = sort("functions", &words, &["--json", "--last"])?;
+    let last_or_usual = last.unwrap_or(limits::SAMPLED_LOADS);
     let (project, which) = match rest[..] {
         [] => return Err(needs_project("functions")),
-        [_] => return Err("functions needs a page, as in `flatline functions my-site /news`.".to_owned()),
-        [project, which] => (project, which),
+        [project] => (project, functions::Which::AllPages(last_or_usual)),
+        [project, which] => match (ask::Page::read(which), trace_ids(which)) {
+            (Some(page), _) => (project, functions::Which::Page(page, last_or_usual)),
+            (None, Some(_)) if last.is_some() => {
+                return Err("--last can’t go with trace IDs: those say which loads it is.".to_owned());
+            }
+            (None, Some(ids)) => (project, functions::Which::Traces(ids)),
+            (None, None) => return Err(not_a_page(which)),
+        },
         [_, _, word, ..] => {
             return Err(format!(
                 "functions takes a project and one page, so “{word}” is too much."
             ));
         }
-    };
-    let which = match (ask::Page::read(which), trace_ids(which)) {
-        (Some(page), _) => functions::Which::Page(page, last.unwrap_or(limits::SAMPLED_LOADS)),
-        (None, Some(_)) if last.is_some() => {
-            return Err("--last can’t go with trace IDs: those say which loads it is.".to_owned());
-        }
-        (None, Some(ids)) => functions::Which::Traces(ids),
-        (None, None) => return Err(not_a_page(which)),
     };
     Ok(functions::Asked {
         project: project.to_owned(),
@@ -651,6 +651,7 @@ mod tests {
         };
         let of_page = |last: usize| functions::Which::Page(page("/yarn"), last);
         assert_eq!(typed("functions lab /yarn"), functions(of_page(20), false));
+        assert_eq!(typed("functions lab"), functions(functions::Which::AllPages(20), false));
         assert_eq!(
             typed("functions lab /yarn --last 40 --json"),
             functions(of_page(40), true)
@@ -744,7 +745,6 @@ mod tests {
             ("compare lab a1 --page /yarn", "for a saved set"),
             ("compare lab before --page", "--page /news"),
             ("compare lab before --page yarn", "“yarn” isn’t a page"),
-            ("functions lab", "needs a page"),
             ("functions lab yarn", "“yarn” isn’t a page"),
             ("functions lab /yarn /wool", "“/wool”"),
             ("functions lab a1 --last 3", "can’t go with trace IDs"),
@@ -765,5 +765,69 @@ mod tests {
             let message = typed(line).expect_err(line);
             assert!(message.contains(part), "{line}: {message}");
         }
+    }
+
+    #[test]
+    fn reads_what_to_capture() {
+        let typed = |words: &[&str]| {
+            let words: Vec<String> = ["capture"].iter().chain(words).map(|word| (*word).to_owned()).collect();
+            match read(&words) {
+                Ok(Command::Capture(asked)) => Ok(*asked),
+                Ok(other) => panic!("{other:?}"),
+                Err(why) => Err(why),
+            }
+        };
+        let both = ["--before", "git switch main", "--after", "git switch fix"];
+        let with = |more: &[&str]| typed(&[&["lab", "fix"], &both[..], more].concat());
+        let asked = with(&["/yarn", "/wool"]).unwrap();
+        assert_eq!(
+            (asked.before.as_str(), asked.after.as_str()),
+            ("git switch main", "git switch fix")
+        );
+        assert_eq!((asked.rounds, asked.loads, asked.warm, asked.wait), (6, 3, 3, 3));
+        assert_eq!(asked.pages.len(), 2);
+        let asked = with(&[
+            "--header",
+            "Cookie: a=1",
+            "--header",
+            "X-A: b",
+            "--warm",
+            "0",
+            "--rounds",
+            "8",
+            "--unchanged",
+            "/same",
+            "--urls",
+            "pages.txt",
+            "--check",
+            "cat version",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(asked.headers, ["Cookie: a=1", "X-A: b"]);
+        assert_eq!(
+            (asked.warm, asked.rounds, asked.json, asked.replace),
+            (0, 8, true, false)
+        );
+        assert!(asked.unchanged.is_some() && asked.urls.is_some() && asked.check.is_some());
+
+        for (more, problem) in [
+            (&["--rounds", "0"][..], "--rounds needs a number"),
+            (&["--warm", "many"], "--warm needs a number"),
+            (&["--header", "Cookie"], "--header needs a name and a value"),
+            (&["--unchanged", "same"], "“same” isn’t a page"),
+            (&["--loud"], "no option “--loud”"),
+            (&["yarn"], "“yarn” isn’t a page"),
+        ] {
+            let why = with(more).unwrap_err();
+            assert!(why.contains(problem), "{why}");
+        }
+        assert!(
+            typed(&["lab", "fix", "--before", "a"])
+                .unwrap_err()
+                .contains("--before and --after")
+        );
+        assert!(typed(&["lab"]).unwrap_err().contains("a name"));
+        assert!(typed(&["lab", "../fix"]).unwrap_err().contains("can’t be the name"));
     }
 }

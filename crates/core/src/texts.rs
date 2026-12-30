@@ -151,6 +151,8 @@ impl Kind {
             Self::FailedHttpCall => "Failed HTTP call",
             Self::UnexplainedPhpTime => "Unexplained PHP time",
             Self::SchemaLookups => "Schema lookups",
+            Self::TableCheck => "Asks which tables exist",
+            Self::MissingFilePage => "Full page for a missing file",
             Self::LargePage => "Large page",
         }
     }
@@ -399,11 +401,19 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
                 ran
             }
         }
+        Evidence::MissingFile { renders, .. } => format!(
+            "Nothing is at this address, and it looks like one of a file. The site still renders {} templates to say so, which takes {cost}. Browsers and scanners that ask for a file show nobody that page.",
+            count(*renders)
+        ),
         Evidence::Page { bytes } => format!(
             "The HTML is {} before compression. The browser has to read all of it to show the page, and that takes long on a phone. It comes on top of the time of this request.",
             size(*bytes)
         ),
     }
+}
+
+fn is_about_locks(queries: &Queries) -> bool {
+    !queries.statements.is_empty() && queries.statements.iter().all(|row| sql::is_lock(&row.normalized))
 }
 
 fn why_queries(finding: &Finding, queries: &Queries, context: &Context) -> String {
@@ -414,7 +424,7 @@ fn why_queries(finding: &Finding, queries: &Queries, context: &Context) -> Strin
     } else {
         "The page"
     };
-    if is_shared && finding.kind != Kind::SchemaLookups {
+    if is_shared && !matches!(finding.kind, Kind::SchemaLookups | Kind::TableCheck) {
         // Who runs them is all that is sure: a loop can be in the one, in the other or in both.
         return format!(
             "{} of these {} queries run in the page itself, and {} in a site that it calls.",
@@ -439,7 +449,22 @@ fn why_queries(finding: &Finding, queries: &Queries, context: &Context) -> Strin
             format!("{page} waits {cost} for one query, of which the trace doesn’t have the SQL. {lost}")
         };
     }
+    if is_about_locks(queries) {
+        let locks = queries
+            .statements
+            .iter()
+            .map(|row| row.count)
+            .max()
+            .unwrap_or(finding.count);
+        return format!(
+            "{page} takes or releases a lock in the database {often}, in {} for one kind of query. A few around a save or a job are normal, so many point at one for each item of a list.",
+            times(locks)
+        );
+    }
     match finding.kind {
+        Kind::TableCheck => format!(
+            "{page} asks the database {often} which tables there are. It is often a module or package that looks whether its own table exists each time it starts. That doesn’t depend on dev mode, so it can happen on the live site too."
+        ),
         Kind::SchemaLookups => {
             let cached = if context.site.framework == Framework::Craft {
                 " Craft keeps that in its cache when dev mode is off."
@@ -551,6 +576,14 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
         } else {
             "Check whether the page has to ask this on every request."
         }),
+        (Evidence::Queries(_), Kind::TableCheck) => {
+            let search = match framework {
+                Framework::Craft => " Search your modules and plugins for tableExists and getTableNames.",
+                Framework::Laravel => " Search your code and packages for hasTable.",
+                _ => "",
+            };
+            vec![format!("Create the table in a migration, and leave the check out.{search}")]
+        }
         (Evidence::Queries(queries), kind) if queries.runs_in_called_site > 0 => {
             // It can be a site with another framework.
             let there = query_fixes(kind, queries, false, &Framework::Other(String::new()), names);
@@ -628,6 +661,10 @@ fn fixes(finding: &Finding, others: &[(Kind, f64)], names: &Names, context: &Con
             vec![format!("Measure templates first: {INSIGHTS_ON}")]
         }
         (Evidence::Gap { .. }, _) => one("See which PHP functions take this time: flatline functions --help says how. Xdebug or XHProf can tell more."),
+        (Evidence::MissingFile { .. }, _) => vec![
+            "Answer an address of a file with a short text and status 404, before the templates of the page run.".to_owned(),
+            "Look first at what the web server of the live site does: it often answers a missing file itself, and then this only happens here.".to_owned(),
+        ],
         (Evidence::Page { .. }, _) => vec![
             "Look in the source of the page for what takes the most room: images and SVGs inside the HTML, styles, scripts or JSON, a menu that is in it more than once, or a long list.".to_owned(),
             "Put images, styles and scripts in files of their own, use an SVG that repeats with <use>, and show fewer items per page.".to_owned(),
@@ -716,6 +753,16 @@ fn error_fix(error: &ErrorEvidence) -> &'static str {
 fn query_fixes(kind: Kind, queries: &Queries, in_template: bool, framework: &Framework, names: &Names) -> Vec<String> {
     if !queries.statements.iter().any(StatementRuns::is_recorded) {
         return vec!["Find out first which SQL this is: look in the trace at what runs just before it.".to_owned()];
+    }
+    if is_about_locks(queries) {
+        let mut steps = vec![
+            "Find out what asks for these locks, and take one for all items, or none when the work was done before."
+                .to_owned(),
+        ];
+        if *framework == Framework::Craft {
+            steps.push("In the control panel it is mostly one for each asset bundle that Craft copies to web/cpresources. With linkAssets on for the asset manager, in config/app.web.php, it makes links instead and needs no lock. The web server has to follow links for that.".to_owned());
+        }
+        return steps;
     }
     if *framework == Framework::Craft
         && matches!(kind, Kind::NPlusOne | Kind::RepeatedQuery)
@@ -1153,6 +1200,13 @@ fn recorded(finding: &Finding, context: &Context) -> String {
             }
         }
         Evidence::Gap { before, after } => lines.push(format!("Between: {before}, and {after}")),
+        Evidence::MissingFile { path, renders } => {
+            lines.push(format!(
+                "Asked for: {}, {} template renders",
+                one_line(path),
+                count(*renders)
+            ));
+        }
         Evidence::Page { bytes } => lines.push(format!("Size: {} of HTML, before compression", size(*bytes))),
         Evidence::Files(files) => {
             for reread in files.rereads().iter().take(2) {

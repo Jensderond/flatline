@@ -1,4 +1,4 @@
-//! The command `functions`: which PHP functions take the time of a page.
+//! The command `functions`: which PHP functions take the time of a page, or of all pages together.
 
 use flatline_core::{Functions, Trace, functions, limits};
 use serde_json::json;
@@ -18,6 +18,8 @@ pub struct Asked {
 pub enum Which {
     /// At most so many of the newest loads.
     Page(Page, usize),
+    /// The same of every page.
+    AllPages(usize),
     Traces(Vec<String>),
 }
 
@@ -47,6 +49,13 @@ pub fn answer(asked: &Asked) -> Result<String, String> {
                 .map(|one| (one.request.trace_id, Some(one.request.started_at_ms)))
                 .collect()
         }
+        Which::AllPages(last) => {
+            let groups = pages::newest(found, &[], *last)?;
+            let loads = groups.into_iter().flatten();
+            loads
+                .map(|one| (one.request.trace_id, Some(one.request.started_at_ms)))
+                .collect()
+        }
         Which::Traces(ids) => {
             let started = |id: &str| {
                 found
@@ -67,19 +76,21 @@ pub fn answer(asked: &Asked) -> Result<String, String> {
     let asked_for = read.len();
     let traces: Vec<Trace> = match &asked.which {
         // One load that is too large says nothing about the others.
-        Which::Page(..) if read.iter().any(Result::is_ok) => read.into_iter().flatten().collect(),
+        Which::Page(..) | Which::AllPages(_) if read.iter().any(Result::is_ok) => read.into_iter().flatten().collect(),
         _ => read.into_iter().collect::<Result<_, String>>()?,
     };
     let request = traces.first().ok_or("there are no loads.")?.request();
-    for trace in &traces {
+    let is_whole_site = matches!(asked.which, Which::AllPages(_));
+    for trace in traces.iter().filter(|_| !is_whole_site) {
         same_page_or(&request, &trace.request())?;
     }
     let mut found = functions(&traces).ok_or_else(|| not_sampled(&traces))?;
     found.lost += asked_for - traces.len();
+    let page = (!is_whole_site).then(|| name(&request));
     if asked.json {
-        ask::to_json(&json!({ "project": asked.project, "page": name(&request), "functions": found }))
+        ask::to_json(&json!({ "project": asked.project, "page": page, "functions": found }))
     } else {
-        Ok(print::functions::text(&name(&request), &found))
+        Ok(print::functions::text(page.as_deref().unwrap_or("All pages"), &found))
     }
 }
 
@@ -119,6 +130,9 @@ pub fn notes(found: &Functions) -> Vec<String> {
             "The samples are about {:.0} ms apart. Below 10 ms the add-on loses a part of the traces: set it to 10 ms.",
             found.interval_ms
         ));
+    }
+    if found.pages > 1 {
+        notes.push("Each load counts as much, so load all pages about as often. For one page: flatline functions <project> <page>.".to_owned());
     }
     if found.loads < limits::SAMPLED_LOADS {
         notes.push(format!(

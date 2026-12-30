@@ -11,7 +11,7 @@ One page:
   flatline requests <project> [page]           list the last requests, with their trace IDs
   flatline inspect <project> [request]         print the findings of one request
   flatline compare <project> <before> [after]  print what got better or worse
-  flatline functions <project> <page>          list the PHP functions that take the time
+  flatline functions <project> [page]          list the PHP functions that take the time
 
 All pages at once:
   flatline summary <project>                   add up the findings of all pages
@@ -130,7 +130,10 @@ const FUNCTIONS: &str = "\
 Lists the PHP functions that take the most time of a page. That is time which no query, template or
 file lookup explains, such as what a plugin does.
 
-  flatline functions <project> <page | id,id,…>
+  flatline functions <project> [page | id,id,…]
+
+Without a page it adds up all pages that Jaeger has, and says on how many of them each function was
+seen. That finds what is small on one page and happens on all. Load every page about as often.
 
 It comes from samples: every 10 ms the add-on writes down what PHP is doing. One load has few of
 them, so this adds up the last 20 loads of the page. It is an estimate. A request has no samples in
@@ -148,7 +151,8 @@ slower. Don’t sample more often than every 10 ms, because then parts of the tr
   --last 40   the last 40 loads. More loads make small functions more certain
   --json      for scripts
 
-  flatline functions my-site /news";
+  flatline functions my-site /news
+  flatline functions my-site";
 
 const SUMMARY: &str = "\
 Adds up the findings of all pages that Jaeger has, so that you see what costs the site the most.

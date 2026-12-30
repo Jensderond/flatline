@@ -114,11 +114,10 @@ pub fn run(asked: &Asked) -> Result<String, String> {
     };
 
     // The site may be on either version now, or halfway.
-    let ends = match switch(&asked.after) {
-        Ok(()) => "The site is on the version after the change.".to_owned(),
-        Err(problem) => {
-            format!("The command for the version after the change failed too, so look at your site: {problem}")
-        }
+    let ends = match shell(&asked.after, None) {
+        Ok(_) => "The site is on the version after the change.".to_owned(),
+        Err(problem) if why.contains(&problem) => "Look which version your site is on now.".to_owned(),
+        Err(problem) => format!("Look which version your site is on now. {problem}"),
     };
     if work.rounds == 0 {
         return Err(format!("{why}\nNothing is saved. {ends}"));
@@ -332,10 +331,14 @@ impl Work<'_> {
             Side::Before => &self.asked.before,
             Side::After => &self.asked.after,
         };
-        switch(command)?;
+        let switched = shell(command, None);
+        is_stopped()?;
+        switched?;
         wait(Duration::from_secs(self.asked.wait as u64))?;
         if let Some(check) = &self.asked.check {
-            let said = shell(check, None)?;
+            let said = shell(check, None);
+            is_stopped()?;
+            let said = said?;
             let known = &mut self.said[side as usize];
             if !known.contains(&said) {
                 known.push(said);
@@ -421,7 +424,9 @@ impl Work<'_> {
     fn load(&self, page: usize, id: Option<&str>) -> Result<(), String> {
         let address = &self.pages[page].address;
         if let Some(command) = &self.asked.before_each {
-            shell(command, Some(address))?;
+            let result = shell(command, Some(address));
+            is_stopped()?;
+            result?;
         }
         let traceparent = match id {
             Some(id) => format!("traceparent: 00-{id}-{}-01", &id[..16]),
@@ -561,10 +566,6 @@ impl Measured {
 
 // ---------------------------------------------------------------- programs
 
-fn switch(command: &str) -> Result<(), String> {
-    shell(command, None).map(drop)
-}
-
 /// Runs what the user typed, and returns what it printed.
 fn shell(command: &str, address: Option<&str>) -> Result<String, String> {
     let mut shell = Command::new("/bin/sh");
@@ -575,7 +576,6 @@ fn shell(command: &str, address: Option<&str>) -> Result<String, String> {
     let output = shell
         .output()
         .map_err(|error| format!("“{command}” can’t be run: {error}"))?;
-    is_stopped()?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }

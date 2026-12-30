@@ -56,9 +56,28 @@ pub(crate) fn has_placeholders(sql: &str) -> bool {
     pattern!(r"\?|(?:^|[^:]):[0-9A-Za-z_]|\$[0-9]").is_match(&without_text)
 }
 
-/// Schema lookups: frameworks cache these outside dev mode. The same rule as in analyze.php.
+/// Asks which tables there are. Frameworks ask for the columns of a table they use; this is mostly a module or package that
+/// looks whether its own table is there, and that also happens on a live site.
+pub(crate) fn is_table_check(normalized: &str) -> bool {
+    let is_list = pattern!(
+        r"(?i-u)^\s*SHOW\s+(?:FULL\s+)?TABLES\b|\binformation_schema[`\x22]?\.[`\x22]?tables\b|\bsqlite_master\b(?su:.)*\btype\b|\bpg_class\b(?su:.)*\brelname\b"
+    );
+    // With these it asks for more than the names.
+    let is_more = pattern!(
+        r"(?i-u)\b(?:columns|key_column_usage|table_constraints|statistics|pg_attribute|pg_constraint|pg_index)\b"
+    );
+    is_list.is_match(normalized) && !is_more.is_match(normalized)
+}
+
+/// Takes or releases a lock that has a name.
+pub(crate) fn is_lock(normalized: &str) -> bool {
+    pattern!(r"(?i-u)^\s*(?:SELECT|DO)\s+(?:GET_LOCK|RELEASE_LOCK|IS_FREE_LOCK|pg_\w*advisory\w*)\s*\(")
+        .is_match(normalized)
+}
+
+/// Other questions about the structure of tables: frameworks cache these outside dev mode.
 pub(crate) fn is_schema(normalized: &str) -> bool {
-    pattern!(
+    !is_table_check(normalized) && pattern!(
         r"(?i-u)\binformation_schema\b|\bpg_catalog\b|\bpg_(?:attribute|class|constraint|index|namespace|type)\b|\bsqlite_master\b|^\s*SHOW\s+(?:FULL\s+)?(?:COLUMNS|FIELDS|TABLES|INDEX|INDEXES|KEYS|CREATE\s+TABLE)\b|^\s*DESC(?:RIBE)?\s|^\s*PRAGMA\s"
     )
     .is_match(normalized)
@@ -348,6 +367,23 @@ mod tests {
         );
         assert_eq!(final_limit("select * from (select a from b limit 1) x"), None);
         assert!(is_schema("SHOW FULL COLUMNS FROM `t`"));
+        assert!(is_schema(
+            "select table_name, column_name from information_schema.columns where table_schema = ?"
+        ));
+        for sql in [
+            "SHOW FULL TABLES WHERE Table_type = ?",
+            "show tables like ?",
+            "select exists (select 1 from information_schema.tables where table_schema = ? and table_name = ?) as `exists`",
+            "select exists (select 1 from \"main\".sqlite_master where name = ? and type = ?) as \"exists\"",
+            "select exists (select 1 from pg_class c, pg_namespace n where n.nspname = ? and c.relname = ?)",
+        ] {
+            assert!(is_table_check(sql) && !is_schema(sql), "{sql}");
+        }
+        assert!(!is_table_check(
+            "select c.relname, a.attname from pg_class c join pg_attribute a on a.attrelid = c.oid"
+        ));
+        assert!(is_lock("SELECT GET_LOCK(?, ?)") && is_lock("select pg_try_advisory_lock(?)"));
+        assert!(!is_lock("select * from locks"));
         assert!(is_session("SAVEPOINT trans2"));
         for sql in [
             "select nextval(?)",

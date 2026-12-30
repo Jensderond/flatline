@@ -1672,7 +1672,7 @@ fn the_same_failure_twelve_times_is_one_error_with_its_count() {
 #[test]
 fn schema_lookups_outside_craft_promise_no_cache() {
     let play = |framework| {
-        let r = request(|r| _ = r.query("select 1 from information_schema.tables where table_name = ?", 1.0));
+        let r = request(|r| _ = r.query("select 1 from information_schema.columns where table_name = ?", 1.0));
         let analysis = r.analyze_as(framework);
         format!("{} {}", analysis.findings[0].why, analysis.findings[0].fixes[0])
     };
@@ -1778,5 +1778,82 @@ fn queries_without_their_sql_are_not_called_the_same_and_get_no_advice_about_sql
             finding.fixes
         );
         assert!(!finding.prompt.contains("index") && !finding.prompt.contains("once in every round"));
+    }
+}
+
+#[test]
+fn asking_which_tables_exist_is_not_only_for_development() {
+    let play = |framework| {
+        let r = request(|r| {
+            r.query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'", 0.8);
+            r.query("SHOW FULL COLUMNS FROM `entries`", 1.0);
+        });
+        r.analyze_as(framework)
+    };
+    let analysis = play(flatline_core::Framework::Craft);
+    let kinds: Vec<(Kind, usize, bool)> = analysis.findings.iter().map(|f| (f.kind, f.count, f.dev)).collect();
+    assert_eq!(kinds, [(Kind::TableCheck, 1, false), (Kind::SchemaLookups, 1, true)]);
+    // It counts as a query of the site itself.
+    assert_eq!((analysis.totals.queries, analysis.totals.schema_queries), (2, 1));
+    let finding = &analysis.findings[0];
+    assert!(
+        finding.why.contains("live site") && finding.max_gain_ms > 0.0,
+        "{finding:?}"
+    );
+    assert!(finding.fixes[0].contains("migration") && finding.fixes[0].contains("tableExists"));
+    assert!(play(flatline_core::Framework::Laravel).findings[0].fixes[0].contains("hasTable"));
+}
+
+#[test]
+fn locks_have_their_name() {
+    let play = |framework| {
+        let r = request(|r| {
+            for i in 0..29 {
+                r.query(&format!("SELECT GET_LOCK('bundle{i}', 3)"), 0.04);
+                r.query(&format!("SELECT RELEASE_LOCK('bundle{i}')"), 0.03);
+            }
+        });
+        r.analyze_as(framework)
+    };
+    let analysis = play(flatline_core::Framework::Craft);
+    let finding = only(&analysis);
+    assert_eq!(
+        (finding.kind, finding.subject.as_str(), finding.count),
+        (Kind::NPlusOne, "locks", 58)
+    );
+    assert!(finding.why.contains("lock"), "{}", finding.why);
+    assert!(finding.fixes[1].contains("linkAssets"), "{:?}", finding.fixes);
+    assert_eq!(only(&play(flatline_core::Framework::Laravel)).fixes.len(), 1);
+}
+
+#[test]
+fn a_missing_file_needs_no_whole_page() {
+    let play = |path: &str, status: u16, renders: usize| {
+        let mut r = request(|r| {
+            for i in 0..renders {
+                r.template(&format!("part{i}"), |r| r.php(1.0));
+            }
+        });
+        (r.path, r.status) = (path.to_owned(), status);
+        let analysis = r.analyze();
+        let found = analysis
+            .findings
+            .iter()
+            .find(|finding| finding.kind == Kind::MissingFilePage)
+            .cloned();
+        found.map(|finding| (finding.why, finding.cost_ms))
+    };
+    for path in ["/uploads/a.jpg", "/.env", "/.git/config", "/wp-content/x.css"] {
+        let (why, cost) = play(path, 404, 25).unwrap_or_else(|| panic!("{path}"));
+        assert!(why.contains("25 templates") && close(cost, 25.0), "{why} {cost}");
+    }
+    // A page that a visitor can want, a short answer, and a file that is there.
+    for (path, status, renders) in [
+        ("/news/old", 404, 25),
+        ("/a.jpg", 404, 3),
+        ("/a.jpg", 200, 25),
+        ("/.well-known/x", 404, 25),
+    ] {
+        assert_eq!(play(path, status, renders), None, "{path}");
     }
 }

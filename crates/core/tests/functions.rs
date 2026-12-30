@@ -502,3 +502,38 @@ fn a_load_that_misses_data_is_left_out() {
     let found = functions(&[page().trace(), torn]).unwrap();
     assert_eq!((found.loads, found.lost, found.samples), (1, 1, 20));
 }
+
+#[test]
+fn adds_up_what_is_small_on_one_page_and_happens_on_all() {
+    // 10 ms of start-up on each of 8 pages, and a form on one of them.
+    let load = |number: usize| {
+        let mut r = request(|r| {
+            r.php(40.0);
+            sample(r, "ksort", &["a\\Icons->register"], 0.1);
+            r.php(9.9);
+            for i in 0..5 {
+                let name = if number == 0 {
+                    "a\\Form::render".to_owned()
+                } else {
+                    format!("p{number}\\Page{i}::show")
+                };
+                sample(r, &name, &[], 0.1);
+                r.php(9.9);
+            }
+        });
+        r.path = format!("/page{number}");
+        Trace::from_json(&r.json()).unwrap()
+    };
+    let found = functions(&(0..8).map(load).collect::<Vec<_>>()).unwrap();
+    assert_eq!((found.loads, found.pages), (8, 8));
+    let of = |name: &str| {
+        found
+            .functions
+            .iter()
+            .find(|one| one.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let (icons, form) = (of("a\\Icons::register"), of("a\\Form::render"));
+    assert_eq!((icons.pages, form.pages), (8, 1));
+    assert!(icons.ms > form.ms, "{icons:?} {form:?}");
+}

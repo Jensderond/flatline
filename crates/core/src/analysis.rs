@@ -403,6 +403,12 @@ impl Request {
         format!("{}{}", self.host.as_deref().unwrap_or_default(), self.address())
     }
 
+    /// Whether it asks for a file, such as `/uploads/a.jpg` or `/.env`, and not for a page.
+    pub(crate) fn is_for_file(&self) -> bool {
+        let hidden = |part: &str| part.len() > 1 && part.starts_with('.') && part != ".well-known";
+        self.method == "GET" && (is_file(&self.path) || self.path.split('/').any(hidden))
+    }
+
     /// Whether this new request takes the place of the one on screen: a page load, a request that fails, or
     /// the same page again. Others are only listed, and so are images and files for a page: they come after it, also
     /// when they fail.

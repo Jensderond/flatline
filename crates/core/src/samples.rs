@@ -14,11 +14,14 @@ use crate::model::{Model, Role};
 use crate::texts::one_line;
 use crate::trace::{Span, Trace};
 
-/// The functions of several loads of one page.
+/// The functions of several loads, of one page or more.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Functions {
     /// Only those with samples.
     pub loads: usize,
+    /// How many pages those are of.
+    #[serde(default)]
+    pub pages: usize,
     /// Loads that aren't in these figures: they have no samples, or a part of their data is missing.
     pub lost: usize,
     /// How long a load takes on average.
@@ -48,6 +51,9 @@ pub struct Function {
     /// Part of the load, from 0 to 1.
     pub share: f64,
     pub samples: usize,
+    /// On how many pages it was seen. A quick one can be on more.
+    #[serde(default)]
+    pub pages: usize,
     /// The template in which it runs most, if templates are measured.
     pub template: Option<String>,
 }
@@ -69,6 +75,7 @@ struct Sample {
     template: Option<String>,
     /// PHP did nothing itself.
     waits: bool,
+    page: usize,
 }
 
 /// Whether the span is a sample, and not something that was measured from start to end.
@@ -76,8 +83,8 @@ pub(crate) fn is_sample(span: &Span) -> bool {
     span.has("code.stacktrace")
 }
 
-/// `None` when nothing was sampled. The loads have to be of one page. Those that miss a part of their data are left out:
-/// what is missing would make the rest look more expensive.
+/// `None` when nothing was sampled. Of several pages every load counts as much, so they need about as many loads each. Loads
+/// that miss a part of their data are left out: what is missing would make the rest look more expensive.
 pub fn functions(loads: &[Trace]) -> Option<Functions> {
     let whole = loads.iter().filter(|load| load.is_complete());
     let models: Vec<Model> = whole.map(Model::new).collect();
@@ -86,10 +93,18 @@ pub fn functions(loads: &[Trace]) -> Option<Functions> {
     let mut samples: Vec<Sample> = Vec::new();
     let mut duration = 0;
     let mut sampled = 0;
+    let mut pages: Vec<(String, String)> = Vec::new();
     for model in &models {
         let before = samples.len();
         samples.extend(read(model, interval, &mut names));
         if samples.len() > before {
+            let request = model.trace.request();
+            let address = (request.method.clone(), request.full_address());
+            let page = pages.iter().position(|known| *known == address).unwrap_or_else(|| {
+                pages.push(address);
+                pages.len() - 1
+            });
+            samples[before..].iter_mut().for_each(|sample| sample.page = page);
             sampled += 1;
             duration += model.duration();
         }
@@ -115,6 +130,12 @@ pub fn functions(loads: &[Trace]) -> Option<Functions> {
     own.sort_by(|a, b| b.samples.cmp(&a.samples).then_with(|| a.name.cmp(&b.name)));
 
     let templates = Templates::new(&samples);
+    let mut seen_on: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for sample in &samples {
+        for function in &sample.stack {
+            seen_on.entry(*function).or_default().insert(sample.page);
+        }
+    }
     let found = tree(&samples, &names, all).into_iter().map(|(node, depth)| Function {
         name: names.list[node.function].clone(),
         through: node.through.map(|function| names.list[function].clone()),
@@ -123,10 +144,12 @@ pub fn functions(loads: &[Trace]) -> Option<Functions> {
         margin_ms: (node.count as f64).sqrt() * each,
         share: node.count as f64 / all as f64,
         samples: node.count,
+        pages: seen_on.get(&node.function).map_or(0, HashSet::len),
         template: templates.most_of(node.function),
     });
     Some(Functions {
         loads: sampled,
+        pages: pages.len(),
         lost: loads.len() - sampled,
         duration_ms,
         samples: all,
@@ -296,6 +319,7 @@ fn sample(model: &Model, i: usize, names: &mut Names) -> Sample {
     Sample {
         stack,
         last,
+        page: 0,
         count: 1,
         template: template.map(one_line),
         waits: above.any(|parent| is_call(&model.roles[parent])) || waits(&span.name),
