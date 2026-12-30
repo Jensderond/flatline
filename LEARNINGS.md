@@ -208,6 +208,40 @@ From a session that measured one large Craft site for two days: its untraced tim
 - The add-on's extension doesn't turn off PHP's JIT on PHP 8.4: a loop took 81 ms with the extension, with tracing on
   and without it, and 112 ms without JIT.
 
+## Holding an arrow key (2026-12-30)
+
+`cargo bench -p flatline-ui --bench arrows` holds ↓ and ↑ over 100 requests, 20 of them with 3,000 to 10,000 spans, while new
+ones come in. `STATE=many` shows the same in the demo. Before and after, on an M4 Pro:
+
+| | Before | After |
+|---|---|---|
+| A step, 1440 × 900, without a window: p50, p95, p99 | 2.1, 2.7, 3.0 ms | 1.3, 1.9, 2.4 ms |
+| The same, 2560 × 1600 | 2.5, 4.0, 4.4 ms | 1.5, 2.1, 2.4 ms |
+| A frame in a real window of 2560 × 1500: p50, p95, p99, longest | 3.3, 4.8, 5.9, 24.0 ms | 2.4, 3.7, 4.1, 4.8 ms |
+| Steps in it that came one frame after the one before | 237 of 428 | 53 of 318, mostly new requests |
+
+- **The stutter was the rhythm, not the work.** macOS repeats a key every 30 ms at its quickest and a screen of 60 Hz draws
+  every 16.7 ms, so the steps came 2, 2, 2, 2 and then 1 frame after each other. `pace.rs` keeps that even, for one
+  repeat in ten that falls out.
+- Nothing is fetched, read or analysed while stepping: the analyses are there already, and only a pointer is copied.
+- Making and laying out all 100 rows of the list was the largest part of a step, though Rune only draws those in sight. With
+  `memo` only the two that change are made.
+- **Rune fills a shape in a time that is the square of its number of points.** The area under a wide, busy heartbeat took
+  1.5 ms. Cut into strips of 16 points it takes next to nothing, and no pixel differs.
+- In a real window a frame takes about twice as long as in a benchmark, because the processor rests between two steps. Now
+  and then a frame waits 10 to 20 ms for the graphics card without doing anything. That is in Rune.
+- Quick enough to leave alone: opening the trace of 10,000 spans (6 ms at most), a row further in it (2 ms), another project
+  with 100 requests (3 ms), starting (0.15 s until the first picture), the window at rest (0.25% of a core), the whole app at rest
+  (0.3%), and reading a new request of 10,000 spans in the page of `flatline web` (1.9 MB, 2.5 ms outside a browser).
+- Not done: making only the rows in sight (`virtual_rows`). It would save part of what is left of a step, which nobody would see.
+
+## ⌘ held (2026-12-30)
+
+- Rune tells which of Shift, Ctrl, Alt and ⌘ are held (`App::on_modifiers`), and that none are when the window loses the focus.
+- The Tab of ⌘Tab and keys of the menu bar, such as ⌘Q, never reach the window. macOS does say how long ago a key was pressed
+  in any program (`CGEventSource`), without a permission and without saying which one.
+- A key handler of Rune that returns false takes back what it changed on screen.
+
 ## Updating itself (2026-12-29)
 
 - **Rune has an updater of its own** (`rune-update`): it reads GitHub's releases, checks the signature, swaps the app in one
