@@ -18,6 +18,7 @@ All pages at once:
   flatline save <project> <name> [page …]      keep the last loads of the pages under a name
   flatline compare <project> <name>            compare them with the newest loads of those pages
   flatline sets <project>                      list what was saved, or remove it
+  flatline capture <project> <name> …          load two versions of the code in turns, and compare
 
   flatline skill [--install]                   print how a coding agent can use Flatline
   flatline <command> --help                    the options of a command, with examples
@@ -91,7 +92,39 @@ also fills caches.
   flatline compare my-site before after --page /news
 
 With 3 loads or more on each side it says faster or slower only when the times of both sides don’t
-overlap. Fewer queries, templates or file lookups are said when all loads agree on it.";
+overlap. Fewer queries, templates or file lookups are said when all loads agree on it.
+
+When all loads of one side came first, something else that the computer was doing can make a page
+seem faster or slower too: without any change that happened to 1 page in 10. flatline capture loads
+both sides in turns.";
+
+const CAPTURE: &str = "\
+Loads pages with two versions of your code in turns, and compares them. Use it for a small gain: what
+else the computer does then slows down both sides.
+
+  flatline capture <project> <name> --before <command> --after <command> [page …]
+
+The commands switch the site to each version. A round is one turn of both: before after, after
+before, and so on. The site ends on the version after. The pages have to be of a site on this
+computer. Without pages it takes every page that Jaeger has.
+
+  --urls pages.txt       a file with one page on each line
+  --unchanged /contact   a page that the change doesn’t touch, to see whether it stays the same
+  --check <command>      runs after each switch. If it prints the same twice, nothing switched
+  --header 'Cookie: …'   for pages behind a login. Can be there more than once
+  --before-each <cmd>    runs before each load, to clear a cache. $FLATLINE_URL is the page
+  --rounds 6             fewer agree by chance too often, so then it doesn’t say faster or slower
+  --loads 3              in each round, of each page. The quickest one counts
+  --warm 3               after each switch, load each page so many times first
+  --wait 3               seconds to wait after each switch
+  --replace              replace what was saved under this name
+  --json                 for scripts
+
+  flatline capture my-site menu --before 'git switch main' --after 'git switch menu' / /news
+
+If a switch starts work in the background, such as a queue, let the command wait until that is done.
+Both sides are saved, as menu-before and menu-after. After Ctrl-C it switches to the version after,
+and keeps the rounds that were complete as menu-partial-before and menu-partial-after.";
 
 const FUNCTIONS: &str = "\
 Lists the PHP functions that take the most time of a page. That is time which no query, template or
@@ -172,6 +205,7 @@ pub fn of(command: Option<&str>) -> &'static str {
         Some("requests") => REQUESTS,
         Some("inspect") => INSPECT,
         Some("compare") => COMPARE,
+        Some("capture") => CAPTURE,
         Some("functions") => FUNCTIONS,
         Some("summary") => SUMMARY,
         Some("save") => SAVE,
@@ -213,6 +247,7 @@ mod tests {
             Some("requests"),
             Some("inspect"),
             Some("compare"),
+            Some("capture"),
             Some("functions"),
             Some("summary"),
             Some("save"),

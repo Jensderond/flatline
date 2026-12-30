@@ -6,8 +6,9 @@ use crate::analysis::{Analysis, Layer, Request};
 use crate::finding::{Evidence, Finding, Kind};
 use crate::limits;
 use crate::matching::{self, Match};
+use crate::rounds::Rounds;
 use crate::sql::{self, Verb};
-use crate::texts::{count, listed, one_line, time};
+use crate::texts::{count, counted, listed, one_line, time};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
@@ -84,6 +85,12 @@ pub struct Load {
     /// `None` when not measured.
     pub templates: Option<usize>,
     pub files: Option<usize>,
+    /// In milliseconds since 1970. Sets that were saved before version 0.5.0 don't have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// Of loads of two versions in turns: in which turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<usize>,
 }
 
 impl Load {
@@ -96,6 +103,8 @@ impl Load {
             schema_queries: totals.schema_queries,
             templates: totals.templates.as_ref().map(|templates| templates.renders),
             files: totals.files.as_ref().map(|files| files.lookups),
+            started_at_ms: (analysis.request.started_at_ms > 0).then_some(analysis.request.started_at_ms),
+            round: None,
         }
     }
 }
@@ -653,7 +662,7 @@ impl Comparison {
     }
 
     /// The same, when the two are the loads in the middle of two sets. `before` and `after`: all loads, from quick to slow.
-    /// Whether the times of the sets overlap says more than how far the two are apart.
+    /// Whether the times of the sets overlap says more than how far the two are apart, and the rounds say more than that.
     #[must_use]
     pub fn of_sets(mut self, before: &[Load], after: &[Load]) -> Self {
         const ENOUGH: usize = 3;
@@ -671,6 +680,9 @@ impl Comparison {
         if let Some(noise) = self.summary.find(" A difference of ") {
             self.summary.truncate(noise);
         }
+        if let Some(rounds) = Rounds::of(before, after) {
+            return self.of_rounds(&rounds);
+        }
         let ms = |load: &Load| load.duration_ms;
         let overlap = ms(&before[0]) <= ms(&after[loads_after - 1]) && ms(&after[0]) <= ms(&before[loads_before - 1]);
         let (was, now) = (ms(was), ms(now));
@@ -681,14 +693,57 @@ impl Comparison {
         } else {
             (Verdict::Slower, format!("{} slower", difference(was, now)))
         };
-        self.note = if overlap {
-            "The times of both sides overlap, so a difference in time can be noise. The figures are of the loads in the middle."
+        let why = if overlap {
+            "The times of both sides overlap, so a difference in time can be noise."
+        } else if (now - was).abs() >= was * limits::BEYOND_DRIFT {
+            "The times of both sides are far apart, so the difference in time is probably real."
+        } else if in_turns(before, after) {
+            "The times of both sides don’t overlap, so the difference in time is probably real."
         } else {
-            "The times of both sides don’t overlap, so the difference in time is probably real. The figures are of the loads in the middle."
-        }
-        .to_owned();
+            "The times of both sides don’t overlap, but all loads of one side came first. So something else that the computer was doing can explain the difference too. `flatline capture` loads both sides in turns."
+        };
+        self.note = format!("{why} The figures are of the loads in the middle.");
         self
     }
+
+    fn of_rounds(mut self, rounds: &Rounds) -> Self {
+        let (was, now, all) = (rounds.before_ms, rounds.after_ms, rounds.ratios.len());
+        self.verdict = rounds.verdict();
+        self.headline = match self.verdict {
+            Verdict::Faster => format!("{} faster", time(was - now)),
+            Verdict::Slower => format!("{} slower", time(now - was)),
+            _ => "No clear difference in time".to_owned(),
+        };
+        self.note = match self.verdict {
+            _ if all < limits::ROUNDS => format!(
+                "{} is too few to tell a real difference in time from noise: that takes {}.",
+                counted(all, "round", "rounds"),
+                limits::ROUNDS
+            ),
+            Verdict::NoDifference => {
+                let faster = rounds.ratios.iter().filter(|ratio| **ratio < 1.0).count();
+                format!(
+                    "Its quickest load was faster in {faster} of {all} rounds, so a difference in time can be noise."
+                )
+            }
+            _ => format!(
+                "Both sides were loaded in turns, and the quickest load says the same in all {all} rounds. By chance that happens once in {} times.",
+                1_u64 << (all - 1).min(62)
+            ),
+        };
+        self
+    }
+}
+
+/// Whether neither side was over before the other started. Unknown is no.
+pub fn in_turns(before: &[Load], after: &[Load]) -> bool {
+    let times = |loads: &[Load]| -> Option<(u64, u64)> {
+        let all: Vec<u64> = loads.iter().map(|load| load.started_at_ms).collect::<Option<_>>()?;
+        Some((*all.iter().min()?, *all.iter().max()?))
+    };
+    times(before)
+        .zip(times(after))
+        .is_some_and(|(was, now)| was.0 < now.1 && now.0 < was.1)
 }
 
 /// A query that didn't run as often in both requests.

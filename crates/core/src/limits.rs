@@ -94,3 +94,9 @@ pub const UNEXPLAINED_SHARE: f64 = 0.25;
 pub const UNEXPLAINED_DIFFERENCE_MS: f64 = 25.0;
 /// Below this difference a figure in the comparison is "the same".
 pub const SAME_FIGURE: f64 = 0.01;
+
+/// Unchanged code loaded twice, one after the other, seemed faster or slower on 1 page in 10, but by this much on less than
+/// 1 in 100.
+pub const BEYOND_DRIFT: f64 = 0.25;
+/// Loading two versions in turns: with fewer rounds than this they agree too often by chance. With 6 that is once in 32 times.
+pub const ROUNDS: usize = 6;

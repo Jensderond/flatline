@@ -15,7 +15,8 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 hyper = { version = "1.13", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 serde_json.workspace = true
-tokio = { version = "1.55", features = ["macros", "net", "rt", "sync", "time"] }
+tempfile.workspace = true
+tokio = { version = "1.55", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
@@ -23,7 +24,6 @@ rune-update.workspace = true
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-tempfile.workspace = true
 tokio-tungstenite = "0.29"
 
 [lints]

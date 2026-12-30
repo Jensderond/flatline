@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flatline_core::{
     Analysis, Arrival, Comparison, Docker, Feed, Finding, Finished, Jaeger, ListItem, Load, Pins, Problem, Project,
-    QueryChange, Request, Site, Trace, changed_queries, compare, limits, same_page, texts,
+    QueryChange, Request, Rounds, Site, Trace, changed_queries, compare, in_turns, limits, same_page, texts,
 };
 use serde_json::{Value, json};
 
@@ -108,6 +108,24 @@ impl Page {
     /// Not one with other values after its `?`, when none were typed.
     pub fn is_exactly(&self, request: &Request) -> bool {
         self.is(request) && (self.query.is_some() || request.query.as_ref().is_none_or(String::is_empty))
+    }
+
+    /// To load it. A page without a host is on the site at `site`, such as `https://my-site.ddev.site`.
+    pub fn address(&self, site: &str) -> String {
+        let site = site.trim_end_matches('/');
+        let query = self.query.as_ref().map(|query| format!("?{query}")).unwrap_or_default();
+        match &self.host {
+            None => format!("{site}{}{query}", self.path),
+            Some(host) => {
+                // Another host of a project has the same port.
+                let (scheme, rest) = site.split_once("://").unwrap_or(("https", site));
+                let port = rest
+                    .split_once(':')
+                    .map(|(_, port)| format!(":{port}"))
+                    .unwrap_or_default();
+                format!("{scheme}://{host}{port}{}{query}", self.path)
+            }
+        }
     }
 
     pub fn name(&self) -> String {
@@ -263,9 +281,20 @@ impl Pair {
         })
     }
 
+    /// Of two sides that were loaded in turns with `flatline capture`.
+    pub fn rounds(&self) -> Option<Rounds> {
+        Rounds::of(&self.before.loads, &self.after.loads)
+    }
+
     pub fn text(&self) -> String {
         let sides = [&self.before, &self.after].map(|side| (&side.middle, side.loads.as_slice()));
-        print::comparison(sides, &self.result, &self.queries)
+        let mut text = print::comparison(sides, &self.result, &self.queries);
+        let left_out = [&self.before, &self.after].into_iter().flat_map(|side| &side.left_out);
+        for (at, (id, why)) in left_out.enumerate() {
+            text.push_str(if at == 0 { "\n\nLeft out\n" } else { "\n" });
+            text.push_str(&format!("  {id}: {why}."));
+        }
+        text
     }
 
     pub fn json(&self) -> Value {
@@ -275,11 +304,13 @@ impl Pair {
                 "request": analysis.request,
                 "duration_ms": analysis.totals.duration_ms,
                 "loads_ms": times.collect::<Vec<f64>>(),
+                "left_out": loads.left_out.iter().map(|(id, why)| json!({ "trace_id": id, "why": why })).collect::<Vec<_>>(),
                 "queries": analysis.totals.queries,
                 "schema_queries": analysis.totals.schema_queries,
             })
         };
         let result = &self.result;
+        let rounds = self.rounds();
         let changes = result.changes.iter().map(|change| {
             let findings = |indexes: &[usize], analysis: &Analysis| -> Vec<Value> {
                 let findings = indexes.iter().map(|i| &analysis.findings[*i]);
@@ -324,6 +355,8 @@ impl Pair {
             "other_outcome": result.other_outcome,
             "other_values": result.other_values,
             "note": result.note,
+            "in_turns": in_turns(&self.before.loads, &self.after.loads),
+            "rounds": rounds,
             "before": side(&self.before),
             "after": side(&self.after),
             "figures": figures.collect::<Vec<_>>(),
@@ -395,6 +428,8 @@ pub struct Loads {
     pub loads: Vec<Load>,
     /// When the last of them started.
     pub newest_ms: u64,
+    /// Those that say too little, and why.
+    pub left_out: Vec<(String, &'static str)>,
 }
 
 fn side(jaeger: &Jaeger, project: &Project, side: &Side) -> Result<Loads, String> {
@@ -426,21 +461,30 @@ fn side(jaeger: &Jaeger, project: &Project, side: &Side) -> Result<Loads, String
     gather(loads)
 }
 
-/// Refuses loads that can't stand for each other.
-pub fn gather(mut loads: Vec<Analysis>) -> Result<Loads, String> {
+/// Why a load says too little.
+pub fn unusable(load: &Analysis) -> Option<&'static str> {
+    if load.too_large.is_some() {
+        Some("its trace is too large")
+    } else {
+        load.request.partial.then_some("its trace is incomplete")
+    }
+}
+
+/// Refuses loads that can't stand for each other. One that says too little is left out while there are others.
+pub fn gather(loads: Vec<Analysis>) -> Result<Loads, String> {
+    let (mut loads, bad): (Vec<_>, Vec<_>) = loads.into_iter().partition(|load| unusable(load).is_none());
+    let bad = bad
+        .iter()
+        .filter_map(|load| Some((load.request.trace_id.clone(), unusable(load)?)));
+    let left_out: Vec<(String, &'static str)> = bad.collect();
     if loads.is_empty() {
-        return Err("there are no loads.".to_owned());
+        return Err(match left_out.first() {
+            None => "there are no loads.".to_owned(),
+            Some((id, why)) => format!("{id} can’t be compared: {why}. Load the page again."),
+        });
     }
     for load in &loads {
         let (id, first) = (&load.request.trace_id, &loads[0].request);
-        if load.too_large.is_some() {
-            return Err(format!("{id} can’t be compared: its trace is too large."));
-        }
-        if load.request.partial {
-            return Err(format!(
-                "{id} can’t be compared: it is incomplete. Load the page again."
-            ));
-        }
         if !same_page(&load.request, first) || load.request.query != first.query {
             return Err(format!(
                 "the loads of one side have to be of the same address, and these aren’t: {} and {}.",
@@ -467,6 +511,7 @@ pub fn gather(mut loads: Vec<Analysis>) -> Result<Loads, String> {
         loads: loads.iter().map(Load::of).collect(),
         newest_ms: loads.iter().map(|load| load.request.started_at_ms).max().unwrap_or(0),
         middle: loads.swap_remove((loads.len() - 1) / 2),
+        left_out,
     })
 }
 
@@ -676,9 +721,17 @@ mod tests {
         let refused = |other: Analysis| gather(vec![load("a1", 1, 30, "", 200), other]).err().unwrap();
         assert!(refused(load("a2", 2, 30, "?page=2", 200)).contains("the same address"));
         assert!(refused(load("a2", 2, 3, "", 500)).contains("a1 has 200, and a2 has 500"));
-        let mut partial = load("a2", 2, 30, "", 200);
-        partial.request.partial = true;
-        assert!(refused(partial).contains("incomplete"));
+        // One that says too little is left out while there are others.
+        let partial = || {
+            let mut load = load("a2", 2, 5, "", 200);
+            load.request.partial = true;
+            load
+        };
+        let side = gather(vec![load("a1", 1, 30, "", 200), partial()]);
+        let side = side.unwrap_or_else(|problem| panic!("{problem}"));
+        assert_eq!((side.loads.len(), side.left_out.len()), (1, 1));
+        assert_eq!(side.left_out[0], ("a2".to_owned(), "its trace is incomplete"));
+        assert!(gather(vec![partial()]).err().unwrap().contains("a2 can’t be compared"));
     }
 
     #[test]

@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatline_core::{
-    Analysis, Finished, Jaeger, Request, SavedPage, SavedSet, Sets, Site, add_up_changes, add_up_queries, roll_up,
-    same_page,
+    AllPages, Analysis, Finished, Jaeger, Request, Rounds, SavedPage, SavedSet, Sets, Site, add_up_changes,
+    add_up_queries, roll_up, same_page,
 };
 use serde_json::{Value, json};
 
@@ -148,7 +148,7 @@ pub fn save(asked: &Save) -> Result<String, String> {
     let found = ask::finished(&jaeger)?;
     let (pages, left_out) = match &asked.what {
         What::Newest { last, pages } => read_pages(&jaeger, &site, &newest(found, pages, *last)?),
-        What::Traces(ids) => (of_traces(&jaeger, &site, &found, ids)?, Vec::new()),
+        What::Traces(ids) => of_traces(&jaeger, &site, &found, ids)?,
     };
     if pages.is_empty() {
         return Err(none_left(&left_out));
@@ -204,11 +204,29 @@ pub struct SetPair {
 }
 
 pub fn compare_sets(asked: &Compare) -> Result<String, String> {
+    let pair = pair_of(asked)?;
+    if let Some(page) = &asked.page {
+        let one = only(&pair, page)?;
+        return if asked.json {
+            ask::to_json(&one.json())
+        } else {
+            Ok(one.text())
+        };
+    }
+    if asked.json {
+        ask::to_json(&pair.json())
+    } else {
+        Ok(print::comparison(&pair))
+    }
+}
+
+pub fn pair_of(asked: &Compare) -> Result<SetPair, String> {
     let sets = sets()?;
     let mut sides = Sides {
         project: &asked.project,
         sets: &sets,
         jaeger: None,
+        left_out: Vec::new(),
     };
     let before = sides.read(&asked.before)?;
     let mut left_out = Vec::new();
@@ -230,24 +248,12 @@ pub fn compare_sets(asked: &Compare) -> Result<String, String> {
             after
         }
     };
-    let pair = pair_up(asked, before, after, left_out)?;
-    if let Some(page) = &asked.page {
-        let one = only(&pair, page)?;
-        return if asked.json {
-            ask::to_json(&one.json())
-        } else {
-            Ok(one.text())
-        };
-    }
-    if asked.json {
-        ask::to_json(&pair.json())
-    } else {
-        Ok(print::comparison(&pair))
-    }
+    left_out.append(&mut sides.left_out);
+    pair_up(asked, before, after, left_out)
 }
 
 /// The page that was meant, or why it isn't there.
-fn only<'a>(pair: &'a SetPair, page: &Page) -> Result<&'a Pair, String> {
+pub fn only<'a>(pair: &'a SetPair, page: &Page) -> Result<&'a Pair, String> {
     let request = |one: &&Pair| one.before.middle.request.clone();
     let mut found: Vec<&Pair> = pair.pages.iter().filter(|one| page.is(&request(one))).collect();
     // A set often has a page with and without values after its `?`, or a form that was opened and sent.
@@ -347,10 +353,18 @@ impl SetPair {
         add_up_queries(&pages.map(|page| page.queries.clone()).collect::<Vec<_>>())
     }
 
-    fn json(&self) -> Value {
+    /// How all pages did together, when they were loaded in turns.
+    pub fn all_pages(&self) -> Option<AllPages> {
+        let pages = self.pages.iter().filter(|page| !page.result.other_outcome);
+        let rounds: Vec<Rounds> = pages.map(Pair::rounds).collect::<Option<_>>()?;
+        AllPages::of(&rounds.iter().collect::<Vec<_>>())
+    }
+
+    pub fn json(&self) -> Value {
         json!({
             "before": self.before,
             "after": self.after,
+            "all_pages": self.all_pages(),
             "verdict": print::verdict(self),
             "certain": print::certain(self),
             "note": print::note(self),
@@ -376,6 +390,8 @@ struct Sides<'a> {
     project: &'a str,
     sets: &'a Sets,
     jaeger: Option<(Jaeger, Site)>,
+    /// Of trace IDs: pages of which no load can be used.
+    left_out: Vec<LeftOut>,
 }
 
 impl Sides<'_> {
@@ -399,13 +415,16 @@ impl Sides<'_> {
                         middle: middle.map_err(|error| format!("the saved set {name} is damaged: {error}"))?,
                         loads: page.loads.clone(),
                         newest_ms: page.newest_ms,
+                        left_out: Vec::new(),
                     })
                 });
                 read.into_iter().collect()
             }
             Side::Traces(ids) => {
                 let (jaeger, site) = self.jaeger()?;
-                of_traces(jaeger, site, &ask::finished(jaeger)?, ids)
+                let (pages, mut left_out) = of_traces(jaeger, site, &ask::finished(jaeger)?, ids)?;
+                self.left_out.append(&mut left_out);
+                Ok(pages)
             }
             Side::Pinned => Err("the pinned request is one page. Compare it with trace IDs of that page.".to_owned()),
         }
@@ -493,12 +512,10 @@ pub fn newest(found: Vec<Finished>, pages: &[Page], last: usize) -> Result<Vec<V
 
 /// Refuses a load that says too little: too large to read, or incomplete.
 fn usable(load: Analysis) -> Result<Analysis, String> {
-    if load.too_large.is_some() {
-        Err("its trace is too large.".to_owned())
-    } else if load.request.partial {
-        Err("its trace is incomplete. Load the page again.".to_owned())
-    } else {
-        Ok(load)
+    match ask::unusable(&load) {
+        None => Ok(load),
+        Some(why) if load.request.partial => Err(format!("{why}. Load the page again.")),
+        Some(why) => Err(format!("{why}.")),
     }
 }
 
@@ -532,8 +549,13 @@ fn read_pages(jaeger: &Jaeger, site: &Site, pages: &[Vec<Finished>]) -> (Vec<Loa
     (good, left_out)
 }
 
-/// Exactly these traces, by page.
-fn of_traces(jaeger: &Jaeger, site: &Site, found: &[Finished], ids: &[String]) -> Result<Vec<Loads>, String> {
+/// Exactly these traces, by page. A page of which none can be used is left out while there are others.
+fn of_traces(
+    jaeger: &Jaeger,
+    site: &Site,
+    found: &[Finished],
+    ids: &[String],
+) -> Result<(Vec<Loads>, Vec<LeftOut>), String> {
     let mut each: Vec<&String> = Vec::new();
     for id in ids {
         if !each.contains(&id) {
@@ -555,7 +577,17 @@ fn of_traces(jaeger: &Jaeger, site: &Site, found: &[Finished], ids: &[String]) -
             None => pages.push(vec![load]),
         }
     }
-    pages.into_iter().map(ask::gather).collect()
+    let is_usable = |loads: &Vec<Analysis>| loads.iter().any(|load| ask::unusable(load).is_none());
+    let (good, bad): (Vec<_>, Vec<_>) = pages.into_iter().partition(is_usable);
+    let left_out = bad.into_iter().flatten().filter_map(|load| {
+        Some(LeftOut {
+            why: format!("{}: {}.", load.request.trace_id, ask::unusable(&load)?),
+            request: load.request,
+        })
+    });
+    let left_out = left_out.collect();
+    let good: Vec<Loads> = good.into_iter().map(ask::gather).collect::<Result<_, _>>()?;
+    Ok((good, left_out))
 }
 
 /// A few at a time: Jaeger copies a whole trace for every question.
@@ -710,7 +742,7 @@ mod tests {
         for part in [
             "Before  the set before\nAfter   the set after\n",
             "\nFewer queries on 2 of 2 pages (56 fewer).\nFaster on 1 of 2 pages, slower on none.\n",
-            "about 1 page in 10",
+            "about 1 page in 10 seems faster or slower without any change",
             "  Queries                 70 → 14  -80%\n",
             "  30 → 2 ",
             "  lab.test/a\n",

@@ -118,6 +118,8 @@ fn loads(times: &[f64]) -> Vec<Load> {
         schema_queries: 0,
         templates: None,
         files: None,
+        started_at_ms: None,
+        round: None,
     };
     times.iter().map(load).collect()
 }
@@ -191,7 +193,13 @@ fn the_times_of_two_sets_say_whether_it_became_faster() {
     assert_eq!(said(&[90.0], &[81.0]), (one().headline, one().note));
     let (headline, note) = said(&[87.0, 90.0, 98.0], &[80.0, 81.0, 84.0]);
     assert_eq!(headline, "9.0 ms faster");
-    assert!(note.contains("don’t overlap"), "{note}");
+    // Nobody knows when these were loaded, so probably one side after the other.
+    assert!(note.contains("don’t overlap") && note.contains("came first"), "{note}");
+    assert!(
+        said(&[87.0, 90.0, 98.0], &[60.0, 61.0, 64.0])
+            .1
+            .contains("probably real")
+    );
     assert_eq!(said(&[80.0, 81.0, 84.0], &[87.0, 90.0, 98.0]).0, "9.0 ms slower");
     let (headline, note) = said(&[87.0, 90.0, 98.0], &[70.0, 71.0, 87.0]);
     assert_eq!(headline, "No clear difference in time");

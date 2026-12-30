@@ -2,6 +2,7 @@
 
 mod ask;
 mod awake;
+mod capture;
 mod functions;
 mod help;
 mod live;
@@ -34,6 +35,7 @@ enum Command {
     Inspect(ask::Inspect),
     Compare(ask::Compare),
     Functions(functions::Asked),
+    Capture(Box<capture::Asked>),
     Summary(pages::Summary),
     Save(pages::Save),
     Sets(pages::SetsAsked),
@@ -80,6 +82,7 @@ fn main() -> ExitCode {
         Command::Inspect(asked) => ask::inspect(&asked).map(|output| print::to_stdout(&output)),
         Command::Compare(asked) => ask::compare_two(&asked).map(|output| print::to_stdout(&output)),
         Command::Functions(asked) => functions::answer(&asked).map(|output| print::to_stdout(&output)),
+        Command::Capture(asked) => capture::run(&asked).map(|output| print::to_stdout(&output)),
         Command::Summary(asked) => pages::summary(&asked).map(|output| print::to_stdout(&output)),
         Command::Save(asked) => pages::save(&asked).map(|output| print::to_stdout(&output)),
         Command::Sets(asked) => pages::list_or_remove(&asked).map(|output| print::to_stdout(&output)),
@@ -112,6 +115,7 @@ fn read(words: &[String]) -> Result<Command, String> {
         Some(("inspect", rest)) => read_inspect(rest).map(Command::Inspect),
         Some(("compare", rest)) => read_compare(rest).map(Command::Compare),
         Some(("functions", rest)) => read_functions(rest).map(Command::Functions),
+        Some(("capture", rest)) => read_capture(rest).map(|asked| Command::Capture(Box::new(asked))),
         Some(("summary", rest)) => read_summary(rest).map(Command::Summary),
         Some(("save", rest)) => read_save(rest).map(Command::Save),
         Some(("sets", rest)) => read_sets(rest).map(Command::Sets),
@@ -314,6 +318,106 @@ fn read_functions(words: &[String]) -> Result<functions::Asked, String> {
         project: project.to_owned(),
         which,
         json: !options.is_empty(),
+    })
+}
+
+fn read_capture(words: &[String]) -> Result<capture::Asked, String> {
+    let command = |words: &[String], option: &str| {
+        take_value(
+            words,
+            option,
+            &format!("{option} needs a command in quotes, as in {option} 'git switch main'."),
+        )
+    };
+    let page = |words: &[String], option: &str| {
+        let (page, words) = take_value(
+            words,
+            option,
+            &format!("{option} needs a page, as in {option} /contact."),
+        )?;
+        let page = page.map(|page| ask::Page::read(&page).ok_or_else(|| not_a_page(&page)));
+        Ok::<_, String>((page.transpose()?, words))
+    };
+    let number = |words: &[String], option: &str| take_number(words, option, &format!("{option} needs a number."));
+    // Those can be 0.
+    let seconds = |words: &[String], option: &str| {
+        let problem = format!("{option} needs a number.");
+        let (number, words) = take_value(words, option, &problem)?;
+        let number = number.map(|number| number.parse::<usize>().map_err(|_| problem));
+        Ok::<_, String>((number.transpose()?, words))
+    };
+    let (before, words) = command(words, "--before")?;
+    let (after, words) = command(&words, "--after")?;
+    let (check, words) = command(&words, "--check")?;
+    let (before_each, words) = command(&words, "--before-each")?;
+    let (unchanged, words) = page(&words, "--unchanged")?;
+    let (urls, words) = take_value(&words, "--urls", "--urls needs a file, as in --urls pages.txt.")?;
+    let (rounds, words) = number(&words, "--rounds")?;
+    let (loads, words) = number(&words, "--loads")?;
+    let (warm, words) = seconds(&words, "--warm")?;
+    let (wait, mut words) = seconds(&words, "--wait")?;
+    let mut headers = Vec::new();
+    while let Some(at) = words.iter().position(|word| word == "--header") {
+        let header = words.get(at + 1).filter(|header| header.contains(':'));
+        headers.push(
+            header
+                .ok_or("--header needs a name and a value, as in --header 'Cookie: a=1'.")?
+                .clone(),
+        );
+        words.drain(at..=at + 1);
+    }
+    let known = [
+        "--before",
+        "--after",
+        "--rounds",
+        "--loads",
+        "--urls",
+        "--unchanged",
+        "--check",
+        "--before-each",
+        "--header",
+        "--warm",
+        "--wait",
+        "--replace",
+        "--json",
+    ];
+    let (options, rest) = sort("capture", &words, &known)?;
+    let (project, name, pages) = match rest[..] {
+        [] => return Err(needs_project("capture")),
+        [_] => return Err("capture needs a name to save both sides under, such as fix.".to_owned()),
+        [project, name, ref pages @ ..] => (project, name, pages),
+    };
+    // Something comes after it: -before, -after or -partial-before.
+    if name.len() > 40 || !Sets::is_name(&format!("{name}-before")) {
+        return Err(format!(
+            "“{name}” can’t be the name. Use letters, digits, - _ and ., at most 40."
+        ));
+    }
+    let (Some(before), Some(after)) = (before, after) else {
+        return Err(
+            "capture needs --before and --after: the commands that switch the site to each version.".to_owned(),
+        );
+    };
+    let pages = pages
+        .iter()
+        .map(|page| ask::Page::read(page).ok_or_else(|| not_a_page(page)));
+    Ok(capture::Asked {
+        project: project.to_owned(),
+        name: name.to_owned(),
+        before,
+        after,
+        pages: pages.collect::<Result<_, _>>()?,
+        urls: urls.map(Into::into),
+        unchanged,
+        rounds: rounds.unwrap_or(limits::ROUNDS),
+        loads: loads.unwrap_or(capture::LOADS),
+        warm: warm.unwrap_or(capture::WARM),
+        wait: wait.unwrap_or(capture::WAIT),
+        headers,
+        before_each,
+        check,
+        replace: options.contains(&"--replace"),
+        json: options.contains(&"--json"),
     })
 }
 

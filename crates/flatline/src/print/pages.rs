@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatline_core::texts::{count, counted, percent, size, time};
 use flatline_core::{
-    Analysis, ChangeTotal, CountChange, Counted, Kind, Place, Rollup, SetList, Total, Unit, Verdict, What,
+    AllPages, Analysis, ChangeTotal, CountChange, Counted, Kind, Place, Rollup, SetList, Total, Unit, Verdict, What,
+    in_turns, limits,
 };
 
 use super::{about, age, spread, times, write_queries};
@@ -216,8 +217,40 @@ pub fn comparison(pair: &SetPair) -> String {
     finished(result, out)
 }
 
-/// `Faster on 3 of 14 pages, slower on none.`
+/// The whole of it, and then of each page.
 pub fn verdict(pair: &SetPair) -> String {
+    let each = each_page(pair);
+    match pair.all_pages() {
+        Some(together) if together.ratios.len() >= limits::ROUNDS && pair.pages.len() > 1 => {
+            format!("{}\n{each}", all_pages(&together))
+        }
+        _ => each,
+    }
+}
+
+/// `Faster over all pages: in all 6 rounds, and by 2.4% for the typical page (3.1 ms).`
+fn all_pages(together: &AllPages) -> String {
+    let all = together.ratios.len();
+    let (word, change) = match together.verdict {
+        Verdict::Faster => ("Faster", -together.change),
+        Verdict::Slower => ("Slower", together.change),
+        _ => {
+            let faster = together.ratios.iter().filter(|ratio| **ratio < 1.0).count();
+            return format!(
+                "No clear difference over all pages: the typical page changed by {:+.1}%, and was faster in {faster} of {all} rounds.",
+                together.change * 100.0
+            );
+        }
+    };
+    format!(
+        "{word} over all pages: in all {all} rounds, and by {:.1}% for the typical page ({}).",
+        change * 100.0,
+        time(together.change_ms.abs())
+    )
+}
+
+/// `Faster on 3 of 14 pages, slower on none.`
+fn each_page(pair: &SetPair) -> String {
     let all = pair.pages.len();
     let of = |verdict: Verdict| pair.pages.iter().filter(|page| page.result.verdict == verdict).count();
     let none_or = |n: usize| if n == 0 { "none".to_owned() } else { count(n) };
@@ -282,16 +315,35 @@ pub fn certain(pair: &SetPair) -> Vec<String> {
 
 /// How far the verdict can be trusted.
 pub fn note(pair: &SetPair) -> String {
-    let loads = |page: &Pair| page.before.loads.len().min(page.after.loads.len());
-    match pair.pages.iter().map(loads).min().unwrap_or(0) {
-        0..=2 => "Give at least 3 loads of each page on both sides to tell a real difference in time from noise.",
-        // 2 of the 20 ways to divide 6 loads over two sides have no overlap.
-        3 if pair.pages.len() > 1 => {
-            "With 3 loads on each side, about 1 page in 10 seems faster or slower by chance. With 5 that is 1 in 100."
-        }
-        _ => "A page is faster or slower when the times of both sides don’t overlap.",
+    let rounds = |page: &Pair| page.rounds().map(|rounds| rounds.ratios.len());
+    if let Some(rounds) = pair.pages.iter().map(rounds).min().flatten() {
+        return if rounds < limits::ROUNDS {
+            format!(
+                "{} is too few to tell a real difference in time from noise: that takes {}.",
+                counted(rounds, "round", "rounds"),
+                limits::ROUNDS
+            )
+        } else {
+            format!(
+                "A page is faster or slower when its quickest load was that in every round. By chance that happens to 1 page in {}.",
+                1_u64 << (rounds - 1).min(62)
+            )
+        };
     }
-    .to_owned()
+    let loads = |page: &Pair| page.before.loads.len().min(page.after.loads.len());
+    if pair.pages.iter().map(loads).min().unwrap_or(0) < 3 {
+        return "Give at least 3 loads of each page on both sides to tell a real difference in time from noise."
+            .to_owned();
+    }
+    if pair
+        .pages
+        .iter()
+        .all(|page| in_turns(&page.before.loads, &page.after.loads))
+    {
+        "A page is faster or slower when the times of both sides don’t overlap.".to_owned()
+    } else {
+        "A page is faster or slower when the times of both sides don’t overlap. But all loads of one side came first, and then about 1 page in 10 seems faster or slower without any change: something else that the computer was doing. `flatline capture` loads both sides in turns.".to_owned()
+    }
 }
 
 /// The sums of the loads in the middle, of the pages that ended the same way. `None` when a page doesn't have it.
@@ -362,6 +414,10 @@ fn write_comparison(out: &mut String, pair: &SetPair) -> std::fmt::Result {
     for page in &pair.pages {
         let (was, now) = (&page.before.middle.totals, &page.after.middle.totals);
         let result = &page.result;
+        // Of loads in turns the times that the verdict is about.
+        let times = page.rounds().map_or((was.duration_ms, now.duration_ms), |rounds| {
+            (rounds.before_ms, rounds.after_ms)
+        });
         let difference = match result.verdict {
             Verdict::Faster | Verdict::Slower => result.headline.as_str(),
             Verdict::NoDifference => "not clear",
@@ -376,7 +432,7 @@ fn write_comparison(out: &mut String, pair: &SetPair) -> std::fmt::Result {
         writeln!(
             out,
             "  {:>17}  {difference:<14}  {:>13}  {:>13}  {}",
-            format!("{} → {}", time(was.duration_ms), time(now.duration_ms)),
+            format!("{} → {}", time(times.0), time(times.1)),
             two(Some(was.queries), Some(now.queries)),
             two(renders(was), renders(now)),
             page_name(&page.before.middle.request)
