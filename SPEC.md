@@ -115,7 +115,7 @@ Starting limits; they live in one place in the code so they are easy to change.
 | Unexplained PHP time | a stretch of ≥ 100 ms without any span; samples of PHP functions are none |
 | Schema lookups (`dev`) | the page asks the database for its table structure |
 | Asks which tables exist | the page asks for the names of tables. Not `dev`: a module that looks for its own table does that on a live site too |
-| Full page for a missing file | status 404 for a path of a file, such as `/a.jpg` or `/.env`, with ≥ 20 template renders |
+| Full page for a missing file | status 404 with ≥ 20 template renders, for what browsers and scanners ask by themselves, such as `/a.jpg`, `/.env` or `/wp-login.php`. Not for a document |
 | Large page | an answer with status 2xx is ≥ 500 kB of HTML, before compression |
 
 - Ranked by cost in ms; errors come first. Findings of one template that renders in a loop
@@ -163,8 +163,8 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
 - `inspect`: the findings of one request, by trace ID or as the newest load of a page. Numbered, so that `--prompt 1`
   gives the prompt of the first. `--findings` leaves out the trace, also in the JSON.
 - `compare`: two requests, or two sets of loads, of which it takes the ones in the middle. With at least 3 loads on each
-  side, only whether the times of the sets overlap decides if it says faster or slower. When all loads of one side came
-  first and the difference is under 25%, it says that something else can explain it too. A load with an incomplete or too
+  side, only whether the times of the sets overlap decides if it says faster or slower. When both sides weren't loaded in
+  turns and the difference is under 25%, it says that something else can explain it too. A load with an incomplete or too
   large trace is left out and named, while there are others. It also lists every query that ran
   more or less often, because what took the place of a loop is no finding. When the times don't differ clearly, it starts
   with the numbers of queries, renders and lookups that do: only those where no load of one side reaches the other,
@@ -179,15 +179,18 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
   says how many pages differ by chance with 3 loads. `--page` shows one page in full.
 - `sets`: lists the saved sets, or removes one.
 - `capture`: loads pages with two versions of the code in turns, switched by two commands of the user that run in the
-  folder of the project, and compares them.
-  A round has both versions, and starts with the one that the last round ended with. After each switch it waits 3 s and
-  loads each page 3 times without a trace. It reads the traces after each 40 loads, because Jaeger keeps 100. Of each round the
-  quickest load of each side counts: other work only ever adds time. Faster or slower takes at least 6 rounds that all
-  say the same, and 1% of difference; by chance that happens once in 32 times. Over all pages it takes the typical change of each
-  round, and not the number of pages, because drift moves all pages together.
-  It only loads pages that are on this computer. The site ends on the version after the change, also when it is stopped or
-  something fails; complete rounds are then kept under another name. `--check` shows whether the commands switched
-  anything, `--unchanged` names a page that has to stay the same.
+  folder of the project, and compares them. A round has both versions: before after, after before, and so on. The commands
+  have to work from either version and twice in a row, so `git stash` and an unchecked patch are refused. After each switch
+  it waits 3 s and loads each page 3 times without a trace. It reads the traces after each 40 loads, because Jaeger keeps
+  100. Of each round the quickest load of each side counts, out of as many loads of both: other work only ever adds time.
+  Faster or slower takes at least 6 rounds that all say the same, and 1% of difference; by chance that happens once in 32
+  times. Over all pages it takes the typical change of each round, and not the number of pages, because drift moves all
+  pages together. It names the pages that became slower.
+  The site ends on the version after the change, also when it is stopped, something fails or Flatline itself crashes. A
+  command that runs is finished first, because a switch that is cut off leaves files of both versions, and `--check` runs
+  once more at the end. Complete rounds are kept under another name. It stops at an error page, except 404 and 410, and
+  only loads pages that are on this computer. `--check` shows whether the commands switched anything, `--unchanged` names a
+  page that has to stay the same.
 - `functions`: which PHP functions take the time of a page, from the samples of its last 20 loads. The samples are counted,
   because adding up the lengths of their spans misses what is called often and is quick each time. Each function has its
   time with all that it calls, how far off that easily is, and the template it runs in most. One that is nearly always

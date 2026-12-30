@@ -239,16 +239,16 @@ pub fn verdict(pair: &SetPair) -> String {
     }
 }
 
-/// `Faster over all pages: in all 6 rounds, and by 2.4% for the typical page (3.1 ms).`
+/// `The typical page is faster: in all 6 rounds, by about 2.4% (3.1 ms).`
 fn all_pages(together: &AllPages) -> String {
     let all = together.ratios.len();
     let (word, change) = match together.verdict {
-        Verdict::Faster => ("Faster", -together.change),
-        Verdict::Slower => ("Slower", together.change),
+        Verdict::Faster => ("faster", -together.change),
+        Verdict::Slower => ("slower", together.change),
         _ => {
             let faster = together.ratios.iter().filter(|ratio| **ratio < 1.0).count();
             return format!(
-                "No clear difference over all pages: the typical page changed by {:+.1}%, and was faster in {faster} of {all} rounds.",
+                "No clear difference for the typical page: it changed by {:+.1}%, and was faster in {faster} of {all} rounds.",
                 together.change * 100.0
             );
         }
@@ -261,7 +261,7 @@ fn all_pages(together: &AllPages) -> String {
         String::new()
     };
     format!(
-        "{word} over all pages: in all {all} rounds, and by {:.1}% for the typical page{ms}.",
+        "The typical page is {word}: in all {all} rounds, by about {:.1}%{ms}.",
         change * 100.0
     )
 }
@@ -288,6 +288,21 @@ fn each_page(pair: &SetPair) -> String {
             none_or(faster)
         ),
     };
+    // The typical page can be faster while these aren't, so they have a name here.
+    let slower = pair.pages.iter().filter(|page| page.result.verdict == Verdict::Slower);
+    let slower: Vec<String> = slower.map(|page| page_name(&page.before.middle.request)).collect();
+    if of(Verdict::Faster) > 0 || pair.all_pages().is_some_and(|all| all.verdict == Verdict::Faster) {
+        match slower.as_slice() {
+            [] => {}
+            [first, second, third, _, ..] => {
+                said.push_str(&format!(
+                    ". Slower: {first}, {second}, {third} and {} more",
+                    count(slower.len() - 3)
+                ));
+            }
+            few => said.push_str(&format!(". Slower: {}", few.join(", "))),
+        }
+    }
     match of(Verdict::NotComparable) {
         0 => {}
         1 => said.push_str(". 1 page ended another way"),
@@ -342,7 +357,7 @@ pub fn note(pair: &SetPair) -> String {
             )
         } else {
             format!(
-                "A page is faster or slower when its quickest load was that in every round. By chance that happens to 1 page in {}.",
+                "A page is faster or slower when its quickest load was that in every round. By chance that happens to 1 page in {}, so with many pages trust the typical page first.",
                 1_u64 << (rounds - 1).min(62)
             )
         };
@@ -352,15 +367,22 @@ pub fn note(pair: &SetPair) -> String {
         return "Give at least 3 loads of each page on both sides to tell a real difference in time from noise."
             .to_owned();
     }
-    if pair
+    let few = if pair.pages.iter().map(loads).min() == Some(3) {
+        // 2 of the 20 ways to divide 6 loads over two sides have no overlap.
+        " With 3 loads on each side, chance alone does that on 1 page in 10 as well. Take 5 or more."
+    } else {
+        ""
+    };
+    let note = if pair
         .pages
         .iter()
         .all(|page| in_turns(&page.before.loads, &page.after.loads))
     {
-        "A page is faster or slower when the times of both sides don’t overlap.".to_owned()
+        "A page is faster or slower when the times of both sides don’t overlap."
     } else {
-        "A page is faster or slower when the times of both sides don’t overlap. But all loads of one side came first, and then about 1 page in 10 seems faster or slower without any change: something else that the computer was doing. `flatline capture` loads both sides in turns.".to_owned()
-    }
+        "A page is faster or slower when the times of both sides don’t overlap. But most loads of one side came before those of the other, and then about 1 page in 10 seems faster or slower without any change: something else that the computer was doing. `flatline capture` loads both sides in turns."
+    };
+    format!("{note}{few}")
 }
 
 /// The sums of the loads in the middle, of the pages that ended the same way. `None` when a page doesn't have it.
@@ -390,6 +412,12 @@ pub fn figures(pair: &SetPair) -> Vec<(String, Unit, Option<f64>, Option<f64>)> 
             (name.clone(), unit, before, after)
         })
         .collect()
+}
+
+/// When both sides failed the same way: such a page is quick, and says nothing about the page itself.
+fn error_status(page: &Pair) -> Option<u16> {
+    let [before, after] = [&page.before, &page.after].map(|side| side.middle.request.status);
+    before.filter(|status| *status >= 400 && before == after)
 }
 
 fn write_comparison(out: &mut String, pair: &SetPair) -> std::fmt::Result {
@@ -459,6 +487,13 @@ fn write_comparison(out: &mut String, pair: &SetPair) -> std::fmt::Result {
             two(renders(was), renders(now)),
             page_name(&page.before.middle.request)
         )?;
+        if let Some(status) = error_status(page) {
+            writeln!(
+                out,
+                "  {:>17}  Answers with status {status} on both sides, so this is about its error page.",
+                ""
+            )?;
+        }
         if result.other_outcome {
             writeln!(out, "  {:>17}  {}. {}", "", result.headline, result.summary)?;
         }

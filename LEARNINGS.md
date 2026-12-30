@@ -199,6 +199,12 @@ From a session that measured one large Craft site for two days: its untraced tim
   all pages, and 3 of 80 single pages in 4 rounds.
 - On a page of my own with 5% less work, 6 rounds of 3 loads found 5.0% while the Mac's load went from 12 to 9. It took 45
   seconds for 4 pages. The page that did the same stayed the same.
+- **Ctrl-C reaches every program in the group of the terminal.** A `git switch` of 6,000 files that was cut off left 2,765 to
+  5,128 files of the old version, while git said that it was on the new branch and switching back did nothing. So each
+  command has a group of its own and is finished first.
+- A command that switches runs many times. `git stash pop` took an older stash of the user the second time.
+- The quickest of 3 loads against the only one of the other side is "faster" in all 6 rounds in 18% of the cases without any
+  change. So each round compares as many loads of both.
 - The add-on's extension doesn't turn off PHP's JIT on PHP 8.4: a loop took 81 ms with the extension, with tracing on
   and without it, and 112 ms without JIT.
 

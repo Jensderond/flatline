@@ -102,6 +102,13 @@ fn write_comparison(
         writeln!(out, "{name:<7} {}  {}", side.request.trace_id, spread(&times(loads)))?;
     }
     writeln!(out, "\n{}", result.opening())?;
+    let status = before
+        .request
+        .status
+        .filter(|status| *status >= 400 && after.request.status == Some(*status));
+    if let Some(status) = status {
+        writeln!(out, "Both answer with status {status}, so this is about an error page.")?;
+    }
     if let Some(values) = &result.other_values {
         writeln!(out, "{values}")?;
     }

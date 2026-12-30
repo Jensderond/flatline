@@ -271,8 +271,13 @@ flatline capture my-site menu --before 'git switch main' --after 'git switch men
 
 The commands run in the folder of your site. Flatline switches, warms up, loads
 and compares, six rounds long. A page counts as
-faster only when it was faster in every round, and the first line says how all
-pages did together. That way it can find a gain of a few percent.
+faster only when it was faster in every round, and the first line says how the
+typical page did. That way it can find a gain of a few percent.
+
+Both commands have to work from either version, also twice in a row. Commit your
+work first, and switch between branches: `git switch` takes uncommitted changes
+along, and `git stash` is refused.
+
 `flatline capture --help` has the rest, such as pages behind a login and a page
 that shouldn't change.
 

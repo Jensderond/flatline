@@ -194,7 +194,10 @@ fn the_times_of_two_sets_say_whether_it_became_faster() {
     let (headline, note) = said(&[87.0, 90.0, 98.0], &[80.0, 81.0, 84.0]);
     assert_eq!(headline, "9.0 ms faster");
     // Nobody knows when these were loaded, so probably one side after the other.
-    assert!(note.contains("don’t overlap") && note.contains("came first"), "{note}");
+    assert!(
+        note.contains("don’t overlap") && note.contains("came before those of the other"),
+        "{note}"
+    );
     assert!(
         said(&[87.0, 90.0, 98.0], &[60.0, 61.0, 64.0])
             .1
@@ -584,4 +587,22 @@ fn a_set_from_before_counts_other_queries_so_those_are_not_compared() {
     let counts = |other: &[Load]| compare(&before, &after).of_sets(&old, other).counts;
     assert_eq!(counts(&set(23, 0, Some(5))), []);
     assert_eq!(counts(&set(12, 3, None)).len(), 1);
+}
+
+#[test]
+fn one_round_never_says_faster() {
+    let (before, after) = (page(None, 100.0), page(None, 20.0));
+    // Without rounds two single loads that are this far apart do.
+    assert_eq!(compare(&before, &after).verdict, Verdict::Faster);
+    let one = |ms: f64, at: u64| {
+        let load = loads(&[ms]).remove(0);
+        vec![Load {
+            started_at_ms: Some(at),
+            round: Some(0),
+            ..load
+        }]
+    };
+    let result = compare(&before, &after).of_sets(&one(100.0, 1), &one(20.0, 2));
+    assert_eq!(result.verdict, Verdict::NoDifference);
+    assert!(result.note.contains("1 round is too few"), "{}", result.note);
 }

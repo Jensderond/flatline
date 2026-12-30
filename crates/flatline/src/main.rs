@@ -16,6 +16,7 @@ mod update;
 #[cfg(not(target_os = "macos"))]
 #[path = "update/elsewhere.rs"]
 mod update;
+mod versions;
 mod web;
 
 use std::process::ExitCode;
@@ -358,7 +359,9 @@ fn read_capture(words: &[String]) -> Result<capture::Asked, String> {
     let (wait, mut words) = seconds(&words, "--wait")?;
     let mut headers = Vec::new();
     while let Some(at) = words.iter().position(|word| word == "--header") {
-        let header = words.get(at + 1).filter(|header| header.contains(':'));
+        let header = words
+            .get(at + 1)
+            .filter(|header| header.contains(':') || header.starts_with('@'));
         headers.push(
             header
                 .ok_or("--header needs a name and a value, as in --header 'Cookie: a=1'.")?

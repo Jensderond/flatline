@@ -66,7 +66,11 @@ fn finds_a_small_gain_that_the_drift_hides() {
 fn only_loads_that_took_turns_have_rounds() {
     let six = drifting(100.0, 6);
     assert_eq!(rounds(&six, &six[..5]), None);
-    assert_eq!(rounds(&six[..1], &six[..1]), None);
+    // One round has figures, but never says faster or slower.
+    assert_eq!(
+        rounds(&six[..1], &drifting(50.0, 1)).unwrap().verdict(),
+        Verdict::NoDifference
+    );
     let plain: Vec<&[f64]> = six.iter().map(Vec::as_slice).collect();
     let (before, after) = (side(&plain, 0), side(&plain, 100));
     // Of two captures: the rounds have the same numbers, but aren't of the same moment.
@@ -119,4 +123,41 @@ fn all_pages_together_count_as_one_sign_for_each_round() {
     let all = AllPages::of(&pages.iter().collect::<Vec<_>>()).unwrap();
     assert_eq!(all.verdict, Verdict::NoDifference);
     assert_eq!(AllPages::of(&[]), None);
+}
+
+#[test]
+fn a_side_with_more_loads_has_no_advantage() {
+    // The first load of each round takes as long on both sides. One side also has two later ones, which are quicker.
+    let one = vec![vec![100.0]; 6];
+    let three = vec![vec![100.0, 80.0, 90.0]; 6];
+    for (before, after) in [(&one, &three), (&three, &one)] {
+        let found = rounds(before, after).unwrap();
+        assert_eq!(found.ratios, [1.0; 6]);
+        assert_eq!(found.verdict(), Verdict::NoDifference);
+    }
+}
+
+#[test]
+fn sides_that_only_touch_are_not_in_turns() {
+    let at = |moments: &[u64]| -> Vec<Load> {
+        let one = side(&[&[100.0]], 0).remove(0);
+        moments
+            .iter()
+            .map(|at| Load {
+                started_at_ms: Some(*at),
+                ..one.clone()
+            })
+            .collect()
+    };
+    for (before, after, is) in [
+        (&[1, 4, 5, 8][..], &[2, 3, 6, 7][..], true), // A B B A A B B A
+        (&[1, 3, 5, 7], &[2, 4, 6, 8], true),
+        (&[1, 2, 7, 8], &[3, 4, 5, 6], true),
+        (&[1, 2, 3, 5], &[4, 6, 7, 8], false),
+        (&[1, 2, 3, 4], &[5, 6, 7, 8], false),
+        (&[1], &[2], true),
+        (&[], &[2], false),
+    ] {
+        assert_eq!(in_turns(&at(before), &at(after)), is, "{before:?} {after:?}");
+    }
 }

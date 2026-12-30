@@ -23,18 +23,24 @@ impl Rounds {
     /// that were made at another time say nothing about each other's rounds.
     pub fn of(before: &[Load], after: &[Load]) -> Option<Self> {
         let (before, after) = (by_round(before)?, by_round(after)?);
-        if before.len() < 2 || !before.keys().eq(after.keys()) {
+        if before.is_empty() || !before.keys().eq(after.keys()) {
             return None;
         }
-        let mut last = 0;
+        let (mut last, mut quickest_before, mut quickest_after) = (0, Vec::new(), Vec::new());
         for (was, now) in before.values().zip(after.values()) {
-            if was.first.min(now.first) <= last {
+            // Both are in the order in which they were loaded.
+            if was[0].0.min(now[0].0) <= last {
                 return None;
             }
-            last = was.last.max(now.last);
+            last = was[was.len() - 1].0.max(now[now.len() - 1].0);
+            // The quickest of three is quicker than the quickest of one without any change, so as many of both.
+            let as_many = was.len().min(now.len());
+            let quickest =
+                |loads: &[(u64, f64)]| loads[..as_many].iter().map(|load| load.1).fold(f64::INFINITY, f64::min);
+            quickest_before.push(quickest(was));
+            quickest_after.push(quickest(now));
         }
-        let quickest = |rounds: &BTreeMap<usize, Round>| rounds.values().map(|round| round.quickest_ms).collect();
-        let (before, after): (Vec<f64>, Vec<f64>) = (quickest(&before), quickest(&after));
+        let (before, after) = (quickest_before, quickest_after);
         Some(Self {
             ratios: before.iter().zip(&after).map(|(was, now)| now / was).collect(),
             before_ms: middle(before)?,
@@ -97,28 +103,16 @@ fn verdict(ratios: &[f64]) -> Verdict {
     }
 }
 
-struct Round {
-    quickest_ms: f64,
-    /// When its loads started.
-    first: u64,
-    last: u64,
-}
-
-fn by_round(loads: &[Load]) -> Option<BTreeMap<usize, Round>> {
-    let mut rounds: BTreeMap<usize, Round> = BTreeMap::new();
+/// When the loads of each round started and how long they took, in the order in which they were loaded.
+fn by_round(loads: &[Load]) -> Option<BTreeMap<usize, Vec<(u64, f64)>>> {
+    let mut rounds: BTreeMap<usize, Vec<(u64, f64)>> = BTreeMap::new();
     for load in loads {
         let started = load.started_at_ms?;
-        let round = rounds.entry(load.round?).or_insert(Round {
-            quickest_ms: f64::INFINITY,
-            first: u64::MAX,
-            last: 0,
-        });
-        round.quickest_ms = round.quickest_ms.min(load.duration_ms);
-        round.first = round.first.min(started);
-        round.last = round.last.max(started);
+        rounds.entry(load.round?).or_default().push((started, load.duration_ms));
     }
+    rounds.values_mut().for_each(|round| round.sort_by_key(|load| load.0));
     // One of 0 ms can't be compared.
-    rounds.values().all(|round| round.quickest_ms > 0.0).then_some(rounds)
+    loads.iter().all(|load| load.duration_ms > 0.0).then_some(rounds)
 }
 
 /// Of an even number the average of the two.

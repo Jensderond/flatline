@@ -9,13 +9,14 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flatline_core::texts::time;
-use flatline_core::{Jaeger, Load, Request, SavedPage, SavedSet, Sets, Site};
+use flatline_core::texts::{counted, time};
+use flatline_core::{Jaeger, Load, Request, SavedPage, SavedSet, Sets, Site, limits};
 use serde_json::json;
 
-use crate::ask::{self, Compare, Page};
+use crate::ask::{self, Compare, Page, Pair};
 use crate::pages::{self, LeftOut, SetPair, in_parallel};
 use crate::print::pages as print;
+use crate::versions::{self, Side, Versions, shell};
 
 pub const LOADS: usize = 3;
 /// The first loads after a switch fill caches. With one, the first that counts is often still slower.
@@ -46,40 +47,13 @@ pub struct Asked {
     pub json: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Before,
-    After,
-}
-
-impl Side {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Before => "before",
-            Self::After => "after",
-        }
-    }
-}
-
-/// Which side comes when: each round has both, and starts with the one that the last round ended with. The very last is the
-/// version after the change, so that the site ends on it.
-fn turns(rounds: usize) -> Vec<(usize, Side)> {
-    let sides = |round: usize| match (rounds - round) % 2 {
-        1 => [Side::Before, Side::After],
-        _ => [Side::After, Side::Before],
-    };
-    (0..rounds)
-        .flat_map(|round| sides(round).map(|side| (round, side)))
-        .collect()
-}
-
 pub fn run(asked: &Asked) -> Result<String, String> {
     let (project, jaeger) = ask::open(&asked.project)?;
     if let Some(problem) = project.problem() {
         return Err(ask::notice(problem, Some(&project)));
     }
     let sets = Sets::of_user().ok_or("without a home folder nothing can be saved.")?;
-    let names = [Side::Before, Side::After].map(|side| format!("{}-{}", asked.name, side.name()));
+    let names = Side::BOTH.map(|side| format!("{}-{}", asked.name, side.name()));
     if let Some(name) = names.iter().find(|name| sets.exists(&project.name, name))
         && !asked.replace
     {
@@ -91,6 +65,13 @@ pub fn run(asked: &Asked) -> Result<String, String> {
         .url
         .as_deref()
         .ok_or("DDEV doesn’t say what the address of this project is.")?;
+    if let Some(why) = [&asked.before, &asked.after]
+        .into_iter()
+        .find_map(|command| versions::refuse(command))
+    {
+        return Err(why);
+    }
+    let headers = headers(&asked.headers)?;
     let addresses = addresses(asked, &jaeger, site)?;
     for address in &addresses {
         is_on_this_computer(address)?;
@@ -110,6 +91,7 @@ pub fn run(asked: &Asked) -> Result<String, String> {
         jaeger: &jaeger,
         site: project.site(),
         root: &project.root,
+        headers,
         pages: addresses
             .iter()
             .map(|address| Measured {
@@ -119,20 +101,26 @@ pub fn run(asked: &Asked) -> Result<String, String> {
             .collect(),
         // Without a name on the disk, so that nothing is left of it, however this ends.
         traces: tempfile::tempfile().map_err(|error| format!("no temporary file can be made: {error}"))?,
-        said: [Vec::new(), Vec::new()],
         rounds: 0,
     };
-    let result = work.all();
+    let mut versions = Versions::new(&asked.before, &asked.after, &project.root, &STOPPED);
+    versions.check = asked.check.as_deref();
+    versions.wait = Duration::from_secs(asked.wait as u64);
+    say(&work.plan());
+    let (rounds, result) = versions.take_turns(asked.rounds, |round, side, is_new| work.turn(round, side, is_new));
+    work.rounds = rounds;
+    // Before anything else can fail.
+    let ends = versions.end();
     let Err(why) = result else {
         let left_out = work.save(&sets, &project.name, &names)?;
-        return answer(asked, &names, &work, left_out);
+        let mut notes: Vec<String> = versions.checked().into_iter().chain(ends.err()).collect();
+        notes.extend(work.lost());
+        return answer(asked, &names, left_out, notes);
     };
-
-    // The site may be on either version now, or halfway.
-    let ends = match shell(&asked.after, &project.root, None) {
-        Ok(_) => "The site is on the version after the change.".to_owned(),
-        Err(problem) if why.contains(&problem) => "Look which version your site is on now.".to_owned(),
-        Err(problem) => format!("Look which version your site is on now. {problem}"),
+    let ends = match ends {
+        // It says the same as why this ended.
+        Err(problem) if problem.ends_with(why.as_str()) => "Look which version your site is on now.".to_owned(),
+        Ok(said) | Err(said) => said,
     };
     if work.rounds == 0 {
         return Err(format!("{why}\nNothing is saved. {ends}"));
@@ -163,7 +151,7 @@ fn partial_names(name: &str, exists: impl Fn(&str) -> bool) -> [String; 2] {
         } else {
             format!("-{number}")
         };
-        [Side::Before, Side::After].map(|side| format!("{name}-partial{number}-{}", side.name()))
+        Side::BOTH.map(|side| format!("{name}-partial{number}-{}", side.name()))
     };
     let free = (1..1000)
         .map(names)
@@ -171,7 +159,12 @@ fn partial_names(name: &str, exists: impl Fn(&str) -> bool) -> [String; 2] {
     free.unwrap_or_else(|| names(1))
 }
 
-fn answer(asked: &Asked, names: &[String; 2], work: &Work, left_out: Vec<LeftOut>) -> Result<String, String> {
+fn answer(
+    asked: &Asked,
+    names: &[String; 2],
+    left_out: Vec<LeftOut>,
+    mut notes: Vec<String>,
+) -> Result<String, String> {
     let set = |name: &String| ask::Side::Set(name.clone());
     let mut pair = pages::pair_of(&Compare {
         project: asked.project.clone(),
@@ -181,13 +174,7 @@ fn answer(asked: &Asked, names: &[String; 2], work: &Work, left_out: Vec<LeftOut
         json: asked.json,
     })?;
     pair.left_out.extend(left_out);
-    let notes: Vec<String> = [
-        work.checked(),
-        asked.unchanged.as_ref().map(|page| unchanged(&pair, page)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    notes.extend(asked.unchanged.as_ref().map(|page| unchanged(&pair, page)));
     if asked.json {
         let mut value = pair.json();
         value["notes"] = json!(notes);
@@ -205,6 +192,10 @@ fn answer(asked: &Asked, names: &[String; 2], work: &Work, left_out: Vec<LeftOut
     Ok(text)
 }
 
+fn asked_rounds(page: &Pair) -> usize {
+    page.rounds().map_or(0, |rounds| rounds.ratios.len())
+}
+
 /// What became of the page that the change doesn't touch.
 fn unchanged(pair: &SetPair, page: &Page) -> String {
     let one = match pages::only(pair, page) {
@@ -218,8 +209,10 @@ fn unchanged(pair: &SetPair, page: &Page) -> String {
             "Careful: {name} shouldn’t change, but it is {} in every round. So something else differs between the two sides too, and a difference like that on other pages says nothing.",
             one.result.headline
         )
+    } else if asked_rounds(one) < limits::ROUNDS {
+        format!("{name} shouldn’t change, but this is too few rounds to tell.")
     } else {
-        format!("{name}, which shouldn’t change, has no clear difference either.")
+        format!("{name}, which shouldn’t change, has no clear difference.")
     }
 }
 
@@ -251,6 +244,28 @@ fn addresses(asked: &Asked, jaeger: &Jaeger, site: &str) -> Result<Vec<String>, 
         }
     }
     Ok(addresses)
+}
+
+/// `@file` stands for the lines of that file, so that a cookie stays out of the history of the shell.
+fn headers(typed: &[String]) -> Result<Vec<String>, String> {
+    let mut headers = Vec::new();
+    for header in typed {
+        let Some(file) = header.strip_prefix('@') else {
+            headers.push(header.clone());
+            continue;
+        };
+        let text = std::fs::read_to_string(file).map_err(|error| format!("{file} can’t be read: {error}"))?;
+        let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        for line in lines {
+            if !line.contains(':') {
+                return Err(format!(
+                    "{file} needs a name and a value on each line, as in Cookie: a=1."
+                ));
+            }
+            headers.push(line.to_owned());
+        }
+    }
+    Ok(headers)
 }
 
 /// One on each line. What stands before it, such as a name, doesn't count.
@@ -296,8 +311,7 @@ struct Work<'a> {
     pages: Vec<Measured>,
     /// What Jaeger sent for each load. Of each page and side only one is kept, and which is only clear at the end.
     traces: File,
-    /// What `--check` printed on each side.
-    said: [Vec<String>; 2],
+    headers: Vec<String>,
     /// How many are complete.
     rounds: usize,
 }
@@ -306,6 +320,8 @@ struct Work<'a> {
 struct Measured {
     address: String,
     loads: [Vec<One>; 2],
+    /// Of each side: how many loads are lost, and why the last of them.
+    lost: [usize; 2],
     problem: Option<String>,
     /// The change doesn't touch it, so it doesn't count in what is said about all pages.
     unchanged: bool,
@@ -324,6 +340,7 @@ impl Measured {
         Self {
             address: address.to_owned(),
             loads: [Vec::new(), Vec::new()],
+            lost: [0, 0],
             problem: None,
             unchanged: false,
         }
@@ -340,76 +357,44 @@ struct Waiting {
 const READ_AFTER: usize = 40;
 
 impl Work<'_> {
-    fn all(&mut self) -> Result<(), String> {
+    /// Said at the start, because this can take minutes.
+    fn plan(&self) -> String {
         let asked = self.asked;
-        let turns = turns(asked.rounds);
-        let mut is_on = None;
-        for (at, (round, side)) in turns.iter().copied().enumerate() {
-            if is_on != Some(side) {
-                self.switch_to(side)?;
-                for _ in 0..asked.warm {
-                    for page in 0..self.pages.len() {
-                        self.load(page, None)?;
-                    }
+        // Both sides count, and each switch warms up. One switch for each round, and one to start with.
+        let loads = self.pages.len() * (asked.rounds * 2 * asked.loads + (asked.rounds + 1) * asked.warm);
+        format!(
+            "{} in {}: {} in all.",
+            counted(self.pages.len(), "page", "pages"),
+            counted(asked.rounds, "round", "rounds"),
+            counted(loads, "load", "loads")
+        )
+    }
+
+    fn turn(&mut self, round: usize, side: Side, is_new: bool) -> Result<(), String> {
+        if is_new {
+            for _ in 0..self.asked.warm {
+                for page in 0..self.pages.len() {
+                    self.load(page, None, round, side)?;
                 }
-                is_on = Some(side);
-            }
-            self.block(round, side)?;
-            if turns.get(at + 1).is_none_or(|next| next.0 != round) {
-                self.rounds = round + 1;
             }
         }
-        Ok(())
+        self.block(round, side)
     }
 
-    fn switch_to(&mut self, side: Side) -> Result<(), String> {
-        let command = match side {
-            Side::Before => &self.asked.before,
-            Side::After => &self.asked.after,
+    /// Loads that aren't in the figures.
+    fn lost(&self) -> Vec<String> {
+        let all = self.rounds * self.asked.loads;
+        let of_page = |page: &Measured| {
+            let [before, after] = page.lost;
+            (before + after > 0).then(|| {
+                format!(
+                    "Of {} {before} of {all} loads before the change and {after} of {all} after it are left out: {} Each round compares as many loads of both sides.",
+                    pages::name(&request_for(&page.address)),
+                    page.problem.as_deref().unwrap_or_default()
+                )
+            })
         };
-        let switched = shell(command, self.root, None);
-        is_stopped()?;
-        switched?;
-        wait(Duration::from_secs(self.asked.wait as u64))?;
-        if let Some(check) = &self.asked.check {
-            let said = shell(check, self.root, None);
-            is_stopped()?;
-            let said = said?;
-            let known = &mut self.said[side as usize];
-            if !known.contains(&said) {
-                known.push(said);
-            }
-            if let Some(problem) = self
-                .checked()
-                .filter(|_| self.rounds == 0 && !self.said.iter().any(Vec::is_empty))
-            {
-                say(&problem);
-            }
-        }
-        Ok(())
-    }
-
-    /// What `--check` says about the two sides.
-    fn checked(&self) -> Option<String> {
-        let [before, after] = &self.said;
-        let one = |said: &[String]| said.join(" / ").replace('\n', " ");
-        match (before.as_slice(), after.as_slice()) {
-            ([], _) | (_, []) => None,
-            ([was], [now]) if was != now => Some(format!(
-                "The check says before: {}, after: {}.",
-                one(before),
-                one(after)
-            )),
-            ([was], [now]) if was == now => Some(format!(
-                "Careful: the check says the same on both sides: {}. Did the commands switch anything?",
-                one(before)
-            )),
-            _ => Some(format!(
-                "Careful: the check doesn’t say the same each time. Before: {}. After: {}.",
-                one(before),
-                one(after)
-            )),
-        }
+        self.pages.iter().filter_map(of_page).collect()
     }
 
     fn block(&mut self, round: usize, side: Side) -> Result<(), String> {
@@ -417,7 +402,7 @@ impl Work<'_> {
         for _ in 0..self.asked.loads {
             for page in 0..self.pages.len() {
                 let id = new_id()?;
-                self.load(page, Some(&id))?;
+                self.load(page, Some(&id), round, side)?;
                 waiting.push(Waiting { page, id });
                 if waiting.len() >= READ_AFTER {
                     self.read(&mut waiting, round, side)?;
@@ -457,7 +442,7 @@ impl Work<'_> {
     }
 
     /// Without an ID the add-on makes no trace of it.
-    fn load(&self, page: usize, id: Option<&str>) -> Result<(), String> {
+    fn load(&self, page: usize, id: Option<&str>, round: usize, side: Side) -> Result<(), String> {
         let address = &self.pages[page].address;
         if let Some(command) = &self.asked.before_each {
             let result = shell(command, self.root, Some(address));
@@ -471,10 +456,17 @@ impl Work<'_> {
                 format!("traceparent: 00-{id}-{}-00", &id[..16])
             }
         };
-        let status = fetch(address, &traceparent, &self.asked.headers)?;
+        let status = fetch(address, &traceparent, &self.headers)?;
         if (300..400).contains(&status) {
             return Err(format!(
                 "{address} answers with {status}, which leads to another address. Give that one, or log in with --header 'Cookie: …'."
+            ));
+        }
+        // Later on it is one odd load, which `lacks` names. That a page isn't there can be what someone wants to measure.
+        if round == 0 && status >= 400 && ![404, 410].contains(&status) {
+            return Err(format!(
+                "{address} answers with status {status} {} the change, so this would measure an error page. If it needs a login: --header 'Cookie: …'.",
+                side.name()
             ));
         }
         Ok(())
@@ -498,7 +490,10 @@ impl Work<'_> {
         for (one, result) in std::mem::take(waiting).into_iter().zip(read) {
             let page = &mut self.pages[one.page];
             match result {
-                Err(why) => page.problem = Some(why),
+                Err(why) => {
+                    page.problem = Some(why);
+                    page.lost[side as usize] += 1;
+                }
                 Ok((load, request, json)) => {
                     let start = self.traces.seek(SeekFrom::End(0)).map_err(|error| error.to_string())?;
                     self.traces
@@ -594,7 +589,7 @@ fn request_for(address: &str) -> Request {
 impl Measured {
     /// Why it can't be compared, if so.
     fn lacks(&self, rounds: usize) -> Option<String> {
-        for (side, loads) in [Side::Before, Side::After].into_iter().zip(&self.loads) {
+        for (side, loads) in Side::BOTH.into_iter().zip(&self.loads) {
             let is_missing = |round: &usize| !loads.iter().any(|one| one.load.round == Some(*round));
             if let Some(round) = (0..rounds).find(is_missing) {
                 let why = self.problem.as_deref().unwrap_or("it wasn’t loaded.");
@@ -620,28 +615,6 @@ impl Measured {
 }
 
 // ---------------------------------------------------------------- programs
-
-/// Runs what the user typed in the folder of the project, and returns what it printed. Flatline itself can be started from
-/// anywhere, and `git switch` must never reach another repository.
-fn shell(command: &str, folder: &Path, address: Option<&str>) -> Result<String, String> {
-    let mut shell = Command::new("/bin/sh");
-    shell.arg("-c").arg(command).current_dir(folder).stdin(Stdio::null());
-    if let Some(address) = address {
-        shell.env("FLATLINE_URL", address);
-    }
-    let output = shell
-        .output()
-        .map_err(|error| format!("“{command}” can’t be run: {error}"))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
-    }
-    let said = [&output.stdout, &output.stderr]
-        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_owned())
-        .join("\n");
-    let lines: Vec<&str> = said.trim().lines().collect();
-    let last = lines[lines.len().saturating_sub(10)..].join("\n  ");
-    Err(format!("“{command}” failed ({}).\n  {last}", output.status))
-}
 
 /// Asks for the page and returns the status of the answer.
 fn fetch(address: &str, traceparent: &str, headers: &[String]) -> Result<u16, String> {
@@ -711,7 +684,7 @@ fn busy() -> Option<String> {
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
 /// The site has to end on the version after the change, and complete rounds are worth keeping: also when the terminal is
-/// closed, or a script has waited long enough. A second signal ends at once.
+/// closed, or a script has waited long enough. Those signals can come more than once, so only a second Ctrl-C ends at once.
 fn stop_on_interrupt() {
     use tokio::signal::unix::{SignalKind, signal};
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
@@ -722,16 +695,19 @@ fn stop_on_interrupt() {
             let [Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)] = kinds.map(signal) else {
                 return;
             };
+            let mut by_hand = 0;
             loop {
                 tokio::select! {
-                    _ = interrupt.recv() => {}
+                    _ = interrupt.recv() => by_hand += 1,
                     _ = terminate.recv() => {}
                     _ = hangup.recv() => {}
                 }
-                if STOPPED.swap(true, Ordering::Relaxed) {
+                if by_hand > 1 {
                     std::process::exit(130);
                 }
-                say("\nStopping. Ctrl-C again ends at once, and leaves the site as it is.");
+                if !STOPPED.swap(true, Ordering::Relaxed) {
+                    say("\nStopping: first the command or page that is busy, and then the switch to the version after the change. Ctrl-C again ends at once, and leaves the site as it is.");
+                }
             }
         });
     });
@@ -750,39 +726,9 @@ fn is_stopped() -> Result<(), String> {
     }
 }
 
-fn wait(time: Duration) -> Result<(), String> {
-    let end = std::time::Instant::now() + time;
-    while std::time::Instant::now() < end {
-        is_stopped()?;
-        std::thread::sleep(Duration::from_millis(100).min(time));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn takes_turns_and_ends_on_the_new_version() {
-        use Side::{After, Before};
-        assert_eq!(turns(1), [(0, Before), (0, After)]);
-        assert_eq!(turns(2), [(0, After), (0, Before), (1, Before), (1, After)]);
-        for rounds in 1..9 {
-            let turns = turns(rounds);
-            assert_eq!(turns.last(), Some(&(rounds - 1, After)));
-            let sides: Vec<Side> = turns.iter().map(|(_, side)| *side).collect();
-            // Each round has both, and between two rounds nothing is switched.
-            assert!(sides.chunks(2).all(|round| round[0] != round[1]));
-            assert!(
-                sides[1..]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .all(|between| between[0] == between[1])
-            );
-        }
-    }
 
     #[test]
     fn reads_a_file_with_pages() {
@@ -834,27 +780,6 @@ mod tests {
             text.contains("header = \"Cookie: a=\\\"1\\\\\\\" output = \\\"/x\\\"\"\n"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn tells_why_a_command_failed() {
-        let here = Path::new("/");
-        assert_eq!(
-            shell("echo $FLATLINE_URL", here, Some("https://a.test/")).as_deref(),
-            Ok("https://a.test/")
-        );
-        let why = shell("echo out; echo wrong >&2; exit 3", here, None).unwrap_err();
-        assert!(
-            why.contains("exit 3") && why.contains("wrong") && why.contains("status: 3"),
-            "{why}"
-        );
-    }
-
-    #[test]
-    fn commands_run_in_the_folder_of_the_project() {
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path().canonicalize().unwrap();
-        assert_eq!(shell("pwd -P", &folder, None).as_deref(), Ok(folder.to_str().unwrap()));
     }
 
     #[test]
@@ -912,5 +837,18 @@ mod tests {
             pages::name(&request_for("https://shop.ddev.site:8443/news?page=2")),
             "shop.ddev.site/news?page=2"
         );
+    }
+
+    #[test]
+    fn reads_headers_from_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("headers");
+        std::fs::write(&file, "Cookie: a=1\n\nX-A: b\n").unwrap();
+        let typed = [format!("@{}", file.display()), "X-B: c".to_owned()];
+        assert_eq!(headers(&typed).unwrap(), ["Cookie: a=1", "X-A: b", "X-B: c"]);
+        std::fs::write(&file, "secret").unwrap();
+        // The text of the file isn't in the message.
+        assert!(!headers(&typed).unwrap_err().contains("secret"));
+        assert!(headers(&["@/none".to_owned()]).unwrap_err().contains("can’t be read"));
     }
 }

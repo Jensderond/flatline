@@ -363,7 +363,9 @@ impl Finder<'_> {
             self.query_finding(kind, &rows, Some((found.rounds, bursts)));
         }
         for i in (0..model.statements.len()).filter(|i| !done[*i]) {
-            let mut duplicates = model.same_queries(i);
+            // Taking the same lock again after it was released is no question that has an answer to keep.
+            let is_lock = sql::is_lock(&model.statements[i].normalized);
+            let mut duplicates = if is_lock { Vec::new() } else { model.same_queries(i) };
             duplicates.retain(|same| same.len() >= limits::DUPLICATE_QUERY);
             let in_duplicate: HashSet<usize> = duplicates.iter().flatten().map(|query| query.span).collect();
             for same in duplicates {
@@ -701,7 +703,7 @@ impl Finder<'_> {
             .flatten()
             .map(|template| template.count)
             .sum();
-        if request.status != Some(404) || !request.is_for_file() || renders < limits::TEMPLATE_RENDERS {
+        if request.status != Some(404) || !request.is_by_itself() || renders < limits::TEMPLATE_RENDERS {
             return;
         }
         let evidence = Evidence::MissingFile {

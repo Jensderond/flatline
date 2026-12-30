@@ -403,10 +403,21 @@ impl Request {
         format!("{}{}", self.host.as_deref().unwrap_or_default(), self.address())
     }
 
-    /// Whether it asks for a file, such as `/uploads/a.jpg` or `/.env`, and not for a page.
-    pub(crate) fn is_for_file(&self) -> bool {
+    /// Whether it asks for what browsers and scanners ask by themselves, such as `/uploads/a.jpg`, `/.env` or `/wp-login.php`.
+    /// Not for a document: someone can have clicked an old link to it.
+    pub(crate) fn is_by_itself(&self) -> bool {
+        const PROBED: [&str; 15] = [
+            "php", "asp", "aspx", "jsp", "cgi", "env", "ini", "conf", "cfg", "sql", "bak", "old", "log", "yml", "sh",
+        ];
         let hidden = |part: &str| part.len() > 1 && part.starts_with('.') && part != ".well-known";
-        self.method == "GET" && (is_file(&self.path) || self.path.split('/').any(hidden))
+        let last = self.path.rsplit('/').next().unwrap_or_default();
+        let extension = last
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+        self.method == "GET"
+            && (self.media().is_some()
+                || self.path.split('/').any(hidden)
+                || extension.is_some_and(|extension| PROBED.contains(&extension.as_str())))
     }
 
     /// Whether this new request takes the place of the one on screen: a page load, a request that fails, or

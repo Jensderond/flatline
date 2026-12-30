@@ -402,7 +402,7 @@ fn why(finding: &Finding, names: &Names, context: &Context) -> String {
             }
         }
         Evidence::MissingFile { renders, .. } => format!(
-            "Nothing is at this address, and it looks like one of a file. The site still renders {} templates to say so, which takes {cost}. Browsers and scanners that ask for a file show nobody that page.",
+            "Nothing is at this address, and it looks like one of a file. The site still renders {} templates to say so, which takes {cost}. Browsers and scanners ask for such addresses by themselves, so hardly anyone sees that page.",
             count(*renders)
         ),
         Evidence::Page { bytes } => format!(

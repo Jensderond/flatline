@@ -813,17 +813,47 @@ mod tests {
             pair_up(&asked(Some("after")), before, after, Vec::new()).unwrap_or_else(|why| panic!("{why}"))
         };
         let first = |pair: &SetPair| print::verdict(pair).lines().next().unwrap().to_owned();
-        assert!(first(&pair(false)).starts_with("No clear difference over all pages"));
+        assert!(first(&pair(false)).starts_with("No clear difference for the typical page"));
         assert_eq!(
             first(&pair(true)),
-            "Faster over all pages: in all 6 rounds, and by 1.7% for the typical page (17 ms)."
+            "The typical page is faster: in all 6 rounds, by about 1.7% (17 ms)."
         );
 
         // The typical page is a bit faster, but a slow one takes more than that away.
         let before = vec![turns("/a", "a", 100, 0), turns("/bb", "a", 1000, 0)];
         let after = vec![turns("/a", "b", 90, 500), turns("/bb", "b", 1050, 500)];
         let pair = pair_up(&asked(Some("after")), before, after, Vec::new()).unwrap_or_else(|why| panic!("{why}"));
-        assert!(first(&pair).ends_with("2.5% for the typical page."), "{}", first(&pair));
+        assert!(first(&pair).ends_with("by about 2.5%."), "{}", first(&pair));
+    }
+
+    #[test]
+    fn names_the_pages_that_got_slower_and_those_that_are_an_error() {
+        let failed = |path: &str, name: &str, times: [u64; 3], status: u16| {
+            let mut side = loads(path, name, 3, times);
+            side.middle.request.status = Some(status);
+            side
+        };
+        let before = vec![
+            loads("/a", "a", 3, [100, 101, 102]),
+            loads("/bb", "a", 3, [100, 101, 102]),
+            failed("/ccc", "a", [5, 6, 7], 403),
+        ];
+        let after = vec![
+            loads("/a", "b", 3, [50, 51, 52]),
+            loads("/bb", "b", 3, [200, 201, 202]),
+            failed("/ccc", "b", [5, 6, 7], 403),
+        ];
+        let pair = pair_up(&asked(Some("after")), before, after, Vec::new()).unwrap_or_else(|why| panic!("{why}"));
+        let text = print::comparison(&pair);
+        for part in [
+            "Slower on 1 of 3 pages, faster on 1. Slower: lab.test/bb.\n",
+            "chance alone does that on 1 page in 10",
+            "Answers with status 403 on both sides",
+        ] {
+            assert!(text.contains(part), "{part:?} isn’t in\n{text}");
+        }
+        assert!(pair.pages[2].text().contains("Both answer with status 403"));
+        assert!(!pair.pages[0].text().contains("status"));
     }
 
     #[test]

@@ -1871,17 +1871,36 @@ fn a_missing_file_needs_no_whole_page() {
             .cloned();
         found.map(|finding| (finding.why, finding.cost_ms))
     };
-    for path in ["/uploads/a.jpg", "/.env", "/.git/config", "/wp-content/x.css"] {
+    for path in [
+        "/uploads/a.jpg",
+        "/.env",
+        "/.git/config",
+        "/wp-content/x.css",
+        "/wp-login.php",
+    ] {
         let (why, cost) = play(path, 404, 25).unwrap_or_else(|| panic!("{path}"));
         assert!(why.contains("25 templates") && close(cost, 25.0), "{why} {cost}");
     }
     // A page that a visitor can want, a short answer, and a file that is there.
     for (path, status, renders) in [
         ("/news/old", 404, 25),
+        ("/blog/new-in-5.3", 404, 25),
+        ("/downloads/manual.pdf", 404, 25),
         ("/a.jpg", 404, 3),
         ("/a.jpg", 200, 25),
         ("/.well-known/x", 404, 25),
     ] {
         assert_eq!(play(path, status, renders), None, "{path}");
     }
+}
+
+#[test]
+fn the_same_lock_twice_is_no_duplicate_query() {
+    let r = request(|r| {
+        for _ in 0..2 {
+            r.query("SELECT GET_LOCK('sync', 5)", 0.1);
+            r.query("SELECT RELEASE_LOCK('sync')", 0.1);
+        }
+    });
+    assert_eq!(r.analyze().findings, []);
 }

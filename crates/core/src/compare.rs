@@ -673,11 +673,15 @@ impl Comparison {
     pub fn of_sets(mut self, before: &[Load], after: &[Load]) -> Self {
         const ENOUGH: usize = 3;
         let (loads_before, loads_after) = (before.len(), after.len());
-        if self.other_outcome || (loads_before, loads_after) == (1, 1) {
+        let rounds = Rounds::of(before, after);
+        if self.other_outcome || (loads_before, loads_after) == (1, 1) && rounds.is_none() {
             return self;
         }
         let (was, now) = (&before[(loads_before - 1) / 2], &after[(loads_after - 1) / 2]);
         self.counts = counts(before, after, was, now);
+        if let Some(rounds) = rounds {
+            return self.of_rounds(&rounds);
+        }
         if loads_before.min(loads_after) < ENOUGH {
             "Give at least 3 loads of each side to tell a real difference in time from noise."
                 .clone_into(&mut self.note);
@@ -685,9 +689,6 @@ impl Comparison {
         }
         if let Some(noise) = self.summary.find(" A difference of ") {
             self.summary.truncate(noise);
-        }
-        if let Some(rounds) = Rounds::of(before, after) {
-            return self.of_rounds(&rounds);
         }
         let ms = |load: &Load| load.duration_ms;
         let overlap = ms(&before[0]) <= ms(&after[loads_after - 1]) && ms(&after[0]) <= ms(&before[loads_before - 1]);
@@ -706,13 +707,16 @@ impl Comparison {
         } else if in_turns(before, after) {
             "The times of both sides don’t overlap, so the difference in time is probably real."
         } else {
-            "The times of both sides don’t overlap, but all loads of one side came first. So something else that the computer was doing can explain the difference too. `flatline capture` loads both sides in turns."
+            "The times of both sides don’t overlap, but most loads of one side came before those of the other. So something else that the computer was doing can explain the difference too. `flatline capture` loads both sides in turns."
         };
         self.note = format!("{why} The figures are of the loads in the middle.");
         self
     }
 
     fn of_rounds(mut self, rounds: &Rounds) -> Self {
+        if let Some(noise) = self.summary.find(" A difference of ") {
+            self.summary.truncate(noise);
+        }
         let (was, now, all) = (rounds.before_ms, rounds.after_ms, rounds.ratios.len());
         self.verdict = rounds.verdict();
         self.headline = match self.verdict {
@@ -751,15 +755,29 @@ impl Comparison {
     }
 }
 
-/// Whether neither side was over before the other started. Unknown is no.
+/// Whether what else the computer did fell on both sides alike: on average they were loaded at about the same moment. That some
+/// loads of one side came between those of the other isn't enough. Unknown is no.
 pub fn in_turns(before: &[Load], after: &[Load]) -> bool {
-    let times = |loads: &[Load]| -> Option<(u64, u64)> {
-        let all: Vec<u64> = loads.iter().map(|load| load.started_at_ms).collect::<Option<_>>()?;
-        Some((*all.iter().min()?, *all.iter().max()?))
+    let sides = before
+        .iter()
+        .map(|load| (load, false))
+        .chain(after.iter().map(|load| (load, true)));
+    let times: Option<Vec<(u64, bool)>> = sides
+        .map(|(load, is_after)| Some((load.started_at_ms?, is_after)))
+        .collect();
+    let Some(mut times) = times.filter(|_| !before.is_empty() && !after.is_empty()) else {
+        return false;
     };
-    times(before)
-        .zip(times(after))
-        .is_some_and(|(was, now)| was.0 < now.1 && now.0 < was.1)
+    times.sort_unstable();
+    let place = |of_after: bool, loads: usize| {
+        let places = times
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, is_after))| *is_after == of_after);
+        places.map(|(at, _)| at).sum::<usize>() as f64 / loads as f64
+    };
+    let apart = (place(false, before.len()) - place(true, after.len())).abs();
+    apart <= (times.len() as f64 * limits::SAME_MOMENT).max(1.0)
 }
 
 /// A query that didn't run as often in both requests.

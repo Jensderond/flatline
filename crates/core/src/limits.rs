@@ -100,3 +100,6 @@ pub const SAME_FIGURE: f64 = 0.01;
 pub const BEYOND_DRIFT: f64 = 0.25;
 /// Loading two versions in turns: with fewer rounds than this they agree too often by chance. With 6 that is once in 32 times.
 pub const ROUNDS: usize = 6;
+/// Two sides that were loaded by hand are in turns when they are no further apart than this part of all their loads, on average.
+/// One after the other is half of them.
+pub const SAME_MOMENT: f64 = 0.1;

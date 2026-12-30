@@ -104,15 +104,19 @@ else the computer does then slows down both sides.
 
   flatline capture <project> <name> --before <command> --after <command> [page …]
 
-The commands switch the site to each version. They run in the folder of the project, wherever you
-are. A round is one turn of both: before after, after before, and so on. The site ends on the version
-after. The pages have to be of a site on this computer. Without pages it takes every page that Jaeger
-has.
+The commands switch the site to each version, and run in the folder of the project, wherever you are.
+A round is one turn of both: before after, after before, and so on. At the end the site is on the
+version after. Without pages it takes every page that Jaeger has. They have to be on this computer.
+
+Each command runs many times, so both have to work from either version, also twice in a row. Switch
+between branches with everything committed: git switch takes uncommitted changes along to the other
+version. git stash is refused, because it could take another stash of yours.
 
   --urls pages.txt       a file with one page on each line
   --unchanged /contact   a page that the change doesn’t touch, to see whether it stays the same
   --check <command>      runs after each switch. If it prints the same twice, nothing switched
-  --header 'Cookie: …'   for pages behind a login. Can be there more than once
+  --header 'Cookie: …'   for pages behind a login. It stays in the history of your shell. @file reads
+                         headers from a file instead, one on each line
   --before-each <cmd>    runs before each load, to clear a cache. $FLATLINE_URL is the page
   --rounds 6             fewer agree by chance too often, so then it doesn’t say faster or slower
   --loads 3              in each round, of each page. The quickest one counts
@@ -123,9 +127,12 @@ has.
 
   flatline capture my-site menu --before 'git switch main' --after 'git switch menu' / /news
 
+Look first at what it says about the typical page: with 14 pages, one of them easily seems different
+by chance. A difference near the limit of 1% can be a third smaller than it says.
+
 If a switch starts work in the background, such as a queue, let the command wait until that is done.
-Both sides are saved, as menu-before and menu-after. After Ctrl-C it switches to the version after,
-and keeps the rounds that were complete as menu-partial-before and menu-partial-after.";
+Both sides are saved, as menu-before and menu-after. After Ctrl-C it finishes the command that runs,
+switches to the version after, and keeps the complete rounds as menu-partial-before and -after.";
 
 const FUNCTIONS: &str = "\
 Lists the PHP functions that take the most time of a page. That is time which no query, template or

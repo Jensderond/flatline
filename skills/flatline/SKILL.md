@@ -5,7 +5,7 @@ description: "Find out what makes a page of a local DDEV site (Craft, Laravel or
 
 # Flatline
 
-Flatline explains requests that were already recorded. It doesn't load pages itself: do that with `curl` or a
+Flatline explains requests that were already recorded. Only `flatline capture` loads pages itself. Otherwise do that with `curl` or a
 browser, wait a few seconds, and ask about them.
 
 ## Before you start
@@ -130,7 +130,7 @@ flatline capture my-site menu --before 'git switch main' --after 'git switch men
 ```
 
 - Ask first: the two commands run in the folder of the project and switch the site between versions many times, and it ends on the version after. Commit your
-  work before, or switch with a setting.
+  work before: `git switch` takes uncommitted changes along to the other version. Never use `git stash` for this.
 - A run takes a minute or more: six rounds, in which each page is loaded 3 times for each version, after 3 loads to warm up.
 - The first lines say what is certain: fewer queries, and then whether all pages together are faster in every round. Report
   "no clear difference" as that, also when most rounds went the right way.
