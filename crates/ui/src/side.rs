@@ -1,7 +1,7 @@
 //! The requests of a project, with the project itself above them.
 
 use flatline_core::{Analysis, Problem, Project, texts};
-use rune::{Color, Cx, El, ScrollSpec, Shape, Tx, col, el, row, spacer, text, text_input};
+use rune::{Color, Cx, El, ScrollSpec, Shape, Tx, col, el, memo, row, spacer, text, text_input};
 
 use crate::controls::{Look, Pressed, button, edge_right, icons, keycap, list, list_row, tile_in};
 use crate::gather::{Entry, Gathered};
@@ -411,104 +411,160 @@ fn request(
     inset: f32,
     cx: &Cx<State>,
 ) -> El {
-    let (request, totals, reds) = (&analysis.request, &analysis.totals, state.reds());
-    let on = state
-        .analysis()
-        .is_some_and(|open| open.request.trace_id == request.trace_id);
-    let active = on && state.pane == Pane::Requests;
-    let soft = color(if active { SOFT_ON } else { SOFT });
-    let roomy = is_roomy(layout) && inset == 0.0;
-    let meta = figures(meta_size(layout), 18.0, 400.0);
-    let small = |words: String| text(words).font(meta).color(soft);
-
-    let time = texts::time(totals.duration_ms);
-    let time_style = figures(14.0, 18.0, 700.0);
-    let path_style = mono(12.5, 18.0, 400.0);
-    let pinned = state.snapshot.pinned.as_ref();
-    let pinned = pinned.is_some_and(|pinned| pinned.request.trace_id == request.trace_id);
-    let room = width - inset - if pinned { 77.0 } else { 55.0 } - rune::text::measure(&time, &[], time_style, None).0;
-    let page = names::page(request);
-    // In a group they all start the same.
-    let shown = if inset > 0.0 { names::media(request) } else { &page };
-    let path = names::middle(shown, |path| rune::text::measure(path, &[], path_style, None).0 <= room);
-    let cut = path != page;
-    let path = text(path).font(path_style).color(color(INK));
-    let path = if cut { path.help(&page).label(&page) } else { path };
-    let pin = pinned.then(|| {
-        rune::icon(&icons::PIN, 13.0)
-            .color(color(SECOND))
-            .help("Pinned")
-            .label("Pinned")
-    });
-    let status = match request.status {
-        _ if request.partial => small("…".to_owned()),
-        Some(status) if status >= 400 => tile_in(reds, &status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
-        Some(status) => small(status.to_string()),
-        None => el(),
-    };
-    let queries = match totals.queries {
-        _ if analysis.too_large.is_some() => texts::spans(analysis),
-        1 => "1 query".to_owned(),
-        n => format!("{} queries", texts::count(n)),
-    };
-    let findings = match analysis.findings.iter().filter(|finding| !finding.dev).count() {
-        _ if analysis.too_large.is_some() => "too large".to_owned(),
-        _ if names::is_coming_in(analysis, cx.unix_ms()) => "coming in".to_owned(),
-        _ if request.partial => "incomplete".to_owned(),
-        0 => "no findings".to_owned(),
-        1 => "1 finding".to_owned(),
-        n => format!("{n} findings"),
-    };
-    let (age, next) = names::age(request.started_at_ms, cx.unix_ms());
+    let (request, totals) = (&analysis.request, &analysis.totals);
+    let now = cx.unix_ms();
+    let (age, next) = names::age(request.started_at_ms, now);
     cx.wake_at_unix(next);
+    let is = |other: Option<&String>| other == Some(&request.trace_id);
+    let on = is(state.request.as_ref());
+    let row = Row {
+        analysis,
+        reds: state.reds(),
+        on,
+        active: on && state.pane == Pane::Requests,
+        pinned: is(state.snapshot.pinned.as_ref().map(|pinned| &pinned.request.trace_id)),
+        coming_in: names::is_coming_in(analysis, now),
+        findings: analysis.findings.iter().filter(|finding| !finding.dev).count(),
+        age,
+        part: totals.duration_ms / slowest,
+        meta: meta_size(layout),
+        roomy: is_roomy(layout) && inset == 0.0,
+        width,
+        inset,
+    };
+    // Everything that the row shows. While an arrow key is held only two of a hundred rows change with each step.
+    let shown = (
+        (&request.method, &request.path, &request.query, request.status),
+        (
+            request.partial,
+            totals.duration_ms.to_bits(),
+            totals.queries,
+            totals.spans,
+        ),
+        (analysis.too_large.map(|count| count as u8), row.coming_in, row.findings),
+        (row.reds == Reds::LIVE, on, row.active, row.pinned, row.roomy),
+        ([row.meta, width, inset].map(f32::to_bits), row.part.to_bits()),
+        row.age.clone(),
+    );
+    memo(request.trace_id.clone(), shown, || row.view())
+}
 
-    let (id, with_menu) = (request.trace_id.clone(), request.trace_id.clone());
-    let row_ = menu::on_row(col(), move |state, tx| state.select_request(&with_menu, tx))
-        .key(id.clone())
-        .h(52.0)
-        .pl(10.0 + inset)
-        .pr(10.0)
-        .pt(7.0)
-        .radius(7.0)
-        .on_press(move |state: &mut State, tx: &mut Tx| {
-            tx.instant();
-            state.select_request(&id, tx);
-            if state.window.small.get() {
-                state.go_to_main();
-            }
-        })
-        .child(
-            row()
-                .h(18.0)
-                .gap(8.0)
-                .items_center()
-                .child(path)
-                .children(pin)
-                .child(spacer())
-                .child(
-                    text(time)
-                        .font(time_style)
-                        .color(color(if request.partial { SECOND } else { INK })),
-                ),
-        )
-        .child(
-            row()
-                .h(18.0)
-                .mt(1.0)
-                .gap(if roomy { 8.0 } else { 6.0 })
-                .items_center()
-                .children((!request.method.is_empty()).then(|| small(request.method.clone())))
-                .child(status)
-                .child(small(queries))
-                .child(small(findings))
-                .child(spacer())
-                .child(small(names::short_age(&age)).a11y_hidden()),
-        )
-        .child(bar(
-            totals.duration_ms / slowest,
+/// What there is to know for one row.
+struct Row<'a> {
+    analysis: &'a Analysis,
+    reds: Reds,
+    /// It is on screen, and the arrow keys are for this list.
+    on: bool,
+    active: bool,
+    pinned: bool,
+    coming_in: bool,
+    findings: usize,
+    age: String,
+    /// How long it took, next to the slowest one.
+    part: f64,
+    /// The size of its second line.
+    meta: f32,
+    roomy: bool,
+    width: f32,
+    inset: f32,
+}
+
+impl Row<'_> {
+    fn view(self) -> El {
+        let Self {
+            analysis,
+            reds,
+            on,
+            active,
+            pinned,
             width,
             inset,
-            if on { reds.bar } else { reds.dim },
-        ));
-    list_row(row_, "requests", on, active, SIDE_ROW_HOVER)
+            ..
+        } = self;
+        let (request, totals) = (&analysis.request, &analysis.totals);
+        let soft = color(if active { SOFT_ON } else { SOFT });
+        let meta = figures(self.meta, 18.0, 400.0);
+        let small = |words: String| text(words).font(meta).color(soft);
+
+        let time = texts::time(totals.duration_ms);
+        let time_style = figures(14.0, 18.0, 700.0);
+        let path_style = mono(12.5, 18.0, 400.0);
+        let room =
+            width - inset - if pinned { 77.0 } else { 55.0 } - rune::text::measure(&time, &[], time_style, None).0;
+        let page = names::page(request);
+        // In a group they all start the same.
+        let shown = if inset > 0.0 { names::media(request) } else { &page };
+        let path = names::middle(shown, |path| rune::text::measure(path, &[], path_style, None).0 <= room);
+        let cut = path != page;
+        let path = text(path).font(path_style).color(color(INK));
+        let path = if cut { path.help(&page).label(&page) } else { path };
+        let pin = pinned.then(|| {
+            rune::icon(&icons::PIN, 13.0)
+                .color(color(SECOND))
+                .help("Pinned")
+                .label("Pinned")
+        });
+        let status = match request.status {
+            _ if request.partial => small("…".to_owned()),
+            Some(status) if status >= 400 => tile_in(reds, &status.to_string(), ui(11.0, 15.0, 700.0), 5.0),
+            Some(status) => small(status.to_string()),
+            None => el(),
+        };
+        let queries = match totals.queries {
+            _ if analysis.too_large.is_some() => texts::spans(analysis),
+            1 => "1 query".to_owned(),
+            n => format!("{} queries", texts::count(n)),
+        };
+        let findings = match self.findings {
+            _ if analysis.too_large.is_some() => "too large".to_owned(),
+            _ if self.coming_in => "coming in".to_owned(),
+            _ if request.partial => "incomplete".to_owned(),
+            0 => "no findings".to_owned(),
+            1 => "1 finding".to_owned(),
+            n => format!("{n} findings"),
+        };
+        let (id, with_menu) = (request.trace_id.clone(), request.trace_id.clone());
+        let row_ = menu::on_row(col(), move |state, tx| state.select_request(&with_menu, tx))
+            .h(52.0)
+            .pl(10.0 + inset)
+            .pr(10.0)
+            .pt(7.0)
+            .radius(7.0)
+            .on_press(move |state: &mut State, tx: &mut Tx| {
+                tx.instant();
+                state.select_request(&id, tx);
+                if state.window.small.get() {
+                    state.go_to_main();
+                }
+            })
+            .child(
+                row()
+                    .h(18.0)
+                    .gap(8.0)
+                    .items_center()
+                    .child(path)
+                    .children(pin)
+                    .child(spacer())
+                    .child(
+                        text(time)
+                            .font(time_style)
+                            .color(color(if request.partial { SECOND } else { INK })),
+                    ),
+            )
+            .child(
+                row()
+                    .h(18.0)
+                    .mt(1.0)
+                    .gap(if self.roomy { 8.0 } else { 6.0 })
+                    .items_center()
+                    .children((!request.method.is_empty()).then(|| small(request.method.clone())))
+                    .child(status)
+                    .child(small(queries))
+                    .child(small(findings))
+                    .child(spacer())
+                    .child(small(names::short_age(&self.age)).a11y_hidden()),
+            )
+            .child(bar(self.part, width, inset, if on { reds.bar } else { reds.dim }));
+        list_row(row_, "requests", on, active, SIDE_ROW_HOVER)
+    }
 }
