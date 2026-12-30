@@ -276,7 +276,8 @@ typical page did. That way it can find a gain of a few percent.
 
 Both commands have to work from either version, also twice in a row. Commit your
 work first, and switch between branches: `git switch` takes uncommitted changes
-along, and `git stash` is refused.
+along. `git stash`, patches and `git switch -` are refused, because they do
+something else each time.
 
 `flatline capture --help` has the rest, such as pages behind a login and a page
 that shouldn't change.

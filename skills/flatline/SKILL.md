@@ -129,10 +129,13 @@ flatline compare my-site before --page /news                        # one page i
 flatline capture my-site menu --before 'git switch main' --after 'git switch menu' --check 'git branch --show-current' / /news
 ```
 
-- Ask first: the two commands run in the folder of the project and switch the site between versions many times, and it ends on the version after. Commit your
-  work before: `git switch` takes uncommitted changes along to the other version. Never use `git stash` for this.
+- Ask first: the two commands run in the folder of the project, switch the site between versions many times, and leave it on
+  the version after.
+- Both commands have to work from either version, also twice in a row. Commit your work on a branch before, and name both
+  branches: `git switch` takes uncommitted changes along to the other version. `git stash`, patches and `git switch -` are
+  refused.
 - A run takes a minute or more: six rounds, in which each page is loaded 3 times for each version, after 3 loads to warm up.
-- The first lines say what is certain: fewer queries, and then whether all pages together are faster in every round. Report
+- The first lines say what is certain: fewer queries, and then whether the typical page is faster in every round. Report
   "no clear difference" as that, also when most rounds went the right way.
 - Let the command clear caches, or wait for a queue, if the switch needs that. `--before-each` runs before each load.
 - Add `--unchanged <page>` with a page that the change doesn't touch. If that one differs too, the times say nothing.

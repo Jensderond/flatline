@@ -106,16 +106,37 @@ pub fn run(asked: &Asked) -> Result<String, String> {
     let mut versions = Versions::new(&asked.before, &asked.after, &project.root, &STOPPED);
     versions.check = asked.check.as_deref();
     versions.wait = Duration::from_secs(asked.wait as u64);
+    let is_git = [&asked.before, &asked.after]
+        .into_iter()
+        .any(|command| versions::switches_branch(command));
+    let along = is_git.then(|| versions::uncommitted(&project.root)).flatten();
+    if let Some(warning) = &along {
+        say(warning);
+    }
     say(&work.plan());
     let (rounds, result) = versions.take_turns(asked.rounds, |round, side, is_new| work.turn(round, side, is_new));
     work.rounds = rounds;
-    // Before anything else can fail.
+    // Before anything else can fail, and said at once: this matters more than any figure.
     let ends = versions.end();
+    if let Err(problem) = &ends {
+        say(problem);
+    }
     let Err(why) = result else {
-        let left_out = work.save(&sets, &project.name, &names)?;
-        let mut notes: Vec<String> = versions.checked().into_iter().chain(ends.err()).collect();
-        notes.extend(work.lost());
-        return answer(asked, &names, left_out, notes);
+        let answer = work.save(&sets, &project.name, &names).and_then(|left_out| {
+            let mut notes: Vec<String> = versions.checked().into_iter().chain(along).collect();
+            notes.extend(work.lost());
+            answer(asked, &names, left_out, notes)
+        });
+        let (text, problem) = conclude(answer, ends);
+        return match problem {
+            None => Ok(text.unwrap_or_default()),
+            Some(problem) => {
+                if let Some(text) = text {
+                    crate::print::to_stdout(&text);
+                }
+                Err(problem)
+            }
+        };
     };
     let ends = match ends {
         // It says the same as why this ended.
@@ -141,6 +162,15 @@ pub fn run(asked: &Asked) -> Result<String, String> {
         Err(problem) => format!("Nothing could be saved: {problem}"),
     };
     Err(format!("{why}\n{kept}\n{ends}"))
+}
+
+/// What to print, and what went wrong. The figures are right when only the last switch failed, but it is no success.
+fn conclude(answer: Result<String, String>, ends: Result<String, String>) -> (Option<String>, Option<String>) {
+    match (answer, ends) {
+        (Ok(text), ends) => (Some(text), ends.err()),
+        (Err(why), Ok(_)) => (None, Some(why)),
+        (Err(why), Err(problem)) => (None, Some(format!("{why}\n{problem}"))),
+    }
 }
 
 /// Names that are still free, so that earlier work stays.
@@ -255,7 +285,11 @@ fn headers(typed: &[String]) -> Result<Vec<String>, String> {
             continue;
         };
         let text = std::fs::read_to_string(file).map_err(|error| format!("{file} can’t be read: {error}"))?;
-        let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        // Without its cookie it would measure the page to log in.
+        if lines.is_empty() {
+            return Err(format!("{file} has no header in it."));
+        }
         for line in lines {
             if !line.contains(':') {
                 return Err(format!(
@@ -703,10 +737,17 @@ fn stop_on_interrupt() {
                     _ = hangup.recv() => {}
                 }
                 if by_hand > 1 {
+                    if let Some(command) = versions::running() {
+                        say(&format!(
+                            "Ended. “{command}” still runs and goes on by itself. Wait for it before you switch the site yourself."
+                        ));
+                    } else {
+                        say("Ended. Look which version your site is on.");
+                    }
                     std::process::exit(130);
                 }
                 if !STOPPED.swap(true, Ordering::Relaxed) {
-                    say("\nStopping: first the command or page that is busy, and then the switch to the version after the change. Ctrl-C again ends at once, and leaves the site as it is.");
+                    say("\nStopping: first the command or page that is busy, and then the switch to the version after the change. Ctrl-C again ends Flatline at once: the site then stays on the version it has, and a command that runs goes on.");
                 }
             }
         });
@@ -850,5 +891,20 @@ mod tests {
         // The text of the file isn't in the message.
         assert!(!headers(&typed).unwrap_err().contains("secret"));
         assert!(headers(&["@/none".to_owned()]).unwrap_err().contains("can’t be read"));
+        std::fs::write(&file, "\n \n").unwrap();
+        assert!(headers(&typed).unwrap_err().contains("has no header"));
+    }
+
+    #[test]
+    fn a_failed_last_switch_is_no_success() {
+        let (ok, wrong) = (|text: &str| Ok(text.to_owned()), |text: &str| Err(text.to_owned()));
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(conclude(ok("figures"), ok("on after")), (some("figures"), None));
+        assert_eq!(conclude(ok("figures"), wrong("look")), (some("figures"), some("look")));
+        assert_eq!(conclude(wrong("disk full"), ok("on after")), (None, some("disk full")));
+        assert_eq!(
+            conclude(wrong("disk full"), wrong("look")),
+            (None, some("disk full\nlook"))
+        );
     }
 }

@@ -110,7 +110,7 @@ version after. Without pages it takes every page that Jaeger has. They have to b
 
 Each command runs many times, so both have to work from either version, also twice in a row. Switch
 between branches with everything committed: git switch takes uncommitted changes along to the other
-version. git stash is refused, because it could take another stash of yours.
+version. Refused are git stash, a patch and git switch -, because those do something else each time.
 
   --urls pages.txt       a file with one page on each line
   --unchanged /contact   a page that the change doesn’t touch, to see whether it stays the same
@@ -128,7 +128,7 @@ version. git stash is refused, because it could take another stash of yours.
   flatline capture my-site menu --before 'git switch main' --after 'git switch menu' / /news
 
 Look first at what it says about the typical page: with 14 pages, one of them easily seems different
-by chance. A difference near the limit of 1% can be a third smaller than it says.
+by chance. A small difference can be overstated.
 
 If a switch starts work in the background, such as a queue, let the command wait until that is done.
 Both sides are saved, as menu-before and menu-after. After Ctrl-C it finishes the command that runs,

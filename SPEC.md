@@ -180,7 +180,8 @@ For scripts and coding agents; the window can do more. `flatline <command> --hel
 - `sets`: lists the saved sets, or removes one.
 - `capture`: loads pages with two versions of the code in turns, switched by two commands of the user that run in the
   folder of the project, and compares them. A round has both versions: before after, after before, and so on. The commands
-  have to work from either version and twice in a row, so `git stash` and an unchecked patch are refused. After each switch
+  have to work from either version and twice in a row, so `git stash`, patches and `git switch -` are refused. It warns of uncommitted changes when
+  a command switches with git. After each switch
   it waits 3 s and loads each page 3 times without a trace. It reads the traces after each 40 loads, because Jaeger keeps
   100. Of each round the quickest load of each side counts, out of as many loads of both: other work only ever adds time.
   Faster or slower takes at least 6 rounds that all say the same, and 1% of difference; by chance that happens once in 32

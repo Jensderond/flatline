@@ -4,7 +4,10 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use flatline_core::texts::counted;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -185,32 +188,103 @@ impl Drop for Versions<'_> {
     }
 }
 
+/// The programs that a command starts, each with its words. Not a whole shell: enough for what people type here.
+fn programs(command: &str) -> Vec<Vec<String>> {
+    // What only starts another program.
+    const AROUND: [&str; 12] = [
+        "sudo", "command", "env", "exec", "time", "if", "then", "do", "else", "!", "{", "ddev",
+    ];
+    let parts = command.split([';', '&', '|', '(', ')', '`', '\n']);
+    let parts = parts.map(|part| {
+        let words = part.split(|c: char| c.is_whitespace() || "'\"$".contains(c));
+        let words = words.filter(|word| !word.is_empty()).map(str::to_owned);
+        let mut words: Vec<String> = words.collect();
+        // `sh -c 'git stash'`
+        if let Some(at) = words.iter().position(|word| word == "-c")
+            && at > 0
+            && words[at - 1].ends_with("sh")
+        {
+            words.drain(..=at);
+        }
+        let is_around = |word: &String| AROUND.contains(&word.as_str()) || word.split_once('=').is_some();
+        let start = words.iter().position(|word| !is_around(word)).unwrap_or(words.len());
+        words.split_off(start)
+    });
+    parts.filter(|words| !words.is_empty()).collect()
+}
+
+fn is_program(word: &str, name: &str) -> bool {
+    word == name || word.ends_with(&format!("/{name}"))
+}
+
+/// What git is asked to do, with what comes after it: `switch`, `main`.
+fn git(words: &[String]) -> Option<&[String]> {
+    is_program(words.first()?, "git").then_some(())?;
+    let mut at = 1;
+    while let Some(word) = words.get(at).filter(|word| word.starts_with('-')) {
+        // These two have a value.
+        at += if ["-C", "-c"].contains(&word.as_str()) { 2 } else { 1 };
+    }
+    words.get(at..).filter(|rest| !rest.is_empty())
+}
+
+/// Whether git changes the files to another branch or commit.
+pub fn switches_branch(command: &str) -> bool {
+    let programs = programs(command);
+    programs
+        .iter()
+        .filter_map(|words| git(words))
+        .any(|words| ["switch", "checkout"].contains(&words[0].as_str()))
+}
+
 /// Why a command can't be used to switch. Each runs many times, and from either version: one that takes the last thing from
 /// a pile can take something else of the user the next time.
 pub fn refuse(command: &str) -> Option<String> {
-    let words: Vec<&str> = command
-        .split(|c: char| c.is_whitespace() || ";&|()'\"`$".contains(c))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let runs = |name: &str, what: &str| {
-        words.iter().enumerate().any(|(at, word)| {
-            let is_program = *word == name || word.ends_with(&format!("/{name}"));
-            // `git -C folder stash`: its own options come first.
-            is_program && words[at + 1..].iter().take(6).any(|word| *word == what)
-        })
-    };
-    if runs("git", "stash") {
-        return Some(format!(
-            "“{command}” uses git stash. Each command runs several times, so it could take another stash of yours and mix that into your files. Commit the change on a branch, and switch between branches."
-        ));
+    const INSTEAD: &str = "Commit the change on a branch, and switch between the two branches by their names.";
+    for words in programs(command) {
+        if is_program(&words[0], "patch") {
+            return Some(format!(
+                "“{command}” applies a patch, and each command has to work when it already ran. {INSTEAD}"
+            ));
+        }
+        let Some(words) = git(&words) else { continue };
+        let why = match words[0].as_str() {
+            "stash" => {
+                "uses git stash. Each command runs several times, so it could take another stash of yours and mix that into your files."
+            }
+            "apply" | "am" => "applies a patch, and each command has to work when it already ran.",
+            "switch" | "checkout" if words[1..].iter().any(|word| word == "-" || word.starts_with("@{-")) => {
+                "goes to the branch before this one. That is another one each time, so the two versions could change places."
+            }
+            _ => continue,
+        };
+        return Some(format!("“{command}” {why} {INSTEAD}"));
     }
-    let is_checked = words.iter().any(|word| ["--check", "--dry-run"].contains(word));
-    let patches = runs("git", "apply") || words.iter().any(|word| *word == "patch" || word.ends_with("/patch"));
-    (patches && !is_checked).then(|| {
+    None
+}
+
+/// Changes that aren't committed go along when git switches, so both versions would have them.
+pub fn uncommitted(folder: &Path) -> Option<String> {
+    let status = "git --no-optional-locks status --porcelain --untracked-files=no";
+    let changed = shell(status, folder, None).ok()?.lines().count();
+    (changed > 0).then(|| {
         format!(
-            "“{command}” applies a patch, and each command has to work when it already ran. Switch between branches, or check first: git apply --check fix.patch && git apply fix.patch || true"
+            "Careful: {} in this project {} changes that aren’t committed. git switch takes those along, so both versions have them. If they are the change that you want to measure, commit them on a branch first.",
+            counted(changed, "file", "files"),
+            if changed == 1 { "has" } else { "have" }
         )
     })
+}
+
+/// The command that runs now.
+static RUNNING: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn running() -> Option<String> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn set_running(command: Option<&str>) {
+    *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = command.map(str::to_owned);
 }
 
 /// Runs what the user typed in `folder`, and returns what it printed. Flatline itself can be started from anywhere, and
@@ -222,9 +296,10 @@ pub fn shell(command: &str, folder: &Path, address: Option<&str>) -> Result<Stri
     if let Some(address) = address {
         shell.env("FLATLINE_URL", address);
     }
-    let output = shell
-        .output()
-        .map_err(|error| format!("“{command}” can’t be run: {error}"))?;
+    set_running(Some(command));
+    let output = shell.output();
+    set_running(None);
+    let output = output.map_err(|error| format!("“{command}” can’t be run: {error}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
@@ -389,20 +464,51 @@ mod tests {
             "git stash pop",
             "cd site && git -C . stash pop",
             "/usr/bin/git stash",
+            "sh -c 'git stash'",
+            "FOO=1 git --no-pager stash",
+            "if true; then git stash; fi",
             "git apply fix.patch",
+            "git apply --check fix.patch && git apply fix.patch || true",
             "patch -p1 < fix.patch",
+            "git switch -",
+            "git checkout -q -",
+            "git switch @{-1}",
         ] {
             assert!(refuse(command).is_some(), "{command}");
         }
         for command in [
             ":",
             "git switch main",
+            "git switch -q main",
+            "git switch --detach 1a2b3c4",
+            "git switch fix/patch",
+            "git switch stash",
             "git switch stash-fix; ddev craft clear-caches/all",
-            "git apply --check fix.patch && git apply fix.patch || true",
             "./patches/new.sh",
+            "ddev exec cp patch config.php",
+            "echo - git",
         ] {
             assert_eq!(refuse(command), None, "{command}");
         }
+        assert!(switches_branch("git -C . switch main") && switches_branch("cd x && git checkout main -q"));
+        assert!(!switches_branch("./use.sh switch") && !switches_branch("git status"));
+    }
+
+    #[test]
+    fn warns_of_changes_that_go_along() {
+        let folder = site();
+        let run = |command: &str| shell(command, folder.path(), None).unwrap_or_else(|why| panic!("{why}"));
+        // Not in a repository, so git has nothing to say.
+        assert_eq!(uncommitted(folder.path()), None);
+        run("git init -q . && git add . && git -c user.name=t -c user.email=t@t commit -qm one");
+        std::fs::write(folder.path().join("own-notes"), "x").unwrap();
+        assert_eq!(uncommitted(folder.path()), None);
+        std::fs::write(folder.path().join("version"), "other").unwrap();
+        assert!(
+            uncommitted(folder.path())
+                .unwrap()
+                .contains("1 file in this project has changes")
+        );
     }
 
     #[test]
