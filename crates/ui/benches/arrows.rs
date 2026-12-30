@@ -1,6 +1,8 @@
 //! `cargo bench -p flatline-ui --bench arrows`: the time of every frame while ↓ and ↑ are held in the list of requests,
 //! with very large traces between the small ones and new requests that come in. Without a window.
 //!
+//! After that switching tabs, on the trace of every request in turn, and switching projects.
+//!
 //! What counts is the end of the list: a held key stutters when a few frames of many are late. A screen of 120 Hz
 //! leaves 8.3 ms for a frame, one of 60 Hz 16.7 ms.
 
@@ -68,22 +70,26 @@ impl Times {
             ("neither", &self.rest),
             ("all frames", &all),
         ] {
-            let mut times = times.clone();
-            times.sort_by(f64::total_cmp);
-            let at = |part: f64| times[((times.len() - 1) as f64 * part).round() as usize];
-            let over = |ms: f64| times.iter().filter(|time| **time > ms).count();
-            println!(
-                "  {what:10} {:5} frames   p50 {:5.2}   p95 {:5.2}   p99 {:5.2}   longest {:6.2} ms   over 8.3: {:3}   over 16.7: {:3}",
-                times.len(),
-                at(0.5),
-                at(0.95),
-                at(0.99),
-                at(1.0),
-                over(1000.0 / 120.0),
-                over(1000.0 / 60.0),
-            );
+            print(what, times);
         }
     }
+}
+
+fn print(what: &str, times: &[f64]) {
+    let mut times = times.to_vec();
+    times.sort_by(f64::total_cmp);
+    let at = |part: f64| times[((times.len() - 1) as f64 * part).round() as usize];
+    let over = |ms: f64| times.iter().filter(|time| **time > ms).count();
+    println!(
+        "  {what:12} {:5} frames   p50 {:5.2}   p95 {:5.2}   p99 {:5.2}   longest {:6.2} ms   over 8.3: {:3}   over 16.7: {:3}",
+        times.len(),
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        at(1.0),
+        over(1000.0 / 120.0),
+        over(1000.0 / 60.0),
+    );
 }
 
 fn main() {
@@ -106,6 +112,7 @@ fn main() {
         }
         println!("{} × {}, {rounds} times down and up", size.0, size.1);
         times.print();
+        switch(size, &all[all.len() - LISTED..]);
     }
 }
 
@@ -164,6 +171,56 @@ fn hold(size: (f32, f32), all: &mut Vec<Arc<Analysis>>, times: &mut Times) {
             }
         }
     }
+}
+
+/// Opens the trace of every request, and goes to another project and back.
+fn switch(size: (f32, f32), listed: &[Arc<Analysis>]) {
+    let wire = Rc::new(RefCell::new(None));
+    let of = |project: &str, requests: &[Arc<Analysis>]| Snapshot {
+        requests: requests.to_vec(),
+        open: Some(project.to_owned()),
+        ..data::snapshot(NOW)
+    };
+    let projects = [of("harbour-museum", listed), of("loom-and-thread", &listed[1..])];
+    *wire.borrow_mut() = Some(projects[0].clone());
+    let mut app = flatline_ui::app(Hand(wire.clone())).headless_runtime(size, Env::new(true, 2.0));
+    for _ in 0..180 {
+        app.frame(FRAME);
+    }
+    let timed = |app: &mut Runtime<State>, act: &dyn Fn(&mut Runtime<State>)| {
+        let start = Instant::now();
+        act(app);
+        app.frame(FRAME);
+        let time = start.elapsed().as_secs_f64() * 1000.0;
+        app.frame(FRAME);
+        time
+    };
+    let (mut to_trace, mut in_trace, mut back) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..LISTED {
+        press(&mut app, "r");
+        app.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        app.frame(FRAME);
+        to_trace.push(timed(&mut app, &|app| press(app, "t")));
+        in_trace.push(timed(&mut app, &|app| {
+            app.key(KeyEvent {
+                key: Key::Down,
+                mods: Mods::default(),
+            });
+        }));
+        back.push(timed(&mut app, &|app| press(app, "f")));
+    }
+    let mut project = Vec::new();
+    for i in 0..LISTED {
+        let next = projects[(i + 1) % 2].clone();
+        project.push(timed(&mut app, &|_| *wire.borrow_mut() = Some(next.clone())));
+    }
+    print("to trace", &to_trace);
+    print("row down", &in_trace);
+    print("to findings", &back);
+    print("project", &project);
 }
 
 fn press(app: &mut Runtime<State>, letter: &str) {
